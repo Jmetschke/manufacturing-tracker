@@ -20,6 +20,7 @@ const inventory = require("./server/equipment-inventory")({ runSql, allSql, getS
 const currentPackages = require("./server/current-packages")({ runSql, allSql, getSql, withTransaction,
   readWorkbook: buffer => readXlsxFile(repairWorkbookDimensions(buffer)) });
 const storageOrganization = require("./server/storage-organization")({runSql,getSql,allSql,withTransaction});
+const bulkInventory = require("./server/bulk-inventory")({ runSql, allSql, getSql, withTransaction });
 const storageStock = require("./server/storage-stock")({runSql,getSql,allSql,withTransaction});
 const employees = require("./server/employees")({ runSql, allSql, withTransaction });
 const app = express();
@@ -2150,6 +2151,7 @@ async function initializeDatabase() {
   await inventory.initialize();
   await storageOrganization.initialize();
   await storageStock.initialize();
+  await bulkInventory.initialize();
   await currentPackages.initialize();
   for (const name of ["Production Storage", "Kitchen Storage", "Garage Storage", "Fire Ally", "SB/Vape Area", "Topicals Storage", "Fire Cabinet", "Upper Deck", "Vault"]) {
     await runSql("INSERT OR IGNORE INTO storage_locations (name) VALUES (?)", [name]);
@@ -5698,6 +5700,7 @@ app.get("/report", (req, res) => {
 inventory.register(app);
 storageOrganization.register(app);
 storageStock.register(app);
+bulkInventory.register(app);
 currentPackages.register(app, express.raw({ type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"], limit: "14mb" }), requireAdminAccessRoute, hasAdminAccess);
 
 // Shared storage endpoints are available to signed-in users and administrators.

@@ -2018,6 +2018,9 @@ function showTab(tabName) {
   if (tabName === "activeSkus") CurrentPackages.load();
   document.getElementById("storagePanel").classList.toggle("active", tabName === "storage");
   if (tabName === "storage") StorageLocations.load();
+  if (tabName !== "bulkInventory" && typeof BulkInventory !== "undefined") BulkInventory.leave();
+  document.getElementById("bulkInventoryPanel").classList.toggle("active", tabName === "bulkInventory");
+  if (tabName === "bulkInventory") BulkInventory.load();
   const trackerTab = document.getElementById("trackerTab");
   const calculatorTab = document.getElementById("calculatorTab");
   const phCalculatorTab = document.getElementById("phCalculatorTab");
@@ -2041,6 +2044,7 @@ function showTab(tabName) {
   buttons.forEach(button => {
     const labels = {
       storage: "Locations",
+      bulkInventory: "Bulk Inventory Locations",
       tracker: "Timer",
       calculator: "Qty Calculator",
       phCalculator: "Shooters pH Calculator",

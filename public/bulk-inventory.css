@@ -1,0 +1,78 @@
+#bulkInventoryPanel {
+  color: #193047;
+  overflow-wrap: anywhere;
+}
+#bulkInventoryPanel :is(button, input, select, textarea, summary) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}
+#bulkInventoryPanel :is(input:not([type="checkbox"]), select, textarea) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #8298aa;
+  border-radius: 6px;
+  background: #fff;
+  color: #193047;
+}
+#bulkInventoryPanel textarea { min-height: 110px; }
+#bulkInventoryPanel button { white-space: normal; margin: 0; }
+#bulkInventoryPanel :is(h3, h4, p, ul) { margin: 0 0 8px; }
+.bulk-navigation, .bulk-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 0;
+}
+.bulk-navigation {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: #edf3f8;
+  border-bottom: 1px solid #c6d4df;
+}
+.bulk-navigation button[aria-pressed="true"] { background: #193d61; color: #fff; }
+.bulk-controls { display: grid; gap: 8px; margin: 8px 0; }
+.bulk-controls label, .bulk-dialog label { display: block; margin-bottom: 8px; }
+.bulk-picker-list { display: grid; max-height: 40vh; overflow-y: auto; gap: 4px; }
+.bulk-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.bulk-location, .bulk-group, .bulk-summary, .bulk-instance {
+  border: 1px solid #c6d4df;
+  border-radius: 10px;
+  background: #fff;
+  padding: 10px;
+  min-width: 0;
+  scroll-margin-top: 120px;
+}
+.bulk-group, .bulk-summary { margin: 0 0 12px; }
+.bulk-instance { margin-top: 8px; background: #f5f8fa; }
+.bulk-location ul, .bulk-totals { padding-inline-start: 18px; }
+.bulk-location h3 { font-size: 1rem; }
+.bulk-facts p { margin-bottom: 4px; }
+.bulk-notes { white-space: pre-wrap; }
+.bulk-options button { display: block; margin-bottom: 4px !important; }
+#bulkInventoryPanel summary { display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+#bulkInventoryPanel summary::before { content: '▸'; margin-right: 6px; }
+#bulkInventoryPanel details[open] > summary::before { content: '▾'; }
+#bulkInventoryPanel input[type="checkbox"] { vertical-align: middle; margin: 0 8px; }
+.bulk-highlight, .bulk-drop-target { outline: 3px solid #14749d; outline-offset: -3px; }
+.bulk-drag { touch-action: none; cursor: grab; }
+.bulk-dialog {
+  box-sizing: border-box;
+  width: min(600px, calc(100% - 24px));
+  max-height: 85vh;
+  overflow-y: auto;
+  border: 1px solid #8298aa;
+  border-radius: 10px;
+  color: #193047;
+}
+.bulk-dialog::backdrop { background: rgb(20 37 53 / 55%); }
+@media (min-width: 760px) {
+  .bulk-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 1100px) {
+  .bulk-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

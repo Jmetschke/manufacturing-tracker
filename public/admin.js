@@ -2580,6 +2580,9 @@ function showAdminTab(tabName) {
   if (tabName === "activeSkus") CurrentPackages.load();
   document.getElementById("storagePanel").classList.toggle("active", tabName === "storage");
   if (tabName === "storage") StorageLocations.load();
+  if (tabName !== "bulkInventory" && typeof BulkInventory !== "undefined") BulkInventory.leave();
+  document.getElementById("bulkInventoryPanel").classList.toggle("active", tabName === "bulkInventory");
+  if (tabName === "bulkInventory") BulkInventory.load();
   clearAdminPrintModes();
 
   document.getElementById("entriesPanel").classList.toggle("active", tabName === "entries");
@@ -2594,6 +2597,7 @@ function showAdminTab(tabName) {
 
   document.querySelectorAll(".admin-tab-button").forEach(button => {
     const isActive =
+      (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
       (tabName === "storage" && button.textContent === "Locations") ||
       (tabName === "entries" && button.textContent === "Entries") ||
       (tabName === "review" && button.textContent === "Entries for Review") ||
