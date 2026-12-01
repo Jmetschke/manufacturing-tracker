@@ -25,18 +25,20 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     if (!name) throw fail('Enter a name or unit.');
     return name;
   };
-  const instanceFields = ['definition_id', 'location_id', 'quantity', 'unit', 'lot', 'expiration', 'container', 'status', 'notes', 'supplier', 'received'];
+  const instanceFields = ['definition_id', 'location_id', 'batch_date', 'quantity', 'lot', 'expiration', 'notes', 'supplier', 'received'];
+  const copyFields = [...instanceFields, 'unit'];
   const insert = (table, fields, values, tx) =>
     getSql(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')}) RETURNING id`, values, tx);
   const createInstances = table => `CREATE TABLE IF NOT EXISTS ${table} (
     id INTEGER PRIMARY KEY, definition_id INTEGER NOT NULL REFERENCES bulk_definitions,
-    location_id INTEGER NOT NULL REFERENCES bulk_locations, quantity REAL NOT NULL CHECK(quantity >= 0), unit TEXT NOT NULL,
-    lot TEXT NOT NULL, expiration TEXT NOT NULL, container TEXT NOT NULL, status TEXT NOT NULL, notes TEXT NOT NULL,
+    location_id INTEGER NOT NULL REFERENCES bulk_locations, batch_date TEXT NOT NULL DEFAULT '',
+    quantity REAL CHECK(quantity >= 0), unit TEXT NOT NULL DEFAULT '',
+    lot TEXT NOT NULL, expiration TEXT NOT NULL, container TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL,
     supplier TEXT NOT NULL, received TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`;
   const createMovements = (table, instances) => `CREATE TABLE IF NOT EXISTS ${table} (
     id INTEGER PRIMARY KEY, instance_id INTEGER NOT NULL REFERENCES ${instances},
-    from_location TEXT, to_location TEXT NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, action TEXT NOT NULL,
+    from_location TEXT, to_location TEXT NOT NULL, quantity REAL, unit TEXT NOT NULL, action TEXT NOT NULL,
     moved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`;
 
   async function migrateSharedDefinitions(tx) {
@@ -46,9 +48,14 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
         coalesce(d.supplier, ''), coalesce(d.archived, 0)
       FROM standard_items s LEFT JOIN bulk_definition_details d ON d.definition_id = s.id
       WHERE d.definition_id IS NOT NULL OR EXISTS (SELECT 1 FROM bulk_instances i WHERE i.definition_id = s.id)`, [], tx);
+    await rebuildInstances(tx);
+    await runSql('DROP TABLE bulk_definition_details', [], tx);
+  }
+
+  async function rebuildInstances(tx) {
     await runSql(createInstances('bulk_instances_migrating'), [], tx);
     await runSql(createMovements('bulk_movements_migrating', 'bulk_instances_migrating'), [], tx);
-    const fields = ['id', ...instanceFields, 'archived', 'revision', 'updated_at'].join(', ');
+    const fields = ['id', ...copyFields.filter(field => field !== 'batch_date'), 'container', 'status', 'archived', 'revision', 'updated_at'].join(', ');
     await runSql(`INSERT INTO bulk_instances_migrating (${fields}) SELECT ${fields} FROM bulk_instances`, [], tx);
     const historyFields = 'id, instance_id, from_location, to_location, quantity, unit, action, moved_at';
     await runSql(`INSERT INTO bulk_movements_migrating (${historyFields}) SELECT ${historyFields} FROM bulk_movements`, [], tx);
@@ -56,7 +63,6 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     await runSql('DROP TABLE bulk_instances', [], tx);
     await runSql('ALTER TABLE bulk_instances_migrating RENAME TO bulk_instances', [], tx);
     await runSql('ALTER TABLE bulk_movements_migrating RENAME TO bulk_movements', [], tx);
-    await runSql('DROP TABLE bulk_definition_details', [], tx);
   }
 
   async function initialize() {
@@ -71,6 +77,8 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       } else {
         await runSql(createInstances('bulk_instances'), [], tx);
         await runSql(createMovements('bulk_movements', 'bulk_instances'), [], tx);
+        const columns = await allSql('PRAGMA table_info(bulk_instances)', [], tx);
+        if (!columns.some(column => column.name === 'batch_date')) await rebuildInstances(tx);
       }
     });
     for (const sql of [
@@ -106,14 +114,14 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     for (const [field, column] of [['definition', 'i.definition_id'], ['room', 'l.room_id'], ['location', 'i.location_id']]) {
       if (query[field]) where(`${column} = ?`, id(query[field]));
     }
-    for (const [field, column] of [['category', 'd.category'], ['status', 'i.status'], ['lot', 'i.lot']]) {
+    for (const [field, column] of [['category', 'd.category'], ['lot', 'i.lot']]) {
       const value = text(query[field]);
       if (value) where(`instr(lower(${column}), lower(?)) > 0`, value);
     }
     if (query.expiration) where("i.expiration <> '' AND i.expiration <= ?", date(query.expiration));
     const keyword = text(query.keyword);
     if (keyword) {
-      const columns = ['d.name', 'd.description', 'd.category', 'd.sku', 'i.lot', 'i.container', 'i.notes', 'i.supplier', 'd.supplier', 'r.name', 'l.name', 'l.code'];
+      const columns = ['d.name', 'd.description', 'd.category', 'd.sku', 'i.lot', 'i.batch_date', 'i.notes', 'i.supplier', 'd.supplier', 'r.name', 'l.name', 'l.code'];
       filters.push('(' + columns.map(col => `instr(lower(${col}), lower(?)) > 0`).join(' OR ') + ')');
       params.push(...columns.map(() => keyword));
     }
@@ -122,7 +130,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       ['expiration', "i.expiration = '', i.expiration"], ['quantity', 'i.quantity DESC'],
       ['received', 'i.received DESC'], ['updated', 'i.updated_at DESC']
     ]).get(query.sort) || 'l.name COLLATE NOCASE';
-    return allSql(`SELECT i.*, d.name AS item_name, d.category, d.description, d.sku, l.name AS location_name, l.code,
+    return allSql(`SELECT i.id, ${instanceFields.map(field => 'i.' + field).join(', ')}, i.unit, i.archived, i.revision, i.updated_at, d.name AS item_name, d.category, d.description, d.sku, l.name AS location_name, l.code,
       r.id AS room_id, r.name AS room_name FROM bulk_instances i ${locationJoin}
       JOIN bulk_definitions d ON d.id = i.definition_id
       ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''} ORDER BY ${sort}, i.id`, params);
@@ -144,18 +152,20 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
   }
   async function saveInstance(body, current, tx) {
     const target = await location(body.location_id, tx);
+    const batchDate = date(body.batch_date);
+    if (!batchDate) throw fail('Enter a batch date.');
+    const amount = body.quantity == null ? null : quantity(body.quantity);
     const values = [
-      await definition(body.definition_id, tx, current?.definition_id), target.id, quantity(body.quantity), required(body.unit),
-      text(body.lot), date(body.expiration), text(body.container), text(body.status), text(body.notes, 4000),
-      text(body.supplier), date(body.received)
+      await definition(body.definition_id, tx, current?.definition_id), target.id, batchDate, amount,
+      text(body.lot), date(body.expiration), text(body.notes, 4000), text(body.supplier), date(body.received)
     ];
     if (!current) {
       const { id: created } = await insert('bulk_instances', instanceFields, values, tx);
-      await log(created, null, target.label, values[2], values[3], 'Created', tx);
+      await log(created, null, target.label, amount, '', 'Created', tx);
       return;
     }
     await update(current.id, instanceFields.map(field => field + ' = ?').join(', '), values, tx);
-    if (target.id !== current.location_id) await log(current.id, current.label, target.label, values[2], values[3], 'Moved', tx);
+    if (target.id !== current.location_id) await log(current.id, current.label, target.label, amount, current.unit, 'Moved', tx);
   }
   function update(record, assignments, values, tx) {
     return runSql(`UPDATE bulk_instances SET ${assignments}, revision = revision + 1,
@@ -240,18 +250,20 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       switch (params.action) {
         case 'edit': return saveInstance(body, item, tx);
         case 'notes': return update(item.id, 'notes = ?', [text(body.notes, 4000)], tx).then(() => undefined);
-        case 'quantity': return update(item.id, 'quantity = ?', [quantity(body.quantity)], tx).then(() => undefined);
+        case 'quantity': return update(item.id, 'quantity = ?', [body.quantity == null ? null : quantity(body.quantity)], tx).then(() => undefined);
         case 'archive': return update(item.id, 'archived = 1', [], tx).then(() => undefined);
         case 'duplicate': {
-          const copy = await insert('bulk_instances', instanceFields, instanceFields.map(field => item[field]), tx);
+          if (!item.batch_date) throw fail('Edit this inventory and enter its batch date first.');
+          const copy = await insert('bulk_instances', copyFields, copyFields.map(field => item[field]), tx);
           return log(copy.id, item.label, item.label, item.quantity, item.unit, 'Duplicated', tx);
         }
         case 'split': {
+          if (!item.batch_date) throw fail('Edit this inventory and enter its batch date first.');
           const amount = quantity(body.quantity);
           if (amount <= 0 || amount >= item.quantity) throw fail('Enter an amount greater than zero and smaller than the current quantity.');
           const target = await location(body.location_id, tx);
-          const split = { ...item, quantity: amount, location_id: target.id, container: text(body.container) };
-          const copy = await insert('bulk_instances', instanceFields, instanceFields.map(field => split[field]), tx);
+          const split = { ...item, quantity: amount, location_id: target.id };
+          const copy = await insert('bulk_instances', copyFields, copyFields.map(field => split[field]), tx);
           await update(item.id, 'quantity = ?', [item.quantity - amount], tx);
           await log(item.id, item.label, target.label, amount, item.unit, 'Split out', tx);
           return log(copy.id, item.label, target.label, amount, item.unit, 'Split in', tx);

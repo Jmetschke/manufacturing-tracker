@@ -71,17 +71,17 @@ test('bulk inventory searches real instances and applies transactional moves and
   assert.deepEqual(catalog.locations.map(l => l.id), [2, 1, 3]);
   assert.equal(catalog.locations[2].name, 'Supplies Cabinet');
   assert.deepEqual(catalog.definitions.map(d => [d.name, d.archived]), [['Cane Sugar', 0], ['Sugar Packaging', 1]]);
-  const base = { definition_id: 1, location_id: 1, quantity: 5, unit: 'lb', lot: 'Lot-X', expiration: '2027-06-01' };
+  const base = { definition_id: 1, location_id: 1, quantity: 5, batch_date: '2026-11-30', lot: 'Lot-X', expiration: '2027-06-01' };
   await post('/instances', { ...base, notes: 'Keep upright' });
   await post('/instances', { ...base, notes: 'Open container', quantity: 2 });
-  await post('/instances', { ...base, location_id: 2, unit: 'kg', quantity: 3, container: 'Drum-01' });
-  for (const keyword of ['sUGa', 'Lot-X', 'ingredients', 'granulated', 'cs-08', 'Sweet Co']) {
+  await post('/instances', { ...base, location_id: 2, quantity: 3, notes: 'Third container' });
+  for (const keyword of ['sUGa', 'Lot-X', 'ingredients', 'granulated', 'cs-08', 'Sweet Co', '2026-11-30']) {
     assert.equal((await search({ keyword })).length, 3);
   }
   const matches = await search({ definition: '1' });
   assert.deepEqual(matches.map(i => i.room_name), ['Warehouse', 'Kitchen', 'Kitchen']);
   assert.deepEqual(matches.slice(1).map(i => i.notes), ['Keep upright', 'Open container']);
-  for (const keyword of ['upright', 'Drum-01', 'Warehouse', 'W-2', 'Rack']) {
+  for (const keyword of ['upright', 'Third container', 'Warehouse', 'W-2', 'Rack']) {
     assert.equal((await search({ keyword })).length, 1);
   }
   assert.equal((await search({ definition: '1', keyword: 'open', room: '1', location: '1', expiration: '2027-06-02' })).length, 1);
@@ -100,16 +100,16 @@ test('bulk inventory searches real instances and applies transactional moves and
   const history = await call('GET', '/history/:id', { params: { id: edited.id } });
   assert.deepEqual([history[0].from_location, history[0].to_location], ['Shelf', 'Rack']);
 
-  await action(moved[0], 'split', { quantity: 1, location_id: 1, container: 'Bag-01' });
-  const [split] = await search({ keyword: 'Bag-01' });
+  await action(moved[0], 'split', { quantity: 1, location_id: 1 });
+  const [split] = await search({ room: '1', keyword: 'New note' });
   assert.equal(split.location_id, 1);
   assert.equal(split.quantity, 1);
   assert.equal(split.notes, 'New note');
   await action(split, 'duplicate', {});
-  assert.equal((await search({ keyword: 'Bag-01' })).length, 2);
+  assert.equal((await search({ room: '1', keyword: 'New note' })).length, 2);
   await action(split, 'archive', {});
-  assert.equal((await search({ keyword: 'Bag-01' })).length, 1);
-  assert.equal((await search({ keyword: 'Bag-01', archived: 'archived' })).length, 1);
+  assert.equal((await search({ room: '1', keyword: 'New note' })).length, 1);
+  assert.equal((await search({ room: '1', keyword: 'New note', archived: 'archived' })).length, 1);
 });
 
 test('migration separates catalogs while preserving bulk instances and movement history', async t => {
@@ -142,7 +142,7 @@ test('migration separates catalogs while preserving bulk instances and movement 
   await call('POST', '/definition', { body: { id: 2, name: 'Renamed Bulk Stock' } });
   await execute("INSERT INTO standard_items VALUES (4, 'New Receipt', 'new receipt')");
   const { id } = await call('POST', '/definition', { body: { name: 'New Bulk Item' } });
-  await call('POST', '/instances', { body: { definition_id: id, location_id: 1, quantity: 2, unit: 'box' } });
+  await call('POST', '/instances', { body: { definition_id: id, location_id: 1, quantity: 2, batch_date: '2026-11-30' } });
   assert.deepEqual((await execute('SELECT name FROM standard_items ORDER BY id')).rows.map(row => row.name),
     ['Received Only', 'Bulk Stock', 'Bulk Catalog Only', 'New Receipt']);
   assert.deepEqual((await call('GET', '/catalog')).definitions.map(d => d.name),
@@ -168,4 +168,32 @@ test('report import adds names once and preserves existing bulk catalog entries'
   assert.ok(updated.some(item => item.name === 'Sugar, powdered'));
   assert.deepEqual(await call('GET', '/instances'), []);
   assert.deepEqual((await execute('SELECT id FROM standard_items')).rows, []);
+});
+
+test('inventory requires only a bulk item, location and valid batch date', async t => {
+  const { service, call } = await setup(t);
+  await service.initialize();
+  await call('POST', '/location', { body: { name: 'Shelf' } });
+  await call('POST', '/definition', { body: { name: 'Sugar' } });
+  const minimum = { definition_id: 1, location_id: 1, batch_date: '2026-11-30' };
+  for (const field of Object.keys(minimum)) {
+    await call('POST', '/instances', { body: { ...minimum, [field]: '' } }, 400);
+  }
+  await call('POST', '/instances', { body: { ...minimum, batch_date: '2026-02-30' } }, 400);
+  await call('POST', '/instances', { body: { ...minimum, quantity: -1 } }, 400);
+  await call('POST', '/instances', { body: minimum });
+  await call('POST', '/instances', { body: { ...minimum, quantity: 0, lot: 'L-123' } });
+  const [withoutQuantity, zero] = await call('GET', '/instances');
+  assert.equal(withoutQuantity.quantity, null);
+  assert.equal(withoutQuantity.batch_date, minimum.batch_date);
+  assert.equal(zero.quantity, 0);
+  assert.equal(zero.lot, 'L-123');
+  assert.equal('container' in zero, false);
+  assert.equal('status' in zero, false);
+  const params = { id: zero.id, action: 'edit' };
+  await call('POST', '/instances/:id/:action', { params, body: { ...minimum, batch_date: '', revision: zero.revision } }, 400);
+  await call('POST', '/instances/:id/:action', { params, body: { ...minimum, quantity: null, revision: zero.revision } });
+  assert.equal((await call('GET', '/instances'))[1].quantity, null);
+  const [created] = await call('GET', '/history/:id', { params: { id: withoutQuantity.id } });
+  assert.equal(created.quantity, null);
 });

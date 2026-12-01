@@ -184,7 +184,6 @@ const BulkInventory = (() => {
     }));
     filter('location', 'Location', advanced, 'text', [['', 'All Locations'], ...locationChoices()]);
     filter('category', 'Item category', advanced, 'search');
-    filter('status', 'Inventory status', advanced, 'search');
     filter('lot', 'Lot number', advanced, 'search');
     filter('expiration', 'Expires on or before', advanced, 'date');
     filter('archived', 'Record status', advanced, 'text', [['', 'Active'], ['archived', 'Archived'], ['all', 'Active and archived']]);
@@ -231,13 +230,14 @@ const BulkInventory = (() => {
   function totals(items, showName = true) {
     const sums = new Map();
     for (const item of items) {
+      if (item.quantity == null) continue;
       const unit = item.unit.trim();
       const key = JSON.stringify([item.definition_id, unit.toLowerCase()]);
       const total = sums.get(key) || { name: item.item_name, unit, amount: 0 };
       total.amount += item.quantity;
       sums.set(key, total);
     }
-    return [...sums.values()].map(t => `${showName ? t.name + ' · ' : ''}${formatQuantity(t.amount)} ${t.unit}`);
+    return [...sums.values()].map(t => `${showName ? t.name + ' · ' : ''}${formatQuantity(t.amount)}${t.unit ? ' ' + t.unit : ''}`);
   }
   function render() {
     content.replaceChildren();
@@ -271,6 +271,7 @@ const BulkInventory = (() => {
     if (!items.length) return;
     const list = make('ul', null, 'bulk-totals');
     totals(items, showName).forEach(total => list.append(make('li', total)));
+    if (!list.childElementCount) return;
     parent.append(list);
   }
   function renderLocations(grouped) {
@@ -285,7 +286,7 @@ const BulkInventory = (() => {
       card.append(make('h3', locationName(location)),
         make('p', `${items.length} inventory instances`));
       const preview = make('ul');
-      items.slice(0, 3).forEach(item => preview.append(make('li', `${item.item_name} · ${formatQuantity(item.quantity)} ${item.unit}`)));
+      items.slice(0, 3).forEach(item => preview.append(make('li', `${item.item_name}${item.quantity == null ? '' : ' · ' + formatQuantity(item.quantity)}`)));
       card.append(preview, button('View All', () => { state.expanded = location.id; render(); focusExpanded(); }));
       grid.append(card);
     }
@@ -320,8 +321,9 @@ const BulkInventory = (() => {
   }
   function inventoryFacts(item) {
     const facts = make('div', null, 'bulk-facts');
-    facts.append(make('p', `${formatQuantity(item.quantity)} ${item.unit}`));
-    for (const [key, label] of [['lot', 'Lot'], ['expiration', 'Expiration'], ['container', 'Container'], ['status', 'Status']]) {
+    if (item.quantity != null) facts.append(make('p', `QTY · ${formatQuantity(item.quantity)}`));
+    const fields = [['batch_date', 'Batch Date'], ['lot', 'Lot or Batch Number'], ['expiration', 'Expiration Date']];
+    for (const [key, label] of fields) {
       if (item[key]) facts.append(make('p', `${label} · ${item[key]}`));
     }
     if (item.archived) facts.append(make('p', 'Archived'));
@@ -358,10 +360,10 @@ const BulkInventory = (() => {
     if (!item.archived) {
       action('Edit Inventory', () => editInventory(item));
       action('Edit Notes', () => editInstance(item, 'notes', 'Edit Notes', [['notes', 'Notes', 'textarea']]));
-      action('Adjust Quantity', () => editInstance(item, 'quantity', 'Adjust Quantity', [['quantity', 'Quantity', 'number']]));
+      action('Adjust Quantity', () => editInstance(item, 'quantity', 'Adjust Quantity', [['quantity', 'QTY', 'number', null, false]]));
       action('Change Location', () => moveInventory([reference(item)]));
-      action('Split Inventory', () => editInstance({ ...item, quantity: '', container: '' }, 'split', 'Split Inventory', [
-        ['quantity', `Quantity to split (${item.unit})`, 'number'], ['location_id', 'Destination', 'text', locationChoices()], ['container', 'New container identifier']
+      if (item.quantity != null && item.quantity > 0) action('Split Inventory', () => editInstance({ ...item, quantity: '' }, 'split', 'Split Inventory', [
+        ['quantity', 'Quantity to split', 'number'], ['location_id', 'Destination', 'text', locationChoices()]
       ]));
       action('Duplicate Inventory', () => editInstance(item, 'duplicate', 'Duplicate Inventory', [], 'Create a second instance with the same details?'));
       action('Archive Inventory', () => editInstance(item, 'archive', 'Archive Inventory', [], 'Archive this inventory instance?'));
@@ -431,9 +433,9 @@ const BulkInventory = (() => {
     openDialog(title);
     const form = make('form');
     if (description) form.append(make('p', description));
-    const fields = specs.map(([key, label, type, choices]) => {
+    const fields = specs.map(([key, label, type, choices, required]) => {
       const control = field(label, values[key], type, choices);
-      if (choices || type === 'number' || ['name', 'unit'].includes(key)) control.input.required = true;
+      control.input.required = required ?? Boolean(choices || type === 'number' || key === 'name');
       if (type === 'number' && key === 'quantity') control.input.min = '0';
       if (type === 'text' || !type) control.input.maxLength = 200;
       form.append(control.wrapper);
@@ -449,7 +451,7 @@ const BulkInventory = (() => {
       save.disabled = true;
       const read = input => {
         if (input.type === 'checkbox') return input.checked;
-        if (input.type === 'number') return input.valueAsNumber;
+        if (input.type === 'number') return input.value === '' ? null : input.valueAsNumber;
         if (input.tagName === 'SELECT') return Number(input.value);
         return input.value;
       };
@@ -499,9 +501,9 @@ const BulkInventory = (() => {
     const specs = [
       ['definition_id', 'Bulk item', 'text', [['', 'Select item'], ...definitionChoices(item.definition_id)]],
       ['location_id', 'Location', 'text', [['', 'Select location'], ...locationChoices()]],
-      ['quantity', 'Quantity', 'number'], ['unit', 'Unit'], ['lot', 'Lot or batch number'],
-      ['expiration', 'Expiration date', 'date'], ['container', 'Container identifier'], ['status', 'Inventory status'],
-      ['notes', 'Notes', 'textarea'], ['supplier', 'Supplier'], ['received', 'Date received', 'date']
+      ['batch_date', 'Batch Date', 'date', null, true], ['quantity', 'QTY', 'number', null, false],
+      ['lot', 'Lot or Batch Number'], ['expiration', 'Expiration Date', 'date'],
+      ['notes', 'Notes', 'textarea'], ['supplier', 'Supplier'], ['received', 'Date Received', 'date']
     ];
     if (item.id) editInstance(item, 'edit', 'Edit Inventory', specs);
     else formDialog('Add Inventory', specs, { location_id: state.expanded, ...item }, values => request('/instances', values));
@@ -521,7 +523,7 @@ const BulkInventory = (() => {
   function viewDetails(item) {
     openDialog(item.item_name);
     dialog.append(make('p', instanceLocation(item)), inventoryFacts(item));
-    for (const [key, label] of [['description', 'Description'], ['category', 'Category'], ['sku', 'SKU'], ['supplier', 'Supplier'], ['received', 'Date received']]) {
+    for (const [key, label] of [['supplier', 'Supplier'], ['received', 'Date Received']]) {
       if (item[key]) dialog.append(make('p', `${label} · ${item[key]}`));
     }
   }
@@ -533,7 +535,7 @@ const BulkInventory = (() => {
       const history = await request('/history/' + item.id);
       if (!history.length) list.append(make('p', 'No movements recorded.'));
       for (const entry of history) {
-        list.append(make('p', `${new Date(entry.moved_at).toLocaleString()} · ${entry.action} · ${formatQuantity(entry.quantity)} ${entry.unit} · ${entry.from_location ? entry.from_location + ' → ' : ''}${entry.to_location}`));
+        list.append(make('p', `${new Date(entry.moved_at).toLocaleString()} · ${entry.action}${entry.quantity == null ? '' : ' · ' + formatQuantity(entry.quantity) + (entry.unit ? ' ' + entry.unit : '')} · ${entry.from_location ? entry.from_location + ' → ' : ''}${entry.to_location}`));
       }
     } catch (error) { list.textContent = error.message; }
   }
