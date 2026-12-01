@@ -51,7 +51,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     ]) await runSql(sql);
   }
 
-  const locationLabel = "r.name || ' / ' || l.name";
+  const locationLabel = "l.name";
   const locationJoin = 'JOIN bulk_locations l ON l.id = i.location_id JOIN bulk_rooms r ON r.id = l.room_id';
   async function search(query) {
     const filters = [], params = [];
@@ -74,10 +74,10 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       params.push(...columns.map(() => keyword));
     }
     const sort = new Map([
-      ['location', 'r.name COLLATE NOCASE, l.name COLLATE NOCASE'], ['item', 's.name COLLATE NOCASE'],
+      ['location', 'l.name COLLATE NOCASE'], ['item', 's.name COLLATE NOCASE'],
       ['expiration', "i.expiration = '', i.expiration"], ['quantity', 'i.quantity DESC'],
       ['received', 'i.received DESC'], ['updated', 'i.updated_at DESC']
-    ]).get(query.sort) || 'r.name COLLATE NOCASE, l.name COLLATE NOCASE';
+    ]).get(query.sort) || 'l.name COLLATE NOCASE';
     return allSql(`SELECT i.*, s.name AS item_name, d.category, d.description, d.sku, l.name AS location_name, l.code,
       r.id AS room_id, r.name AS room_name FROM bulk_instances i ${locationJoin}
       JOIN standard_items s ON s.id = i.definition_id LEFT JOIN bulk_definition_details d ON d.definition_id = s.id
@@ -150,13 +150,24 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       ? runSql('UPDATE bulk_rooms SET name = ? WHERE id = ?', [required(body.name), id(body.id)])
       : insert('bulk_rooms', ['name'], [required(body.name)]));
     route('post', '/location', ({body}) => withTransaction(async tx => {
-      const room = id(body.room_id);
-      if (!await getSql('SELECT id FROM bulk_rooms WHERE id = ?', [room], tx)) throw fail('Choose a room.');
+      const name = required(body.name);
       const order = body.display_order;
-      if (!Number.isSafeInteger(order)) throw fail('Enter a whole display order.');
-      const values = [room, required(body.name), text(body.code), order];
-      if (body.id) await runSql('UPDATE bulk_locations SET room_id = ?, name = ?, code = ?, display_order = ? WHERE id = ?', [...values, id(body.id)], tx);
-      else await insert('bulk_locations', ['room_id', 'name', 'code', 'display_order'], values, tx);
+      if (order !== undefined && !Number.isSafeInteger(order)) throw fail('Enter a whole display order.');
+      const record = body.id ? id(body.id) : null;
+      const existing = record && await getSql('SELECT name, display_order FROM bulk_locations WHERE id = ?', [record], tx);
+      if (record && !existing) throw fail('Location no longer exists.', 404);
+      if (existing?.name.toLowerCase() !== name.toLowerCase() &&
+          await getSql('SELECT id FROM bulk_locations WHERE name = ? COLLATE NOCASE', [name], tx)) {
+        throw fail('That location name is already in use.', 409);
+      }
+      if (existing) {
+        await runSql('UPDATE bulk_locations SET name = ?, display_order = ? WHERE id = ?', [name, order ?? existing.display_order, record], tx);
+        return;
+      }
+      await runSql("INSERT OR IGNORE INTO bulk_rooms (name) VALUES ('Bulk Inventory')", [], tx);
+      const room = await getSql("SELECT id FROM bulk_rooms WHERE name = 'Bulk Inventory'", [], tx);
+      const next = await getSql('SELECT coalesce(max(display_order), 0) + 1 AS position FROM bulk_locations', [], tx);
+      await insert('bulk_locations', ['room_id', 'name', 'display_order'], [room.id, name, order ?? next.position], tx);
     }));
     route('post', '/definition', ({body}) => withTransaction(async tx => {
       const name = required(body.name);

@@ -5,9 +5,9 @@ const BulkInventory = (() => {
     try { return localStorage.getItem(preference) === 'search' ? 'search' : 'location'; }
     catch { return 'location'; }
   };
-  const state = { mode: readMode(), room: '', expanded: '', criteria: {}, scroll: { location: 0, search: 0 } };
+  const state = { mode: readMode(), expanded: '', criteria: {}, scroll: { location: 0, search: 0 } };
   const selected = new Map();
-  let catalog = { rooms: [], locations: [], definitions: [] };
+  let catalog = { locations: [], definitions: [] };
   let rows = [], generation = 0, timer, mounted = false, drag, loadScroll = false;
   let content, controls, navigation, toolbar, status, dialog, renderedQuery, controlsNeedRefresh = false;
   const make = (tag, label, className) => {
@@ -30,10 +30,14 @@ const BulkInventory = (() => {
     if (!response.ok) throw new Error(data.message || 'Unable to access bulk inventory.');
     return data;
   }
-  const roomName = room => catalog.rooms.find(item => item.id === room)?.name || '';
-  const locationChoices = () => catalog.locations.map(l => [l.id, `${roomName(l.room_id)} / ${l.name}`]);
+  function locationName(location) {
+    const duplicate = catalog.locations.some(other => other.id !== location.id &&
+      other.name.toLowerCase() === location.name.toLowerCase());
+    return duplicate ? `${location.name} (#${location.id})` : location.name;
+  }
+  const locationChoices = () => catalog.locations.map(location => [location.id, locationName(location)]);
   const definitionChoices = current => catalog.definitions.filter(d => !d.archived || d.id === current).map(d => [d.id, d.name]);
-  const roomChoices = () => catalog.rooms.map(r => [r.id, r.name]);
+  const instanceLocation = item => locationName({ id: item.location_id, name: item.location_name });
   function field(label, value = '', type = 'text', choices) {
     const wrapper = make('label', label);
     const input = make(choices ? 'select' : type === 'textarea' ? 'textarea' : 'input');
@@ -138,21 +142,16 @@ const BulkInventory = (() => {
     toolbar.replaceChildren(
       button('Add Location', () => editLocation()),
       button('Add Inventory', () => editInventory()),
-      button('Manage Rooms and Locations', () => manageLocations()),
+      button('Manage Locations', () => choose('Manage Locations', 'Location', locationChoices(),
+        id => editLocation(catalog.locations.find(location => location.id === id)), () => editLocation())),
       button('Item Definitions', () => manageDefinitions()),
       button('Refresh', () => refresh(true))
     );
     updateSelection();
     controls.replaceChildren();
     if (state.mode === 'location') {
-      const room = field('Room', state.room, 'text', [['', 'All Rooms'], ...roomChoices()]);
-      room.input.addEventListener('change', () => {
-        state.room = room.input.value;
-        state.highlight = null;
-        render();
-      });
-      controls.append(room.wrapper, button('Reset Location View', () => {
-        Object.assign(state, { room: '', expanded: '', highlight: null, returnToSearch: false });
+      controls.append(button('Reset Location View', () => {
+        Object.assign(state, { expanded: '', highlight: null, returnToSearch: false });
         navigationControls();
         renderControls();
         render();
@@ -169,11 +168,6 @@ const BulkInventory = (() => {
       if (type === 'search') control.input.maxLength = 200;
       control.input.addEventListener(choices || type === 'date' ? 'change' : 'input', () => {
         state.criteria[key] = control.input.value;
-        if (key === 'room') {
-          state.criteria.location = '';
-          const location = advanced.querySelector('[data-location-filter]');
-          location.replaceChildren(...locationFilter().map(([id, name]) => new Option(name, id)));
-        }
         clearTimeout(timer);
         generation += 1;
         timer = setTimeout(() => refresh(), choices || type === 'date' ? 0 : 250);
@@ -181,8 +175,6 @@ const BulkInventory = (() => {
       parent.append(control.wrapper);
       return control.input;
     };
-    const locationFilter = () => [['', 'All Locations'], ...locationChoices().filter(([id]) =>
-      !state.criteria.room || catalog.locations.some(l => l.id === id && String(l.room_id) === state.criteria.room))];
     filter('keyword', 'Keyword', controls, 'search');
     controls.append(picker(), button('Clear Search', () => {
       state.criteria = {};
@@ -190,8 +182,7 @@ const BulkInventory = (() => {
       state.returnToSearch = false;
       switchMode('location');
     }));
-    filter('room', 'Room', advanced, 'text', [['', 'All Rooms'], ...roomChoices()]);
-    filter('location', 'Storage location', advanced, 'text', locationFilter()).dataset.locationFilter = '';
+    filter('location', 'Location', advanced, 'text', [['', 'All Locations'], ...locationChoices()]);
     filter('category', 'Item category', advanced, 'search');
     filter('status', 'Inventory status', advanced, 'search');
     filter('lot', 'Lot number', advanced, 'search');
@@ -267,11 +258,10 @@ const BulkInventory = (() => {
     content.append(summary);
     if (!rows.length) content.append(make('p', 'No matching inventory was found.'));
     for (const [locationId, items] of grouped) {
-      const { room_name, location_name, code, room_id } = items[0];
       const group = make('section', null, 'bulk-group');
-      group.append(make('h3', `${room_name} / ${location_name}${code ? ' · ' + code : ''}`),
+      group.append(make('h3', instanceLocation(items[0])),
         make('p', `${items.length} inventory instances`),
-        button('Go to Location', () => goToLocation(locationId, room_id)));
+        button('Go to Location', () => goToLocation(locationId)));
       appendTotals(group, items, !definition);
       group.append(...items.map(inventoryCard));
       content.append(group);
@@ -285,14 +275,14 @@ const BulkInventory = (() => {
   }
   function renderLocations(grouped) {
     const grid = make('div', null, 'bulk-grid');
-    const locations = catalog.locations.filter(l => !state.room || String(l.room_id) === state.room);
-    if (!locations.length) content.append(make('p', 'No locations in this view. Add a room and location to get started.'));
+    const locations = catalog.locations;
+    if (!locations.length) content.append(make('p', 'No locations yet. Add a location to get started.'));
     for (const location of locations) {
       const items = grouped.get(location.id) || [];
       const card = make('article', null, 'bulk-location');
       card.dataset.bulkLocation = location.id;
       if (state.highlight?.location === location.id) card.classList.add('bulk-highlight');
-      card.append(make('h3', location.name), make('p', [roomName(location.room_id), location.code].filter(Boolean).join(' · ')),
+      card.append(make('h3', locationName(location)),
         make('p', `${items.length} inventory instances`));
       const preview = make('ul');
       items.slice(0, 3).forEach(item => preview.append(make('li', `${item.item_name} · ${formatQuantity(item.quantity)} ${item.unit}`)));
@@ -306,7 +296,7 @@ const BulkInventory = (() => {
     section.dataset.bulkExpanded = '';
     const items = grouped.get(expanded.id) || [];
     const focused = state.highlight?.item;
-    section.append(make('h3', `${roomName(expanded.room_id)} / ${expanded.name}`),
+    section.append(make('h3', locationName(expanded)),
       button('Close inventory list', () => { state.expanded = ''; state.highlight = null; render(); }),
       button('Add Inventory Here', () => editInventory({ location_id: expanded.id })),
       button('Edit Location', () => editLocation(expanded)));
@@ -319,8 +309,8 @@ const BulkInventory = (() => {
   function focusExpanded() {
     content.querySelector('[data-bulk-expanded]')?.scrollIntoView({ block: 'start' });
   }
-  function goToLocation(location, room, item) {
-    Object.assign(state, { room: String(room), expanded: location, highlight: { location, item }, returnToSearch: state.mode === 'search' || state.returnToSearch });
+  function goToLocation(location, item) {
+    Object.assign(state, { expanded: location, highlight: { location, item }, returnToSearch: state.mode === 'search' || state.returnToSearch });
     switchMode('location', () => {
       content.querySelector(`[data-bulk-location="${location}"]`)?.scrollIntoView({ block: 'nearest' });
       const target = item && content.querySelector(`[data-bulk-instance="${item}"]`);
@@ -377,7 +367,7 @@ const BulkInventory = (() => {
       action('Archive Inventory', () => editInstance(item, 'archive', 'Archive Inventory', [], 'Archive this inventory instance?'));
     }
     action('View Movement History', () => viewHistory(item));
-    action('Go to Location', () => goToLocation(item.location_id, item.room_id, item.id));
+    action('Go to Location', () => goToLocation(item.location_id, item.id));
     if (state.mode === 'location') action('Find All Instances', () => {
       state.criteria = { definition: String(item.definition_id) };
       state.scroll.search = 0;
@@ -483,31 +473,11 @@ const BulkInventory = (() => {
     }
     dialog.append(button('Add ' + label, add));
   }
-  function manageLocations() {
-    openDialog('Manage Rooms and Locations');
-    dialog.append(
-      button('Rooms', () => choose('Rooms', 'Room', roomChoices(),
-        id => editRoom(catalog.rooms.find(r => r.id === id)), () => editRoom())),
-      button('Locations', () => choose('Locations', 'Location', locationChoices(),
-        id => editLocation(catalog.locations.find(l => l.id === id)), () => editLocation()))
-    );
-  }
-  function editRoom(room = {}, after) {
-    formDialog(room.id ? 'Edit Room' : 'Add Room', [['name', 'Room name']], room, async values => {
-      const result = await request('/room', { ...values, id: room.id });
-      if (after) {
-        await refresh(true);
-        after(result.id);
-      }
-    });
-  }
   function editLocation(location = {}) {
-    if (!catalog.rooms.length) return editRoom({}, room_id => editLocation({ room_id }));
-    formDialog(location.id ? 'Edit Location' : 'Add Location', [
-      ['room_id', 'Room', 'text', roomChoices()], ['name', 'Location name'], ['code', 'Location code'],
-      ['display_order', 'Display order', 'number']
-    ], { room_id: Number(state.room) || catalog.rooms[0].id, display_order: (catalog.locations.at(-1)?.display_order ?? 0) + 1, ...location },
-    values => request('/location', { ...values, id: location.id }));
+    const fields = [['name', 'Location']];
+    if (location.id) fields.push(['display_order', 'Display order', 'number']);
+    formDialog(location.id ? 'Edit Location' : 'Add Location', fields, location,
+      values => request('/location', { ...values, id: location.id }));
   }
   function manageDefinitions() {
     choose('Item Definitions', 'Item Definition', catalog.definitions.map(d => [d.id, d.name + (d.archived ? ' (archived)' : '')]),
@@ -550,7 +520,7 @@ const BulkInventory = (() => {
   }
   function viewDetails(item) {
     openDialog(item.item_name);
-    dialog.append(make('p', `${item.room_name} / ${item.location_name}${item.code ? ' · ' + item.code : ''}`), inventoryFacts(item));
+    dialog.append(make('p', instanceLocation(item)), inventoryFacts(item));
     for (const [key, label] of [['description', 'Description'], ['category', 'Category'], ['sku', 'SKU'], ['supplier', 'Supplier'], ['received', 'Date received']]) {
       if (item[key]) dialog.append(make('p', `${label} · ${item[key]}`));
     }
