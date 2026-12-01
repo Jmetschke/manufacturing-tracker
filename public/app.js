@@ -2043,7 +2043,7 @@ function showTab(tabName) {
 
   buttons.forEach(button => {
     const labels = {
-      storage: "Locations",
+      storage: "Received Items",
       bulkInventory: "Bulk Inventory Locations",
       tracker: "Timer",
       calculator: "Qty Calculator",

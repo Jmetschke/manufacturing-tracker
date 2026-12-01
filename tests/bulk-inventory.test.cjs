@@ -5,7 +5,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createClient } = require('@libsql/client');
 
-test('bulk inventory searches real instances and applies transactional moves and edits', async t => {
+async function setup(t) {
   const directory = await mkdtemp(join(tmpdir(), 'bulk-inventory-'));
   const client = createClient({ url: 'file:' + join(directory, 'inventory.db') });
   t.after(async () => {
@@ -30,7 +30,7 @@ test('bulk inventory searches real instances and applies transactional moves and
       } finally { tx.close(); }
     }
   });
-  await service.initialize();
+  await execute('PRAGMA foreign_keys = ON');
   const routes = new Map();
   const register = method => (path, handler) => routes.set(method + ' ' + path, handler);
   service.register({ get: register('GET'), post: register('POST') });
@@ -45,6 +45,12 @@ test('bulk inventory searches real instances and applies transactional moves and
     assert.equal(code, expected, result?.message);
     return result;
   }
+  return { service, execute, call };
+}
+
+test('bulk inventory searches real instances and applies transactional moves and edits', async t => {
+  const { service, execute, call } = await setup(t);
+  await service.initialize();
   const post = (path, body) => call('POST', path, { body });
   const search = query => call('GET', '/instances', { query });
   const action = (item, action, values, expected) => call('POST', '/instances/:id/:action', {
@@ -58,6 +64,7 @@ test('bulk inventory searches real instances and applies transactional moves and
   await post('/location', { name: 'Supplies' });
   await post('/location', { id: 3, name: 'Supplies Cabinet' });
   await call('POST', '/location', { body: { name: 'SHELF' } }, 409);
+  await execute("INSERT INTO standard_items VALUES (1, 'Cane Sugar', 'cane sugar'), (2, 'Received only', 'received only')");
   await post('/definition', { name: 'Cane Sugar', category: 'Ingredients', description: 'Granulated', sku: 'CS-08', supplier: 'Sweet Co' });
   await post('/definition', { name: 'Sugar Packaging', archived: true });
   const catalog = await call('GET', '/catalog');
@@ -103,4 +110,62 @@ test('bulk inventory searches real instances and applies transactional moves and
   await action(split, 'archive', {});
   assert.equal((await search({ keyword: 'Bag-01' })).length, 1);
   assert.equal((await search({ keyword: 'Bag-01', archived: 'archived' })).length, 1);
+});
+
+test('migration separates catalogs while preserving bulk instances and movement history', async t => {
+  const { service, execute, call } = await setup(t);
+  const statements = [
+    'CREATE TABLE bulk_rooms (id INTEGER PRIMARY KEY, name TEXT)',
+    'CREATE TABLE bulk_locations (id INTEGER PRIMARY KEY, room_id INTEGER REFERENCES bulk_rooms, name TEXT, code TEXT, display_order INTEGER)',
+    'CREATE TABLE bulk_definition_details (definition_id INTEGER PRIMARY KEY REFERENCES standard_items, description TEXT, category TEXT, sku TEXT, supplier TEXT, archived INTEGER)',
+    `CREATE TABLE bulk_instances (id INTEGER PRIMARY KEY, definition_id INTEGER REFERENCES standard_items,
+      location_id INTEGER REFERENCES bulk_locations, quantity REAL, unit TEXT, lot TEXT, expiration TEXT, container TEXT,
+      status TEXT, notes TEXT, supplier TEXT, received TEXT, archived INTEGER, revision INTEGER, updated_at TEXT)`,
+    `CREATE TABLE bulk_movements (id INTEGER PRIMARY KEY, instance_id INTEGER REFERENCES bulk_instances,
+      from_location TEXT, to_location TEXT, quantity REAL, unit TEXT, action TEXT, moved_at TEXT)`,
+    "INSERT INTO standard_items VALUES (1, 'Received Only', 'received only'), (2, 'Bulk Stock', 'bulk stock'), (3, 'Bulk Catalog Only', 'bulk catalog only')",
+    "INSERT INTO bulk_rooms VALUES (1, 'Warehouse')",
+    "INSERT INTO bulk_locations VALUES (1, 1, 'Shelf', '', 1)",
+    "INSERT INTO bulk_definition_details VALUES (3, 'A definition with no instances', 'Supplies', '', '', 0)",
+    "INSERT INTO bulk_instances VALUES (5, 2, 1, 7, 'lb', '', '', '', '', 'Keep dry', '', '', 0, 3, '2026-11-30T10:00:00Z')",
+    "INSERT INTO bulk_movements VALUES (9, 5, NULL, 'Shelf', 7, 'lb', 'Created', '2026-11-30T10:00:00Z')"
+  ];
+  for (const statement of statements) await execute(statement);
+  await service.initialize();
+  await service.initialize();
+  assert.deepEqual((await call('GET', '/catalog')).definitions.map(d => d.name), ['Bulk Catalog Only', 'Bulk Stock']);
+  const [instance] = await call('GET', '/instances');
+  assert.deepEqual([instance.id, instance.definition_id, instance.location_id, instance.quantity, instance.notes, instance.revision],
+    [5, 2, 1, 7, 'Keep dry', 3]);
+  const [movement] = await call('GET', '/history/:id', { params: { id: 5 } });
+  assert.deepEqual([movement.id, movement.instance_id, movement.to_location], [9, 5, 'Shelf']);
+  await call('POST', '/definition', { body: { id: 2, name: 'Renamed Bulk Stock' } });
+  await execute("INSERT INTO standard_items VALUES (4, 'New Receipt', 'new receipt')");
+  const { id } = await call('POST', '/definition', { body: { name: 'New Bulk Item' } });
+  await call('POST', '/instances', { body: { definition_id: id, location_id: 1, quantity: 2, unit: 'box' } });
+  assert.deepEqual((await execute('SELECT name FROM standard_items ORDER BY id')).rows.map(row => row.name),
+    ['Received Only', 'Bulk Stock', 'Bulk Catalog Only', 'New Receipt']);
+  assert.deepEqual((await call('GET', '/catalog')).definitions.map(d => d.name),
+    ['Bulk Catalog Only', 'New Bulk Item', 'Renamed Bulk Stock']);
+  assert.deepEqual((await execute('PRAGMA foreign_key_check')).rows, []);
+});
+
+test('report import adds names once and preserves existing bulk catalog entries', async t => {
+  const { service, execute, call } = await setup(t);
+  await service.initialize();
+  await call('POST', '/definition', { body: { name: 'powdered sugar', category: 'Ingredients', archived: true } });
+  await service.importReportItems();
+  const { definitions } = await call('GET', '/catalog');
+  assert.equal(definitions.length, 139);
+  assert.ok(definitions.some(item => item.name === 'Crimson Toro (Cranberry/Pomegrante) Abstrax Terps'));
+  assert.ok(definitions.some(item => item.name === 'Pouch - Alpha Chunk 2-Pack'));
+  const powder = definitions.find(item => item.name === 'powdered sugar');
+  assert.deepEqual([powder.category, powder.archived], ['Ingredients', 1]);
+  await call('POST', '/definition', { body: { id: powder.id, name: 'Sugar, powdered' } });
+  await service.importReportItems();
+  const updated = (await call('GET', '/catalog')).definitions;
+  assert.equal(updated.length, 139);
+  assert.ok(updated.some(item => item.name === 'Sugar, powdered'));
+  assert.deepEqual(await call('GET', '/instances'), []);
+  assert.deepEqual((await execute('SELECT id FROM standard_items')).rows, []);
 });

@@ -2152,6 +2152,7 @@ async function initializeDatabase() {
   await storageOrganization.initialize();
   await storageStock.initialize();
   await bulkInventory.initialize();
+  await bulkInventory.importReportItems();
   await currentPackages.initialize();
   for (const name of ["Production Storage", "Kitchen Storage", "Garage Storage", "Fire Ally", "SB/Vape Area", "Topicals Storage", "Fire Cabinet", "Upper Deck", "Vault"]) {
     await runSql("INSERT OR IGNORE INTO storage_locations (name) VALUES (?)", [name]);

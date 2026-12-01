@@ -2200,7 +2200,7 @@
   <button class="admin-tab-button" type="button" onclick="showAdminTab('batches')">Batch Tracker</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('calendar')">Calendar</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('ordered')">Ordered Items</button>
-  <button class="admin-tab-button" type="button" onclick="showAdminTab('storage')">Locations</button>
+  <button class="admin-tab-button" type="button" onclick="showAdminTab('storage')">Received Items</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('bulkInventory')">Bulk Inventory Locations</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('activeSkus')">Current Packages</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('alertRecipients')">Alert Recipients</button>
@@ -2833,7 +2833,7 @@
 </section>
 
 <script src="employees.js"></script>
-<section id="storagePanel" class="admin-panel"><h2>Storage Locations</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
+<section id="storagePanel" class="admin-panel"><h2>Received Items</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
 <section id="bulkInventoryPanel" class="admin-panel"></section>
 <link rel="stylesheet" href="bulk-inventory.css">
 <script defer src="bulk-inventory.js"></script>

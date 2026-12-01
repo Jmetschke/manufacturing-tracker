@@ -144,7 +144,7 @@ const BulkInventory = (() => {
       button('Add Inventory', () => editInventory()),
       button('Manage Locations', () => choose('Manage Locations', 'Location', locationChoices(),
         id => editLocation(catalog.locations.find(location => location.id === id)), () => editLocation())),
-      button('Item Definitions', () => manageDefinitions()),
+      button('Bulk Item Catalog', () => manageDefinitions()),
       button('Refresh', () => refresh(true))
     );
     updateSelection();
@@ -480,11 +480,11 @@ const BulkInventory = (() => {
       values => request('/location', { ...values, id: location.id }));
   }
   function manageDefinitions() {
-    choose('Item Definitions', 'Item Definition', catalog.definitions.map(d => [d.id, d.name + (d.archived ? ' (archived)' : '')]),
+    choose('Bulk Item Catalog', 'Bulk Item', catalog.definitions.map(d => [d.id, d.name + (d.archived ? ' (archived)' : '')]),
       id => editDefinition(catalog.definitions.find(d => d.id === id)), () => editDefinition());
   }
   function editDefinition(definition = {}) {
-    formDialog(definition.id ? 'Edit Item Definition' : 'Add Item Definition', [
+    formDialog(definition.id ? 'Edit Bulk Item' : 'Add Bulk Item', [
       ['name', 'Name'], ['description', 'Description', 'textarea'], ['category', 'Category'],
       ['sku', 'SKU or internal item number'], ['supplier', 'Supplier'], ['archived', 'Archive definition', 'checkbox']
     ], definition, values => request('/definition', { ...values, id: definition.id }));
@@ -493,11 +493,11 @@ const BulkInventory = (() => {
     if (!catalog.locations.length || !definitionChoices(item.definition_id).length) {
       openDialog('Add Inventory');
       if (!catalog.locations.length) dialog.append(button('Add Location', () => editLocation()));
-      if (!definitionChoices(item.definition_id).length) dialog.append(button('Add Item Definition', () => editDefinition()));
+      if (!definitionChoices(item.definition_id).length) dialog.append(button('Add Bulk Item', () => editDefinition()));
       return;
     }
     const specs = [
-      ['definition_id', 'Item definition', 'text', [['', 'Select item'], ...definitionChoices(item.definition_id)]],
+      ['definition_id', 'Bulk item', 'text', [['', 'Select item'], ...definitionChoices(item.definition_id)]],
       ['location_id', 'Location', 'text', [['', 'Select location'], ...locationChoices()]],
       ['quantity', 'Quantity', 'number'], ['unit', 'Unit'], ['lot', 'Lot or batch number'],
       ['expiration', 'Expiration date', 'date'], ['container', 'Container identifier'], ['status', 'Inventory status'],

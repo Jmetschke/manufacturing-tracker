@@ -2598,7 +2598,7 @@ function showAdminTab(tabName) {
   document.querySelectorAll(".admin-tab-button").forEach(button => {
     const isActive =
       (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
-      (tabName === "storage" && button.textContent === "Locations") ||
+      (tabName === "storage" && button.textContent === "Received Items") ||
       (tabName === "entries" && button.textContent === "Entries") ||
       (tabName === "review" && button.textContent === "Entries for Review") ||
       (tabName === "itemTasks" && button.textContent === "Item & Task Management") ||

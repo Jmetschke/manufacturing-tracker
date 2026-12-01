@@ -28,27 +28,71 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
   const instanceFields = ['definition_id', 'location_id', 'quantity', 'unit', 'lot', 'expiration', 'container', 'status', 'notes', 'supplier', 'received'];
   const insert = (table, fields, values, tx) =>
     getSql(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')}) RETURNING id`, values, tx);
+  const createInstances = table => `CREATE TABLE IF NOT EXISTS ${table} (
+    id INTEGER PRIMARY KEY, definition_id INTEGER NOT NULL REFERENCES bulk_definitions,
+    location_id INTEGER NOT NULL REFERENCES bulk_locations, quantity REAL NOT NULL CHECK(quantity >= 0), unit TEXT NOT NULL,
+    lot TEXT NOT NULL, expiration TEXT NOT NULL, container TEXT NOT NULL, status TEXT NOT NULL, notes TEXT NOT NULL,
+    supplier TEXT NOT NULL, received TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`;
+  const createMovements = (table, instances) => `CREATE TABLE IF NOT EXISTS ${table} (
+    id INTEGER PRIMARY KEY, instance_id INTEGER NOT NULL REFERENCES ${instances},
+    from_location TEXT, to_location TEXT NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, action TEXT NOT NULL,
+    moved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`;
+
+  async function migrateSharedDefinitions(tx) {
+    // Keep IDs and copy only definitions explicitly managed or used in Bulk Inventory.
+    await runSql(`INSERT INTO bulk_definitions (id, name, name_key, description, category, sku, supplier, archived)
+      SELECT s.id, s.name, s.name_key, coalesce(d.description, ''), coalesce(d.category, ''), coalesce(d.sku, ''),
+        coalesce(d.supplier, ''), coalesce(d.archived, 0)
+      FROM standard_items s LEFT JOIN bulk_definition_details d ON d.definition_id = s.id
+      WHERE d.definition_id IS NOT NULL OR EXISTS (SELECT 1 FROM bulk_instances i WHERE i.definition_id = s.id)`, [], tx);
+    await runSql(createInstances('bulk_instances_migrating'), [], tx);
+    await runSql(createMovements('bulk_movements_migrating', 'bulk_instances_migrating'), [], tx);
+    const fields = ['id', ...instanceFields, 'archived', 'revision', 'updated_at'].join(', ');
+    await runSql(`INSERT INTO bulk_instances_migrating (${fields}) SELECT ${fields} FROM bulk_instances`, [], tx);
+    const historyFields = 'id, instance_id, from_location, to_location, quantity, unit, action, moved_at';
+    await runSql(`INSERT INTO bulk_movements_migrating (${historyFields}) SELECT ${historyFields} FROM bulk_movements`, [], tx);
+    await runSql('DROP TABLE bulk_movements', [], tx);
+    await runSql('DROP TABLE bulk_instances', [], tx);
+    await runSql('ALTER TABLE bulk_instances_migrating RENAME TO bulk_instances', [], tx);
+    await runSql('ALTER TABLE bulk_movements_migrating RENAME TO bulk_movements', [], tx);
+    await runSql('DROP TABLE bulk_definition_details', [], tx);
+  }
+
   async function initialize() {
+    await withTransaction(async tx => {
+      await runSql(`CREATE TABLE IF NOT EXISTS bulk_rooms (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)`, [], tx);
+      await runSql(`CREATE TABLE IF NOT EXISTS bulk_locations (id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL REFERENCES bulk_rooms,
+        name TEXT NOT NULL COLLATE NOCASE, code TEXT NOT NULL DEFAULT '', display_order INTEGER NOT NULL DEFAULT 0, UNIQUE(room_id,name))`, [], tx);
+      await runSql(`CREATE TABLE IF NOT EXISTS bulk_definitions (id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL, category TEXT NOT NULL, sku TEXT NOT NULL, supplier TEXT NOT NULL, archived INTEGER NOT NULL)`, [], tx);
+      if (await getSql("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bulk_definition_details'", [], tx)) {
+        await migrateSharedDefinitions(tx);
+      } else {
+        await runSql(createInstances('bulk_instances'), [], tx);
+        await runSql(createMovements('bulk_movements', 'bulk_instances'), [], tx);
+      }
+    });
     for (const sql of [
-      `CREATE TABLE IF NOT EXISTS bulk_rooms (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)`,
-      `CREATE TABLE IF NOT EXISTS bulk_locations (id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL REFERENCES bulk_rooms,
-        name TEXT NOT NULL COLLATE NOCASE, code TEXT NOT NULL DEFAULT '', display_order INTEGER NOT NULL DEFAULT 0, UNIQUE(room_id,name))`,
-      `CREATE TABLE IF NOT EXISTS bulk_definition_details (definition_id INTEGER PRIMARY KEY REFERENCES standard_items,
-        description TEXT NOT NULL, category TEXT NOT NULL, sku TEXT NOT NULL, supplier TEXT NOT NULL, archived INTEGER NOT NULL)`,
-      `CREATE TABLE IF NOT EXISTS bulk_instances (id INTEGER PRIMARY KEY, definition_id INTEGER NOT NULL REFERENCES standard_items,
-        location_id INTEGER NOT NULL REFERENCES bulk_locations, quantity REAL NOT NULL CHECK(quantity >= 0), unit TEXT NOT NULL,
-        lot TEXT NOT NULL, expiration TEXT NOT NULL, container TEXT NOT NULL, status TEXT NOT NULL, notes TEXT NOT NULL,
-        supplier TEXT NOT NULL, received TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
-        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`,
-      `CREATE TABLE IF NOT EXISTS bulk_movements (id INTEGER PRIMARY KEY, instance_id INTEGER NOT NULL REFERENCES bulk_instances,
-        from_location TEXT, to_location TEXT NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, action TEXT NOT NULL,
-        moved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`,
       'CREATE INDEX IF NOT EXISTS bulk_instance_location ON bulk_instances(location_id, archived)',
       'CREATE INDEX IF NOT EXISTS bulk_instance_definition ON bulk_instances(definition_id, archived, location_id)',
       'CREATE INDEX IF NOT EXISTS bulk_instance_archive ON bulk_instances(archived)',
       'CREATE INDEX IF NOT EXISTS bulk_location_room ON bulk_locations(room_id, display_order)',
       'CREATE INDEX IF NOT EXISTS bulk_movement_instance ON bulk_movements(instance_id, id)'
     ]) await runSql(sql);
+  }
+
+  async function importReportItems() {
+    const names = require('./bulk-inventory-report-items.json');
+    const report = 'distru-inventory-valuation-34fa8f37-47ec-41cd-a528-a421a51306dd';
+    await withTransaction(async tx => {
+      await runSql('CREATE TABLE IF NOT EXISTS bulk_catalog_imports (report TEXT PRIMARY KEY)', [], tx);
+      const pending = await getSql('INSERT INTO bulk_catalog_imports (report) VALUES (?) ON CONFLICT DO NOTHING RETURNING report', [report], tx);
+      if (!pending) return;
+      const rows = names.map(() => "(?, ?, '', '', '', '', 0)").join(', ');
+      await runSql(`INSERT INTO bulk_definitions (name, name_key, description, category, sku, supplier, archived)
+        VALUES ${rows} ON CONFLICT(name_key) DO NOTHING`, names.flatMap(name => [name, name.toLowerCase()]), tx);
+    });
   }
 
   const locationLabel = "l.name";
@@ -69,18 +113,18 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     if (query.expiration) where("i.expiration <> '' AND i.expiration <= ?", date(query.expiration));
     const keyword = text(query.keyword);
     if (keyword) {
-      const columns = ['s.name', 'd.description', 'd.category', 'd.sku', 'i.lot', 'i.container', 'i.notes', 'i.supplier', 'd.supplier', 'r.name', 'l.name', 'l.code'];
+      const columns = ['d.name', 'd.description', 'd.category', 'd.sku', 'i.lot', 'i.container', 'i.notes', 'i.supplier', 'd.supplier', 'r.name', 'l.name', 'l.code'];
       filters.push('(' + columns.map(col => `instr(lower(${col}), lower(?)) > 0`).join(' OR ') + ')');
       params.push(...columns.map(() => keyword));
     }
     const sort = new Map([
-      ['location', 'l.name COLLATE NOCASE'], ['item', 's.name COLLATE NOCASE'],
+      ['location', 'l.name COLLATE NOCASE'], ['item', 'd.name COLLATE NOCASE'],
       ['expiration', "i.expiration = '', i.expiration"], ['quantity', 'i.quantity DESC'],
       ['received', 'i.received DESC'], ['updated', 'i.updated_at DESC']
     ]).get(query.sort) || 'l.name COLLATE NOCASE';
-    return allSql(`SELECT i.*, s.name AS item_name, d.category, d.description, d.sku, l.name AS location_name, l.code,
+    return allSql(`SELECT i.*, d.name AS item_name, d.category, d.description, d.sku, l.name AS location_name, l.code,
       r.id AS room_id, r.name AS room_name FROM bulk_instances i ${locationJoin}
-      JOIN standard_items s ON s.id = i.definition_id LEFT JOIN bulk_definition_details d ON d.definition_id = s.id
+      JOIN bulk_definitions d ON d.id = i.definition_id
       ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''} ORDER BY ${sort}, i.id`, params);
   }
 
@@ -90,8 +134,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     return row;
   }
   async function definition(value, tx, current) {
-    const row = await getSql(`SELECT s.id FROM standard_items s LEFT JOIN bulk_definition_details d ON d.definition_id = s.id
-      WHERE s.id = ? AND (coalesce(d.archived,0) = 0 OR s.id = ?)`, [id(value), current ?? null], tx);
+    const row = await getSql(`SELECT id FROM bulk_definitions WHERE id = ? AND (archived = 0 OR id = ?)`, [id(value), current ?? null], tx);
     if (!row) throw fail('Choose an active item definition.');
     return row.id;
   }
@@ -139,8 +182,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       const [rooms, locations, definitions] = await Promise.all([
         allSql('SELECT * FROM bulk_rooms ORDER BY name COLLATE NOCASE'),
         allSql('SELECT * FROM bulk_locations ORDER BY display_order, id'),
-        allSql(`SELECT s.id, s.name, d.description, d.category, d.sku, d.supplier, coalesce(d.archived,0) AS archived
-          FROM standard_items s LEFT JOIN bulk_definition_details d ON d.definition_id = s.id ORDER BY s.name COLLATE NOCASE`)
+        allSql('SELECT id, name, description, category, sku, supplier, archived FROM bulk_definitions ORDER BY name COLLATE NOCASE')
       ]);
       return { rooms, locations, definitions };
     });
@@ -171,17 +213,15 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     }));
     route('post', '/definition', ({body}) => withTransaction(async tx => {
       const name = required(body.name);
-      const key = name.toLowerCase();
-      let definitionId;
-      if (body.id) {
-        definitionId = id(body.id);
-        if (!await getSql('SELECT id FROM standard_items WHERE id = ?', [definitionId], tx)) throw fail('Item definition no longer exists.', 404);
-        await runSql('UPDATE standard_items SET name = ?, name_key = ? WHERE id = ?', [name, key, definitionId], tx);
-      } else definitionId = (await insert('standard_items', ['name', 'name_key'], [name, key], tx)).id;
-      await runSql(`INSERT INTO bulk_definition_details VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(definition_id) DO UPDATE
-        SET description = excluded.description, category = excluded.category, sku = excluded.sku,
-        supplier = excluded.supplier, archived = excluded.archived`,
-      [definitionId, text(body.description, 4000), text(body.category), text(body.sku), text(body.supplier), Number(body.archived === true)], tx);
+      const fields = ['name', 'name_key', 'description', 'category', 'sku', 'supplier', 'archived'];
+      const values = [name, name.toLowerCase(), text(body.description, 4000), text(body.category), text(body.sku),
+        text(body.supplier), Number(body.archived === true)];
+      if (!body.id) return insert('bulk_definitions', fields, values, tx);
+      const record = id(body.id);
+      const updated = await getSql(`UPDATE bulk_definitions SET ${fields.map(field => field + ' = ?').join(', ')}
+        WHERE id = ? RETURNING id`, [...values, record], tx);
+      if (!updated) throw fail('Bulk item no longer exists.', 404);
+      return updated;
     }));
     route('post', '/instances', ({body}) => withTransaction(tx => saveInstance(body, null, tx)));
     route('post', '/move', ({body}) => withTransaction(async tx => {
@@ -220,5 +260,5 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       }
     }));
   }
-  return { initialize, register };
+  return { initialize, importReportItems, register };
 };
