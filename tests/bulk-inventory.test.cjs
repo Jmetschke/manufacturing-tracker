@@ -197,3 +197,39 @@ test('inventory requires only a bulk item, location and valid batch date', async
   const [created] = await call('GET', '/history/:id', { params: { id: withoutQuantity.id } });
   assert.equal(created.quantity, null);
 });
+
+test('room and item audits save all instances, treat blanks as correct and preserve snapshots', async t => {
+  const { service, call } = await setup(t);
+  await service.initialize();
+  const post = (path, body, status = 200) => call('POST', path, { body }, status);
+  await post('/location', { name: 'Kitchen' });
+  await post('/location', { name: 'Warehouse' });
+  await post('/definition', { name: 'Sugar' });
+  await post('/definition', { name: 'Cocoa' });
+  const base = { definition_id: 1, location_id: 1, batch_date: '2026-11-30' };
+  await post('/instances', { ...base, quantity: 5 });
+  await post('/instances', { ...base, definition_id: 2, notes: 'Keep sealed' });
+  await post('/instances', { ...base, location_id: 2 });
+  const [sugar, cocoa, warehouseSugar] = await call('GET', '/instances');
+  const room = { scope: 'location', scope_id: 1 };
+  const cocoaFinding = { id: cocoa.id, revision: cocoa.revision, finding: 'Seal broken' };
+  await post('/audits', { ...room, entries: [cocoaFinding] }, 409);
+  await post('/audits', { ...room, entries: [cocoaFinding, cocoaFinding] }, 400);
+  const { id: roomAudit } = await post('/audits', { ...room, entries: [sugar, cocoaFinding] });
+  const item = { scope: 'definition', scope_id: 1 };
+  const { id: itemAudit } = await post('/audits', { ...item, entries: [sugar, { ...warehouseSugar, finding: '  ' }] });
+  await post('/move', { location_id: 2, instances: [sugar] });
+  await post('/audits', { ...room, entries: [sugar, cocoaFinding] }, 409);
+  await post('/audits', { ...item, entries: [sugar, warehouseSugar] }, 409);
+  const savedRoom = await call('GET', '/audits/:id', { params: { id: roomAudit } });
+  assert.deepEqual([savedRoom.scope_name, savedRoom.instance_count, savedRoom.finding_count], ['Kitchen', 2, 1]);
+  assert.deepEqual(savedRoom.findings.map(row => [row.item_name, row.location_name, row.finding]), [
+    ['Sugar', 'Kitchen', null], ['Cocoa', 'Kitchen', 'Seal broken']
+  ]);
+  const savedItem = await call('GET', '/audits/:id', { params: { id: itemAudit } });
+  assert.deepEqual([savedItem.scope_name, savedItem.instance_count, savedItem.finding_count], ['Sugar', 2, 0]);
+  assert.deepEqual(savedItem.findings.map(row => [row.location_name, row.quantity, row.finding]), [
+    ['Kitchen', 5, null], ['Warehouse', null, null]
+  ]);
+  assert.deepEqual((await call('GET', '/audits')).map(row => row.id), [itemAudit, roomAudit]);
+});

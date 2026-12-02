@@ -82,6 +82,11 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       }
     });
     for (const sql of [
+      `CREATE TABLE IF NOT EXISTS bulk_audits (
+        id INTEGER PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('location','definition')),
+        scope_id INTEGER NOT NULL, scope_name TEXT NOT NULL, instance_count INTEGER NOT NULL,
+        finding_count INTEGER NOT NULL, findings TEXT NOT NULL,
+        saved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`,
       'CREATE INDEX IF NOT EXISTS bulk_instance_location ON bulk_instances(location_id, archived)',
       'CREATE INDEX IF NOT EXISTS bulk_instance_definition ON bulk_instances(definition_id, archived, location_id)',
       'CREATE INDEX IF NOT EXISTS bulk_instance_archive ON bulk_instances(archived)',
@@ -105,7 +110,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
 
   const locationLabel = "l.name";
   const locationJoin = 'JOIN bulk_locations l ON l.id = i.location_id JOIN bulk_rooms r ON r.id = l.room_id';
-  async function search(query) {
+  async function search(query, tx) {
     const filters = [], params = [];
     function where(sql, value) { filters.push(sql); params.push(value); }
     const archived = query.archived || 'active';
@@ -133,7 +138,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     return allSql(`SELECT i.id, ${instanceFields.map(field => 'i.' + field).join(', ')}, i.unit, i.archived, i.revision, i.updated_at, d.name AS item_name, d.category, d.description, d.sku, l.name AS location_name, l.code,
       r.id AS room_id, r.name AS room_name FROM bulk_instances i ${locationJoin}
       JOIN bulk_definitions d ON d.id = i.definition_id
-      ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''} ORDER BY ${sort}, i.id`, params);
+      ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''} ORDER BY ${sort}, i.id`, params, tx);
   }
 
   async function location(value, tx) {
@@ -177,6 +182,36 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
     return row;
   }
 
+  async function saveAudit(body, tx) {
+    const { scope, entries } = body;
+    if (!['location', 'definition'].includes(scope) || !Array.isArray(entries) || !entries.length) {
+      throw fail('Choose a room or bulk item with inventory to audit.');
+    }
+    const scopeId = id(body.scope_id);
+    const group = await getSql(scope === 'location'
+      ? 'SELECT name FROM bulk_locations WHERE id = ?'
+      : 'SELECT name FROM bulk_definitions WHERE id = ?', [scopeId], tx);
+    if (!group) throw fail('The selected audit group no longer exists.', 404);
+    const submitted = new Map();
+    for (const entry of entries) {
+      const instance = id(entry?.id);
+      if (submitted.has(instance) || !Number.isSafeInteger(entry.revision)) throw fail('Invalid audit entries.');
+      submitted.set(instance, { revision: entry.revision, finding: text(entry.finding, 4000) });
+    }
+    const instances = await search({ [scope]: scopeId }, tx);
+    if (instances.length !== submitted.size || instances.some(item => submitted.get(item.id)?.revision !== item.revision)) {
+      throw fail('Inventory changed during this audit. Refresh the group and review it before saving.', 409);
+    }
+    const findings = instances.map(item => ({
+      id: item.id, item_name: item.item_name, location_name: item.location_name,
+      batch_date: item.batch_date, quantity: item.quantity, lot: item.lot, expiration: item.expiration,
+      notes: item.notes, supplier: item.supplier, received: item.received,
+      finding: submitted.get(item.id).finding || null
+    }));
+    return insert('bulk_audits', ['scope', 'scope_id', 'scope_name', 'instance_count', 'finding_count', 'findings'],
+      [scope, scopeId, group.name, findings.length, findings.filter(item => item.finding).length, JSON.stringify(findings)], tx);
+  }
+
   function register(app) {
     const route = (method, path, handler) => app[method]('/bulk-inventory' + path, async (req, res) => {
       try { res.set('Cache-Control', 'no-store').json((await handler(req)) ?? { saved: true }); }
@@ -197,6 +232,14 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       return { rooms, locations, definitions };
     });
     route('get', '/instances', req => search(req.query));
+    route('post', '/audits', ({body}) => withTransaction(tx => saveAudit(body, tx)));
+    route('get', '/audits', () => allSql(`SELECT id, scope, scope_name, instance_count, finding_count, saved_at
+      FROM bulk_audits ORDER BY id DESC LIMIT 50`));
+    route('get', '/audits/:id', async req => {
+      const audit = await getSql('SELECT * FROM bulk_audits WHERE id = ?', [id(req.params.id)]);
+      if (!audit) throw fail('Audit no longer exists.', 404);
+      return { ...audit, findings: JSON.parse(audit.findings) };
+    });
     route('get', '/history/:id', req => allSql('SELECT * FROM bulk_movements WHERE instance_id = ? ORDER BY id DESC', [id(req.params.id)]));
     route('post', '/room', ({body}) => body.id
       ? runSql('UPDATE bulk_rooms SET name = ? WHERE id = ?', [required(body.name), id(body.id)])

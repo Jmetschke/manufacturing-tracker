@@ -2,11 +2,15 @@ const BulkInventory = (() => {
   const panel = document.getElementById('bulkInventoryPanel');
   const preference = 'bulkInventoryView';
   const readMode = () => {
-    try { return localStorage.getItem(preference) === 'search' ? 'search' : 'location'; }
+    try {
+      const mode = localStorage.getItem(preference);
+      return ['search', 'audit'].includes(mode) ? mode : 'location';
+    }
     catch { return 'location'; }
   };
-  const state = { mode: readMode(), expanded: '', criteria: {}, scroll: { location: 0, search: 0 } };
+  const state = { mode: readMode(), expanded: '', criteria: {}, scroll: { location: 0, search: 0, audit: 0 } };
   const selected = new Map();
+  const audit = { scope: 'location', groups: { location: '', definition: '' }, drafts: new Map(), saving: new Set() };
   let catalog = { locations: [], definitions: [] };
   let rows = [], generation = 0, timer, mounted = false, drag, loadScroll = false;
   let content, controls, navigation, toolbar, status, dialog, renderedQuery, controlsNeedRefresh = false;
@@ -63,14 +67,14 @@ const BulkInventory = (() => {
     dialog = make('dialog', null, 'bulk-dialog');
     panel.append(make('h2', 'Bulk Inventory Locations'), navigation, toolbar, controls, status, content, dialog);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && panel.classList.contains('active')) refresh();
+      if (!document.hidden && panel.classList.contains('active') && state.mode !== 'audit') refresh();
     });
     window.setInterval(() => {
-      if (!document.hidden && panel.classList.contains('active') && !dialog.open && !drag) refresh();
+      if (!document.hidden && panel.classList.contains('active') && !dialog.open && !drag && state.mode !== 'audit') refresh();
     }, 15000);
   }
   function navigationControls() {
-    navigation.replaceChildren(...[['location', 'Location View'], ['search', 'Inventory Search']].map(([mode, label]) => {
+    navigation.replaceChildren(...[['location', 'Location View'], ['search', 'Inventory Search'], ['audit', 'Audit']].map(([mode, label]) => {
       const control = button(label, () => switchMode(mode));
       control.setAttribute('aria-pressed', String(state.mode === mode));
       return control;
@@ -98,10 +102,11 @@ const BulkInventory = (() => {
       after?.();
     });
   }
-  function picker() {
+  function picker(value = state.criteria.definition, onPick, { all = true, includeArchived = false } = {}) {
     const wrapper = make('div', null, 'bulk-picker');
-    const chosen = catalog.definitions.find(d => String(d.id) === state.criteria.definition);
-    const trigger = button(chosen?.name || 'All Items', () => {
+    const chosen = catalog.definitions.find(d => String(d.id) === value);
+    const placeholder = all ? 'All Items' : 'Choose a Bulk Item';
+    const trigger = button(chosen?.name || placeholder, () => {
       choices.hidden = !choices.hidden;
       trigger.setAttribute('aria-expanded', String(!choices.hidden));
       if (!choices.hidden) {
@@ -110,7 +115,7 @@ const BulkInventory = (() => {
       }
     });
     trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-label', 'Inventory item: ' + (chosen?.name || 'All Items'));
+    trigger.setAttribute('aria-label', 'Inventory item: ' + (chosen?.name || placeholder));
     const choices = make('div');
     choices.hidden = true;
     const search = field('Find an item definition', '', 'search');
@@ -118,9 +123,11 @@ const BulkInventory = (() => {
     function options() {
       list.replaceChildren();
       const term = search.input.value.trim().toLowerCase();
-      for (const [id, name] of [['', 'All Items'], ...definitionChoices(chosen?.id)]) {
+      for (const [id, name] of [...(all ? [['', placeholder]] : []), ...
+        (includeArchived ? catalog.definitions.map(d => [d.id, d.name]) : definitionChoices(chosen?.id))]) {
         if (id && !name.toLowerCase().includes(term)) continue;
         list.append(button(name, () => {
+          if (onPick) return onPick(String(id));
           state.criteria.definition = String(id);
           renderControls();
           controls.querySelector('.bulk-picker button').focus();
@@ -139,6 +146,8 @@ const BulkInventory = (() => {
   }
   function renderControls() {
     controlsNeedRefresh = false;
+    controls.replaceChildren();
+    if (state.mode === 'audit') return renderAuditControls();
     toolbar.replaceChildren(
       button('Add Location', () => editLocation()),
       button('Add Inventory', () => editInventory()),
@@ -148,7 +157,6 @@ const BulkInventory = (() => {
       button('Refresh', () => refresh(true))
     );
     updateSelection();
-    controls.replaceChildren();
     if (state.mode === 'location') {
       controls.append(button('Reset Location View', () => {
         Object.assign(state, { expanded: '', highlight: null, returnToSearch: false });
@@ -193,11 +201,13 @@ const BulkInventory = (() => {
   async function refresh(rebuild = false) {
     clearTimeout(timer);
     const version = ++generation;
-    const params = new URLSearchParams(state.mode === 'search' ? state.criteria : {});
+    const group = audit.groups[audit.scope];
+    const filters = state.mode === 'search' ? state.criteria : state.mode === 'audit' && group ? { [audit.scope]: group } : {};
+    const params = new URLSearchParams(filters);
     const queryKey = state.mode + ':' + params;
     const pageY = window.scrollY;
     try {
-      const [nextCatalog, nextRows] = await Promise.all([request('/catalog'), request('/instances?' + params)]);
+      const [nextCatalog, nextRows] = await Promise.all([request('/catalog'), state.mode === 'audit' && !group ? [] : request('/instances?' + params)]);
       if (version !== generation) return;
       const changed = JSON.stringify(nextCatalog) !== JSON.stringify(catalog);
       const recordsChanged = JSON.stringify(nextRows) !== JSON.stringify(rows);
@@ -219,6 +229,140 @@ const BulkInventory = (() => {
       if (version === generation) status.textContent = error.message;
     }
   }
+  function renderAuditControls() {
+    toolbar.replaceChildren(button('Refresh Audit', () => refresh(true)), button('Recent Audits', showAuditHistory));
+    const scope = field('Audit by', audit.scope, 'text', [['location', 'Room / Location'], ['definition', 'Bulk Item']]);
+    scope.input.addEventListener('change', () => {
+      audit.scope = scope.input.value;
+      selectAuditGroup(audit.groups[audit.scope]);
+      controls.querySelector('select')?.focus();
+    });
+    controls.append(scope.wrapper);
+    if (audit.scope === 'location') {
+      const group = field('Room / Location', audit.groups.location, 'text', [['', 'Choose a location'], ...locationChoices()]);
+      group.input.addEventListener('change', () => {
+        selectAuditGroup(group.input.value);
+        controls.querySelectorAll('select')[1]?.focus();
+      });
+      controls.append(group.wrapper);
+    } else {
+      controls.append(picker(audit.groups.definition, id => {
+        selectAuditGroup(id);
+        controls.querySelector('.bulk-picker button').focus();
+      }, { all: false, includeArchived: true }));
+    }
+  }
+
+  function selectAuditGroup(id) {
+    audit.groups[audit.scope] = id;
+    content.replaceChildren();
+    renderControls();
+    refresh();
+  }
+
+  function renderAudit() {
+    const scope = audit.scope;
+    const group = audit.groups[scope];
+    if (!group) {
+      content.append(make('p', 'Choose a room, location, or bulk item to start an audit.'));
+      return;
+    }
+    if (!rows.length) {
+      content.append(make('p', 'There are no active inventory instances in this group.'));
+      return;
+    }
+    const key = scope + ':' + group;
+    const draft = audit.drafts.get(key) || new Map();
+    audit.drafts.set(key, draft);
+    const form = make('form', null, 'bulk-audit-form');
+    const intro = make('p', `Review all ${rows.length} instances. Leave a finding blank to mark that instance correct.`);
+    form.append(intro);
+    const instances = rows;
+    for (const item of instances) {
+      const card = auditCard(item, instanceLocation(item));
+      const finding = field('Finding (optional)', draft.get(item.id), 'textarea');
+      finding.input.setAttribute('aria-label', `Finding for ${item.item_name} at ${instanceLocation(item)}, instance ${item.id}`);
+      finding.input.readOnly = audit.saving.has(key);
+      finding.input.addEventListener('input', () => draft.set(item.id, finding.input.value));
+      card.append(finding.wrapper);
+      form.append(card);
+    }
+    const save = make('button', 'Save Audit');
+    save.type = 'submit';
+    save.disabled = audit.saving.has(key);
+    const feedback = make('p');
+    feedback.setAttribute('role', 'status');
+    form.append(save, feedback);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (audit.saving.has(key)) return;
+      audit.saving.add(key);
+      save.disabled = true;
+      const inputs = form.querySelectorAll('textarea');
+      inputs.forEach(input => { input.readOnly = true; });
+      let saved;
+      try {
+        const entries = instances.map(item => ({ ...reference(item), finding: draft.get(item.id) || '' }));
+        saved = await request('/audits', { scope, scope_id: Number(group), entries });
+        audit.drafts.delete(key);
+      } catch (error) {
+        if (form.isConnected) feedback.textContent = error.message;
+        else status.textContent = error.message;
+      } finally {
+        audit.saving.delete(key);
+        save.disabled = false;
+        inputs.forEach(input => { input.readOnly = false; });
+      }
+      const sameGroup = state.mode === 'audit' && audit.scope === scope && audit.groups[scope] === group &&
+        renderedQuery === 'audit:' + new URLSearchParams({ [scope]: group });
+      if (sameGroup && (saved || !form.isConnected)) render();
+      if (saved && sameGroup && panel.classList.contains('active')) showSavedAudit(saved.id);
+    });
+    content.append(form);
+  }
+
+  function auditCard(item, location) {
+    const card = make('article', null, 'bulk-instance');
+    const header = make('div', null, 'bulk-audit-heading');
+    header.append(make('h4', item.item_name), make('p', location));
+    card.append(header, inventoryFacts(item));
+    if (item.supplier) card.append(make('p', `Supplier · ${item.supplier}`));
+    if (item.received) card.append(make('p', `Date Received · ${item.received}`));
+    return card;
+  }
+
+  async function showAuditHistory() {
+    openDialog('Recent Audits');
+    const list = make('div', 'Loading saved audits…');
+    dialog.append(list);
+    try {
+      const audits = await request('/audits');
+      list.replaceChildren();
+      if (!audits.length) list.append(make('p', 'No audits have been saved.'));
+      for (const audit of audits) {
+        const label = `${audit.scope_name} · ${new Date(audit.saved_at).toLocaleString()} · ${audit.finding_count} ${audit.finding_count === 1 ? 'finding' : 'findings'}`;
+        list.append(button(label, () => showSavedAudit(audit.id)));
+      }
+    } catch (error) { list.textContent = error.message; }
+  }
+
+  async function showSavedAudit(id) {
+    openDialog('Saved Audit');
+    const report = make('div', 'Loading saved audit…');
+    dialog.append(report);
+    try {
+      const audit = await request('/audits/' + id);
+      report.replaceChildren(make('h4', audit.scope_name),
+        make('p', `${audit.scope === 'location' ? 'Room / Location' : 'Bulk Item'} · ${new Date(audit.saved_at).toLocaleString()}`),
+        make('p', `${audit.instance_count - audit.finding_count} correct · ${audit.finding_count} with findings`));
+      for (const item of audit.findings) {
+        const card = auditCard(item, item.location_name);
+        card.append(make('p', item.finding || 'Correct', 'bulk-notes'));
+        report.append(card);
+      }
+    } catch (error) { report.textContent = error.message; }
+  }
+
   function updateSelection() {
     toolbar.querySelector('[data-bulk-selection]')?.remove();
     if (!selected.size) return;
@@ -241,6 +385,7 @@ const BulkInventory = (() => {
   }
   function render() {
     content.replaceChildren();
+    if (state.mode === 'audit') return renderAudit();
     const grouped = new Map();
     for (const item of rows) {
       if (!grouped.has(item.location_id)) grouped.set(item.location_id, []);

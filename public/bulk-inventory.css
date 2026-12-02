@@ -76,3 +76,13 @@
 @media (min-width: 1100px) {
   .bulk-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+.bulk-audit-heading {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+.bulk-audit-form label { display: block; }
+#bulkInventoryPanel .bulk-audit-form textarea { min-height: 58px; }
+.bulk-audit-form > button { margin-top: 8px !important; }
