@@ -19,15 +19,47 @@ let adminCalendarStartDate = null;
 let productionNeedsRows = [];
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const eventCompanyOptions = ["Snackbar", "Hijnx", "Snackbar & Hijnx"];
-const alertRecipientTypeOptions = [
-  { value: "recipe_published", label: "Recipe Published" },
-  { value: "delivery_added", label: "Delivery Added" },
-  { value: "delivery_scheduled", label: "Delivery Scheduled" },
-  { value: "delivery_completed", label: "Delivery Completed" },
-  { value: "low_inventory", label: "Low Inventory" },
-  { value: "task_assigned", label: "Task Assigned" },
-  { value: "system_error", label: "System Error" }
+const alertRecipientGroups = [
+  {
+    label: "Ordered Items tab info",
+    options: [
+      { value: "delivery_added", label: "Delivery Added" },
+      { value: "delivery_scheduled", label: "Delivery Scheduled" },
+      { value: "delivery_completed", label: "Delivery Completed" }
+    ]
+  },
+  {
+    label: "Daily Report",
+    options: [
+      { value: "daily_batch_age", label: "Working batch changes age color", detail: "Daily at 7 AM Central when a working batch turns yellow, orange, or red." }
+    ]
+  },
+  {
+    label: "Calendar & Schedule",
+    options: [
+      { value: "schedule_tomorrow", label: "Tomorrow’s scheduled batches", detail: "Daily at 3 PM Central when batches are scheduled for the next day." }
+    ]
+  },
+  {
+    label: "Bulk Inventory Locations",
+    options: [
+      { value: "bulk_expiration", label: "Inventory expiring within 7 days", detail: "Daily at 7 AM Central when active inventory is due to expire." },
+      { value: "bulk_audit_findings", label: "Audit saved with findings", detail: "Sent when a saved audit includes a finding." }
+    ]
+  },
+  {
+    label: "Other existing alerts",
+    options: [
+      { value: "recipe_published", label: "Recipe Published" },
+      { value: "low_inventory", label: "Low Inventory" },
+      { value: "task_assigned", label: "Task Assigned" },
+      { value: "system_error", label: "System Error" }
+    ]
+  }
 ];
+const alertRecipientLabels = new Map(alertRecipientGroups.flatMap(group =>
+  group.options.map(option => [option.value, option.label])));
+alertRecipientLabels.set("all", "All existing alert types");
 const hijnxBatchOptions = [
   "Alpha Chunk - 1pk",
   "Alpha Chunk - 2pk",
@@ -4084,17 +4116,37 @@ function renderAlertRecipientTypeOptions(selectedTypes = []) {
   const selected = new Set(selectedTypes);
   container.innerHTML = "";
 
-  alertRecipientTypeOptions.forEach(option => {
-    const label = document.createElement("label");
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.className = "alert-recipient-type";
-    checkbox.value = option.value;
-    checkbox.checked = selected.has(option.value);
-    label.appendChild(checkbox);
-    label.appendChild(document.createTextNode(option.label));
-    container.appendChild(label);
+  const groups = [...alertRecipientGroups];
+  const other = selectedTypes.filter(type => !alertRecipientGroups.some(group => group.options.some(option => option.value === type)));
+  if (other.length) groups.push({
+    label: "Saved subscriptions",
+    options: other.map(value => ({ value, label: alertRecipientLabels.get(value) || value }))
   });
+  for (const group of groups) {
+    const box = document.createElement("fieldset");
+    box.className = "alert-type-group";
+    const legend = document.createElement("legend");
+    legend.textContent = group.label;
+    box.append(legend);
+    for (const option of group.options) {
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "alert-recipient-type";
+      checkbox.value = option.value;
+      checkbox.checked = selected.has(option.value);
+      const copy = document.createElement("span");
+      copy.append(document.createTextNode(option.label));
+      if (option.detail) {
+        const detail = document.createElement("small");
+        detail.textContent = option.detail;
+        copy.append(detail);
+      }
+      label.append(checkbox, copy);
+      box.append(label);
+    }
+    container.append(box);
+  }
 }
 
 function getSelectedAlertRecipientTypes() {
@@ -4171,7 +4223,7 @@ function renderAlertRecipients() {
     ].filter(Boolean).join(", ") || "In-app only";
     const status = Number(recipient.is_active) ? "Active" : "Inactive";
 
-    [recipient.name, recipient.email || "-", recipient.phone_number || "-", channels, (recipient.alert_types || []).join(", "), status].forEach((value, index) => {
+    [recipient.name, recipient.email || "-", recipient.phone_number || "-", channels, (recipient.alert_types || []).map(type => alertRecipientLabels.get(type) || type).join(", "), status].forEach((value, index) => {
       const cell = document.createElement("td");
       cell.textContent = value;
       if (index === 5) {

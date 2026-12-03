@@ -2,7 +2,8 @@ function getBatchAge(date, today = new Date()) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
   if (!match) return { days: null, color: 'neutral' };
   // Calendar dates, rather than elapsed hours, avoid daylight-saving offsets.
-  const days = Math.floor((Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) -
+  const todayUtc = typeof today === 'string' ? Date.parse(today) : Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  const days = Math.floor((todayUtc -
     Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) / 86400000);
   return { days, color: days < 1 ? 'neutral' : days <= 5 ? 'green' : days <= 8 ? 'yellow' : days <= 12 ? 'orange' : 'red' };
 }
@@ -53,3 +54,5 @@ function appendBatchPriority(card, batch) {
   });
   card.appendChild(header);
 }
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { getBatchAge };

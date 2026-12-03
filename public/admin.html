@@ -117,7 +117,7 @@
     }
     .alert-item-title { font-weight: bold; margin-bottom: 3px; }
     .alert-item-meta { color: #555; font-size: 0.82rem; margin-bottom: 6px; }
-    .alert-item-message { line-height: 1.35; }
+    .alert-item-message { line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
     .alert-read-button { margin: 8px 0 0; }
     .admin-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid #ccc; }
     .admin-tab-button { border: 0; border-bottom: 3px solid transparent; background: transparent; cursor: pointer; padding: 10px 14px; }
@@ -313,18 +313,29 @@
       width: 100%;
     }
     .alert-recipient-toggles,
-    .alert-type-options,
     .alert-recipient-actions {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
     }
-    .alert-type-options label {
-      border: 1px solid #d8d8d2;
-      background: #fbfcfa;
-      padding: 6px 8px;
-      font-weight: normal;
+    .alert-type-options {
+      display: grid;
+      gap: 8px;
+      margin-top: 8px;
     }
+    .alert-type-group {
+      display: grid;
+      gap: 7px;
+      min-width: 0;
+      margin: 0;
+      padding: 8px 10px;
+      border: 1px solid #c3c6bd;
+      border-radius: 6px;
+      background: #fbfcfa;
+    }
+    .alert-type-group legend { padding-inline: 4px; font-weight: bold; }
+    .alert-type-options label { align-items: flex-start; font-weight: normal; }
+    .alert-type-options small { display: block; margin-top: 2px; }
     .alert-recipient-status {
       font-weight: bold;
     }

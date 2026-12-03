@@ -9,4 +9,4 @@ function updateBatchChecklist(payload, { batchType, batchIndex, item, key, compl
   batch.checklist = { ...batch.checklist, [key]: completed };
   return payload;
 }
-module.exports = { updateBatchChecklist };
+module.exports = { updateBatchChecklist, KEYS };

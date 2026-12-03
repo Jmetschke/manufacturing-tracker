@@ -20,7 +20,16 @@ const inventory = require("./server/equipment-inventory")({ runSql, allSql, getS
 const currentPackages = require("./server/current-packages")({ runSql, allSql, getSql, withTransaction,
   readWorkbook: buffer => readXlsxFile(repairWorkbookDimensions(buffer)) });
 const storageOrganization = require("./server/storage-organization")({runSql,getSql,allSql,withTransaction});
-const bulkInventory = require("./server/bulk-inventory")({ runSql, allSql, getSql, withTransaction });
+const { createActivityAlerts, types: activityAlertTypes } = require("./server/activity-alerts");
+const activityAlerts = createActivityAlerts({
+  calendarStore, allSql, parseSchedule: parseSchedulePayloadForCleanup,
+  subscribed: activityAlertSubscriptions,
+  publish: alert => createAlert({ ...alert, channels: ["in_app", "email", "sms"] }),
+  wasPublished: async key => Boolean(await getSql("SELECT 1 FROM alerts WHERE event_key = ?", [key]))
+});
+const bulkInventory = require("./server/bulk-inventory")({
+  runSql, allSql, getSql, withTransaction, auditSaved: activityAlerts.auditSaved
+});
 const storageStock = require("./server/storage-stock")({runSql,getSql,allSql,withTransaction});
 const employees = require("./server/employees")({ runSql, allSql, withTransaction });
 const app = express();
@@ -59,6 +68,7 @@ const pendingItemMasterImports = new Map();
 const pendingActiveSkuImports = new Map();
 const ITEM_MASTER_IMPORT_TTL_MS = 30 * 60 * 1000;
 
+const ACTIVITY_ALERT_TYPES = new Set(Object.values(activityAlertTypes));
 const ALERT_TYPE_OPTIONS = Object.freeze([
   "recipe_published",
   "delivery_added",
@@ -809,7 +819,12 @@ function normalizeAlertTypes(value) {
 
 function alertRecipientMatchesType(recipient, alertType) {
   const types = normalizeAlertTypes(recipient.alert_types);
-  return types.includes(alertType) || types.includes("all");
+  return types.includes(alertType) || (!ACTIVITY_ALERT_TYPES.has(alertType) && types.includes("all"));
+}
+
+async function activityAlertSubscriptions() {
+  const recipients = await allSql("SELECT alert_types FROM alert_recipients WHERE COALESCE(is_active, 1) = 1");
+  return new Set(recipients.flatMap(recipient => normalizeAlertTypes(recipient.alert_types)));
 }
 
 function validateAlertRecipientPayload(body, existing = {}) {
@@ -939,10 +954,14 @@ async function sendAlertSms(alert, recipient) {
     return { sent: false, error: `Recipient ${recipient.name} does not have a valid E.164 phone number` };
   }
 
+  const fullMessage = `${alert.title}: ${alert.message}`;
+  const body = ACTIVITY_ALERT_TYPES.has(alert.type) && fullMessage.length > 1400
+    ? fullMessage.slice(0, 1340).trimEnd() + "… See app Alerts for the full list."
+    : fullMessage;
   await getAlertSmsClient(config).messages.create({
     from: config.from,
     to: recipient.phone_number,
-    body: `${alert.title}: ${alert.message}`
+    body
   });
 
   return { sent: true, error: "" };
@@ -1015,6 +1034,7 @@ async function createAlert({
   title,
   message,
   related_record_id = null,
+  event_key = null,
   channels = ["in_app"]
 }) {
   const alertType = normalizeRequiredText(type);
@@ -1029,22 +1049,16 @@ async function createAlert({
     throw new Error("Alert type, title, and message are required");
   }
 
-  const result = await runSql(
-    `INSERT INTO alerts (
-       recipient,
-       type,
-       title,
-       message,
-       related_record_id,
-       sent_email,
-       sent_sms
-     )
-     VALUES (?, ?, ?, ?, ?, 0, 0)`,
-    [alertRecipient, alertType, alertTitle, alertMessage, relatedRecordId]
+  const result = await getSql(
+    `INSERT INTO alerts (recipient, type, title, message, related_record_id, sent_email, sent_sms, event_key)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?)
+     ON CONFLICT(event_key) DO NOTHING RETURNING id`,
+    [alertRecipient, alertType, alertTitle, alertMessage, relatedRecordId, event_key]
   );
+  if (!result) return null;
 
   const alert = {
-    id: result.lastID,
+    id: result.id,
     recipient: alertRecipient,
     type: alertType,
     title: alertTitle,
@@ -2179,6 +2193,8 @@ async function initializeDatabase() {
   await addMissingColumn("alerts", "email_error", "TEXT");
   await addMissingColumn("alerts", "sms_error", "TEXT");
   await addMissingColumn("alerts", "created_at", "TEXT");
+  await addMissingColumn("alerts", "event_key", "TEXT");
+  await runSql("CREATE UNIQUE INDEX IF NOT EXISTS alert_event_key ON alerts(event_key)");
   await addMissingColumn("alert_recipients", "name", "TEXT");
   await addMissingColumn("alert_recipients", "email", "TEXT");
   await addMissingColumn("alert_recipients", "phone_number", "TEXT");
@@ -5819,6 +5835,16 @@ initializeDatabase()
   .then(() => {
     app.listen(PORT, () => {
       console.log("Running on port " + PORT);
+      let running = false;
+      async function checkActivityAlerts() {
+        if (running) return;
+        running = true;
+        try { await activityAlerts.check(); }
+        catch (err) { console.warn("Could not check activity alerts:", err.message); }
+        finally { running = false; }
+      }
+      checkActivityAlerts();
+      setInterval(checkActivityAlerts, 60_000).unref();
     });
   })
   .catch(err => {

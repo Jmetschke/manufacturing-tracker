@@ -1,4 +1,4 @@
-module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
+module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
   const fail = (message, status = 400) => Object.assign(new Error(message), { status });
   const id = value => {
     const number = Number(value);
@@ -208,8 +208,10 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       notes: item.notes, supplier: item.supplier, received: item.received,
       finding: submitted.get(item.id).finding || null
     }));
-    return insert('bulk_audits', ['scope', 'scope_id', 'scope_name', 'instance_count', 'finding_count', 'findings'],
-      [scope, scopeId, group.name, findings.length, findings.filter(item => item.finding).length, JSON.stringify(findings)], tx);
+    const findingCount = findings.filter(item => item.finding).length;
+    const { id: auditId } = await insert('bulk_audits', ['scope', 'scope_id', 'scope_name', 'instance_count', 'finding_count', 'findings'],
+      [scope, scopeId, group.name, findings.length, findingCount, JSON.stringify(findings)], tx);
+    return { id: auditId, scope_name: group.name, instance_count: findings.length, finding_count: findingCount };
   }
 
   function register(app) {
@@ -232,7 +234,11 @@ module.exports = ({ runSql, allSql, getSql, withTransaction }) => {
       return { rooms, locations, definitions };
     });
     route('get', '/instances', req => search(req.query));
-    route('post', '/audits', ({body}) => withTransaction(tx => saveAudit(body, tx)));
+    route('post', '/audits', async ({body}) => {
+      const audit = await withTransaction(tx => saveAudit(body, tx));
+      auditSaved?.(audit).catch(error => console.warn('Could not create bulk audit alert:', error.message));
+      return { id: audit.id };
+    });
     route('get', '/audits', () => allSql(`SELECT id, scope, scope_name, instance_count, finding_count, saved_at
       FROM bulk_audits ORDER BY id DESC LIMIT 50`));
     route('get', '/audits/:id', async req => {
