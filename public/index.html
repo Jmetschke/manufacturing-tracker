@@ -2122,6 +2122,7 @@
   <button class="tab-button" type="button" onclick="showTab('storage')">Received Items</button>
   <button class="tab-button" type="button" onclick="showTab('bulkInventory')">Bulk Inventory Locations</button>
   <button class="tab-button" type="button" onclick="showTab('activeSkus')">Current Packages</button>
+  <button class="tab-button" type="button" onclick="showTab('deliveryAssignments')">Delivery Assignments</button>
 </div>
 
 <section id="trackerTab" class="tab-panel active">
@@ -2596,6 +2597,9 @@
 <script src="employees.js"></script>
 <section id="storagePanel" class="tab-panel"><h2>Received Items</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
 <section id="bulkInventoryPanel" class="tab-panel"></section>
+<section id="deliveryAssignmentsPanel" class="tab-panel"></section>
+<link rel="stylesheet" href="delivery-assignments.css">
+<script defer src="delivery-assignments.js"></script>
 <link rel="stylesheet" href="bulk-inventory.css">
 <script defer src="bulk-inventory.js"></script>
 <link rel="stylesheet" href="storage-locations.css">

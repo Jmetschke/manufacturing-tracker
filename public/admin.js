@@ -2615,6 +2615,8 @@ function showAdminTab(tabName) {
   if (tabName !== "bulkInventory" && typeof BulkInventory !== "undefined") BulkInventory.leave();
   document.getElementById("bulkInventoryPanel").classList.toggle("active", tabName === "bulkInventory");
   if (tabName === "bulkInventory") BulkInventory.load();
+  const deliveryAssignments = document.getElementById("deliveryAssignmentsPanel");
+  deliveryAssignments.classList.toggle("active", tabName === "deliveryAssignments");
   clearAdminPrintModes();
 
   document.getElementById("entriesPanel").classList.toggle("active", tabName === "entries");
@@ -2629,6 +2631,7 @@ function showAdminTab(tabName) {
 
   document.querySelectorAll(".admin-tab-button").forEach(button => {
     const isActive =
+      (tabName === "deliveryAssignments" && button.textContent === "Delivery Assignments") ||
       (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
       (tabName === "storage" && button.textContent === "Received Items") ||
       (tabName === "entries" && button.textContent === "Entries") ||
@@ -7114,6 +7117,7 @@ if (window.matchMedia) {
 }
 
 function getActiveAdminTabName() {
+  if (document.getElementById("deliveryAssignmentsPanel").classList.contains("active")) return "deliveryAssignments";
   if (document.getElementById("reviewPanel").classList.contains("active")) return "review";
   if (document.getElementById("itemTaskManagementPanel").classList.contains("active")) return "itemTasks";
   if (document.getElementById("alertRecipientsPanel").classList.contains("active")) return "alertRecipients";

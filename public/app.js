@@ -2021,6 +2021,8 @@ function showTab(tabName) {
   if (tabName !== "bulkInventory" && typeof BulkInventory !== "undefined") BulkInventory.leave();
   document.getElementById("bulkInventoryPanel").classList.toggle("active", tabName === "bulkInventory");
   if (tabName === "bulkInventory") BulkInventory.load();
+  const deliveryAssignments = document.getElementById("deliveryAssignmentsPanel");
+  deliveryAssignments.classList.toggle("active", tabName === "deliveryAssignments");
   const trackerTab = document.getElementById("trackerTab");
   const calculatorTab = document.getElementById("calculatorTab");
   const phCalculatorTab = document.getElementById("phCalculatorTab");
@@ -2051,7 +2053,8 @@ function showTab(tabName) {
       schedule: "Schedule",
       daily: "Daily Report",
       ordered: "Ordered Items",
-      activeSkus: "Current Packages"
+      activeSkus: "Current Packages",
+      deliveryAssignments: "Delivery Assignments"
     };
     const isActive =
       button.textContent.trim() === labels[tabName];
