@@ -2523,6 +2523,22 @@ async function parseActiveSkuWorkbook(buffer) {
   return parsedRows;
 }
 
+app.post("/delivery-assignments/import-preview", express.raw({
+  type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
+  limit: "14mb"
+}), async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) {
+    return res.status(400).json({ message: "Choose an Excel .xlsx workbook." });
+  }
+  const { SHEET, parseDeliveryAssignments } = require("./server/delivery-assignments");
+  try {
+    const rows = await readXlsxFile(req.body, { sheet: SHEET });
+    res.set("Cache-Control", "no-store").json(parseDeliveryAssignments(rows));
+  } catch {
+    res.status(400).json({ message: 'Could not read the "ORDERS TO DELIVER" sheet. Choose the delivery schedule .xlsx workbook.' });
+  }
+});
+
 app.post("/active-skus/import-preview", express.raw({
   type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
   limit: "14mb"

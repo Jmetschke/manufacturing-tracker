@@ -2,7 +2,14 @@ const DeliveryAssignments = (() => {
   const panel = document.getElementById('deliveryAssignmentsPanel');
   panel.innerHTML = `
     <h2>Delivery Assignments</h2>
-    <div class="delivery-assignment-toolbar"><button type="button" data-add-delivery>Add Delivery</button></div>
+    <div class="delivery-assignment-toolbar">
+      <form data-import-delivery>
+        <label>Delivery schedule (.xlsx) <input type="file" accept=".xlsx" required></label>
+        <button type="submit">Import Schedule</button>
+      </form>
+      <button type="button" data-add-delivery>Add Delivery</button>
+    </div>
+    <p data-delivery-status role="status"></p>
     <div class="delivery-assignment-grid"></div>
   `;
   const grid = panel.querySelector('.delivery-assignment-grid');
@@ -66,6 +73,50 @@ const DeliveryAssignments = (() => {
     grid.append(card);
     return date;
   }
+
+  const importForm = panel.querySelector('[data-import-delivery]');
+  const fileInput = importForm.querySelector('input');
+  const importButton = importForm.querySelector('button');
+  const status = panel.querySelector('[data-delivery-status]');
+  importForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const file = fileInput.files[0];
+    if (!file || !/\.xlsx$/i.test(file.name)) {
+      status.textContent = 'Choose an Excel .xlsx workbook.';
+      return;
+    }
+    importButton.disabled = true;
+    fileInput.disabled = true;
+    status.textContent = 'Reading the delivery schedule…';
+    try {
+      const response = await fetch('/delivery-assignments/import-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        body: file
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result) throw new Error(result?.message || 'Could not import the delivery schedule.');
+      const { assignments, today, tomorrow, missingDriver, conflictingDetails } = result;
+      const dateRange = `${today} and ${tomorrow} (Central Time)`;
+      const messages = assignments.length
+        ? [`Imported ${assignments.length} delivery ${assignments.length === 1 ? 'card' : 'cards'} for ${dateRange}.`]
+        : [`No assigned deliveries found for ${dateRange}.`];
+      if (missingDriver) messages.push(`Skipped ${missingDriver} ${missingDriver === 1 ? 'stop' : 'stops'} without a driver.`);
+      if (conflictingDetails) messages.push('Some vans or departure times differed for the same driver and date. The first values listed were used.');
+      if (assignments.length) {
+        grid.replaceChildren();
+        nextNumber = 1;
+        assignments.forEach(addCard);
+      }
+      status.textContent = messages.join(' ');
+      fileInput.value = '';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      importButton.disabled = false;
+      fileInput.disabled = false;
+    }
+  });
 
   panel.querySelector('[data-add-delivery]').addEventListener('click', () => addCard().focus());
   addCard();
