@@ -2617,6 +2617,7 @@ function showAdminTab(tabName) {
   if (tabName === "bulkInventory") BulkInventory.load();
   const deliveryAssignments = document.getElementById("deliveryAssignmentsPanel");
   deliveryAssignments.classList.toggle("active", tabName === "deliveryAssignments");
+  if (tabName === "deliveryAssignments") DeliveryAssignments.load();
   clearAdminPrintModes();
 
   document.getElementById("entriesPanel").classList.toggle("active", tabName === "entries");

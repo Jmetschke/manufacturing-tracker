@@ -2023,6 +2023,7 @@ function showTab(tabName) {
   if (tabName === "bulkInventory") BulkInventory.load();
   const deliveryAssignments = document.getElementById("deliveryAssignmentsPanel");
   deliveryAssignments.classList.toggle("active", tabName === "deliveryAssignments");
+  if (tabName === "deliveryAssignments") DeliveryAssignments.load();
   const trackerTab = document.getElementById("trackerTab");
   const calculatorTab = document.getElementById("calculatorTab");
   const phCalculatorTab = document.getElementById("phCalculatorTab");

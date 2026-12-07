@@ -20,6 +20,8 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   align-items: start;
+  max-width: 1250px;
+  touch-action: pan-y;
 }
 .delivery-assignment-card {
   min-width: 0;
@@ -92,8 +94,35 @@
 .delivery-assignment-card td input {
   margin-top: 0;
 }
-@media (max-width: 760px) {
-  .delivery-assignment-grid {
-    grid-template-columns: minmax(0, 1fr);
+.delivery-assignment-day > h3 { margin: 4px 0 10px; }
+.delivery-assignment-day > form + form { margin-top: 12px; }
+.delivery-assignment-history { grid-column: 1 / -1; }
+.delivery-assignment-history:not(.is-expanded) > section { display: none; }
+.delivery-assignment-history.is-expanded > section { max-width: 605px; margin-top: 12px; }
+.delivery-day-navigation { display: none; }
+.delivery-card-actions { padding: 6px 8px; border-top: 1px solid #89979d; }
+.delivery-card-actions small { margin-inline-start: 8px; }
+@media (min-width: 761px) {
+  .delivery-assignment-card :is(input[type="text"], input[type="date"], input[type="time"]) {
+    min-height: 34px;
+    padding: 4px 6px;
+    font-size: 14px;
   }
+  .delivery-assignment-card :is(th, td) { padding-block: 4px; }
+  .delivery-assignment-date, .delivery-assignment-route { padding: 7px 9px; }
+}
+@media (max-width: 760px) {
+  .delivery-assignment-grid { grid-template-columns: minmax(0, 1fr); }
+  .delivery-day-navigation:not([hidden]) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-block: 8px;
+  }
+  .delivery-day-navigation small { color: rgb(32 48 57 / 70%); text-align: center; }
+  .delivery-assignment-history { display: contents; }
+  .delivery-assignment-history > button { display: none; }
+  .delivery-assignment-grid .delivery-assignment-day:not(.is-current-day) { display: none; }
+  .delivery-assignment-grid .delivery-assignment-day.is-current-day { display: block; margin-top: 0; }
 }

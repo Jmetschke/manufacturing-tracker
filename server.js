@@ -27,6 +27,7 @@ const activityAlerts = createActivityAlerts({
   publish: alert => createAlert({ ...alert, channels: ["in_app", "email", "sms"] }),
   wasPublished: async key => Boolean(await getSql("SELECT 1 FROM alerts WHERE event_key = ?", [key]))
 });
+const deliveryAssignments = require("./server/delivery-assignments");
 const bulkInventory = require("./server/bulk-inventory")({
   runSql, allSql, getSql, withTransaction, auditSaved: activityAlerts.auditSaved
 });
@@ -1868,6 +1869,8 @@ async function reconcileCalendarDatabase() {
 }
 
 async function initializeDatabase() {
+  await deliveryAssignments.initialize(runSql);
+
   await employees.initialize();
   await runSql(`
     CREATE TABLE IF NOT EXISTS items (
@@ -2523,20 +2526,12 @@ async function parseActiveSkuWorkbook(buffer) {
   return parsedRows;
 }
 
-app.post("/delivery-assignments/import-preview", express.raw({
-  type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
-  limit: "14mb"
-}), async (req, res) => {
-  if (!Buffer.isBuffer(req.body) || !req.body.length) {
-    return res.status(400).json({ message: "Choose an Excel .xlsx workbook." });
-  }
-  const { SHEET, parseDeliveryAssignments } = require("./server/delivery-assignments");
-  try {
-    const rows = await readXlsxFile(req.body, { sheet: SHEET });
-    res.set("Cache-Control", "no-store").json(parseDeliveryAssignments(rows));
-  } catch {
-    res.status(400).json({ message: 'Could not read the "ORDERS TO DELIVER" sheet. Choose the delivery schedule .xlsx workbook.' });
-  }
+deliveryAssignments.register(app, {
+  raw: express.raw({
+    type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
+    limit: "14mb"
+  }),
+  readWorkbook: readXlsxFile, runSql, allSql, getSql, withTransaction
 });
 
 app.post("/active-skus/import-preview", express.raw({

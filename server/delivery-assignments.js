@@ -35,16 +35,21 @@ function deliveryTime(value) {
   return `${String(hour).padStart(2, '0')}:${minutes}`;
 }
 
-function parseDeliveryAssignments(rows, now = new Date()) {
+function centralDates(now = new Date()) {
   const parts = Object.fromEntries(dateFormat.formatToParts(now).map(({ type, value }) => [type, value]));
   const today = `${parts.year}-${parts.month}-${parts.day}`;
   const tomorrow = new Date(Date.parse(today) + DAY_MS).toISOString().slice(0, 10);
+  return { today, tomorrow };
+}
+
+function parseDeliveryAssignments(rows, now = new Date()) {
+  const { today, tomorrow } = centralDates(now);
   const groups = new Map();
   let missingDriver = 0;
   let conflictingDetails = 0;
   for (const row of rows) {
     const date = isoDate(row[15]);
-    if (date !== today && date !== tomorrow) continue;
+    if (!date || date < today) continue;
     const name = cellText(row[0]);
     if (!name) continue;
     const driver = cellText(row[18]).replace(/\s+/g, ' ');
@@ -67,4 +72,78 @@ function parseDeliveryAssignments(rows, now = new Date()) {
   return { today, tomorrow, assignments, missingDriver, conflictingDetails };
 }
 
-module.exports = { SHEET, parseDeliveryAssignments };
+async function initialize(runSql) {
+  await runSql(`CREATE TABLE IF NOT EXISTS delivery_assignments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_date TEXT NOT NULL,
+    card TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1
+  )`);
+  await runSql('CREATE INDEX IF NOT EXISTS delivery_assignments_date ON delivery_assignments(delivery_date, id)');
+}
+
+function register(app, { raw, readWorkbook, runSql, allSql, getSql, withTransaction, clock = () => new Date() }) {
+  const readSchedule = async (tx, now = clock()) => ({
+    ...centralDates(now),
+    assignments: (await allSql('SELECT * FROM delivery_assignments ORDER BY delivery_date, id', [], tx))
+      .map(({ id, delivery_date, revision, card }) => ({ ...JSON.parse(card), id, date: delivery_date, revision }))
+  });
+  app.get('/delivery-assignments', async (req, res) => {
+    try { res.set('Cache-Control', 'no-store').json(await readSchedule()); }
+    catch (error) { console.error('Delivery schedule load:', error.message); res.status(500).json({ message: 'Could not load the delivery schedule.' }); }
+  });
+  app.post('/delivery-assignments/import', raw, async (req, res) => {
+    let rows;
+    try {
+      if (!Buffer.isBuffer(req.body) || !req.body.length) throw new Error();
+      rows = await readWorkbook(req.body, { sheet: SHEET });
+      if (!rows.some(row => cellText(row[15]).toUpperCase() === 'DELIVERY DATE' &&
+          /^DRIVERS?$/i.test(cellText(row[18])))) throw new Error();
+    } catch {
+      return res.status(400).json({ message: 'Choose a delivery workbook with the ORDERS TO DELIVER sheet and its delivery date and driver columns.' });
+    }
+    try {
+      const result = await withTransaction(async tx => {
+        const now = clock();
+        const { today, assignments, missingDriver, conflictingDetails } = parseDeliveryAssignments(rows, now);
+        await runSql('DELETE FROM delivery_assignments WHERE delivery_date >= ?', [today], tx);
+        for (const { date, ...card } of assignments) {
+          await runSql('INSERT INTO delivery_assignments (delivery_date, card) VALUES (?, ?)', [date, JSON.stringify(card)], tx);
+        }
+        return { ...await readSchedule(tx, now), importedCount: assignments.length, missingDriver, conflictingDetails };
+      });
+      res.json(result);
+    } catch (error) {
+      console.error('Delivery schedule import:', error.message);
+      res.status(500).json({ message: 'Could not save the delivery schedule. Try importing again.' });
+    }
+  });
+  app.post('/delivery-assignments/card', async (req, res) => {
+    const body = req.body || {};
+    const date = isoDate(body.date);
+    const driver = cellText(body.driver);
+    if (!date || !driver || !Array.isArray(body.stops) || body.stops.length > 200 ||
+        (body.id != null && (!Number.isSafeInteger(body.id) || !Number.isSafeInteger(body.revision)))) {
+      return res.status(400).json({ message: 'Enter a valid date, driver, and delivery stops.' });
+    }
+    const card = {
+      driver, van: cellText(body.van), departureTime: deliveryTime(body.departureTime),
+      swag: body.swag === true, isNew: body.isNew === true,
+      stops: body.stops.map(stop => ({ name: cellText(stop?.name), time: deliveryTime(stop?.time) }))
+        .filter(stop => stop.name || stop.time)
+    };
+    try {
+      const saved = body.id == null
+        ? await getSql('INSERT INTO delivery_assignments (delivery_date, card) VALUES (?, ?) RETURNING id, revision', [date, JSON.stringify(card)])
+        : await getSql(`UPDATE delivery_assignments SET delivery_date = ?, card = ?, revision = revision + 1
+          WHERE id = ? AND revision = ? RETURNING id, revision`, [date, JSON.stringify(card), body.id, body.revision]);
+      if (!saved) return res.status(409).json({ message: 'This card changed after you opened it. Reopen Delivery Assignments to see the latest schedule.' });
+      res.json({ ...card, ...saved, date });
+    } catch (error) {
+      console.error('Delivery card save:', error.message);
+      res.status(500).json({ message: 'Could not save this delivery card.' });
+    }
+  });
+}
+
+module.exports = { SHEET, centralDates, parseDeliveryAssignments, initialize, register };
