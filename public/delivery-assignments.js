@@ -17,6 +17,7 @@ const DeliveryAssignments = (() => {
   const navigation = document.createElement('nav');
   navigation.className = 'delivery-day-navigation';
   navigation.setAttribute('aria-label', 'Delivery days');
+  navigation.hidden = true;
   navigation.innerHTML = '<button type="button">Previous day</button><small>Swipe left or right to change days</small><button type="button">Next day</button>';
   grid.before(navigation);
   const [previous, next] = navigation.querySelectorAll('button');
@@ -25,7 +26,8 @@ const DeliveryAssignments = (() => {
   let requestVersion = 0;
   let loaded = false;
   let importing = false;
-  let historyOpen = false;
+  let desktopDay = '';
+  const phone = matchMedia('(max-width: 760px)');
   const desktopDate = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
   const weekdays = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' });
   const centralDate = new Intl.DateTimeFormat('en-CA', {
@@ -110,7 +112,7 @@ const DeliveryAssignments = (() => {
         const originalDate = assignment.date;
         Object.assign(assignment, saved);
         if (saved.date !== originalDate) {
-          activeDay = saved.date;
+          activeDay = desktopDay = saved.date;
           render();
         } else feedback.textContent = 'Saved.';
       } catch (error) { feedback.textContent = error.message; }
@@ -126,24 +128,46 @@ const DeliveryAssignments = (() => {
     return [...new Set([schedule.today, ...schedule.assignments.map(card => card.date)])].filter(Boolean).sort();
   }
 
-  function selectDay(date, scroll = false) {
-    activeDay = date;
+  function offsetDay(date, step) {
+    const nextDate = dateValue(date);
+    nextDate.setUTCDate(nextDate.getUTCDate() + step);
+    return nextDate.toISOString().slice(0, 10);
+  }
+
+  function updateNavigation() {
     const dates = days();
-    const index = dates.indexOf(activeDay);
-    previous.disabled = index <= 0;
-    next.disabled = index < 0 || index >= dates.length - 1;
-    navigation.hidden = dates.length < 2;
-    for (const section of grid.querySelectorAll('[data-delivery-date]')) {
-      section.classList.toggle('is-current-day', section.dataset.deliveryDate === activeDay);
+    if (!dates.length) return;
+    navigation.hidden = phone.matches && dates.length < 2;
+    if (phone.matches) {
+      const index = dates.indexOf(activeDay);
+      previous.disabled = index <= 0;
+      next.disabled = index >= dates.length - 1;
+    } else {
+      previous.disabled = desktopDay <= dates[0];
+      next.disabled = desktopDay >= dates.at(-1);
+      ensureDay(desktopDay);
+      ensureDay(offsetDay(desktopDay, 1));
     }
-    if (scroll && matchMedia('(max-width: 760px)').matches) navigation.scrollIntoView({ block: 'nearest' });
+    const visible = phone.matches ? [activeDay] : [desktopDay, offsetDay(desktopDay, 1)];
+    for (const section of grid.children) section.hidden = !visible.includes(section.dataset.deliveryDate);
   }
 
   function moveDay(step) {
     const dates = days();
-    const nextDate = dates[dates.indexOf(activeDay) + step];
-    if (nextDate) selectDay(nextDate, true);
+    if (phone.matches) {
+      const nextDate = dates[dates.indexOf(activeDay) + step];
+      if (!nextDate) return;
+      activeDay = nextDate;
+      updateNavigation();
+      navigation.scrollIntoView({ block: 'nearest' });
+    } else {
+      const nextDate = offsetDay(desktopDay, step);
+      if (nextDate < dates[0] || nextDate > dates.at(-1)) return;
+      desktopDay = nextDate;
+      updateNavigation();
+    }
   }
+  phone.addEventListener('change', updateNavigation);
   previous.addEventListener('click', () => moveDay(-1));
   next.addEventListener('click', () => moveDay(1));
   let gesture;
@@ -155,49 +179,44 @@ const DeliveryAssignments = (() => {
   }, { passive: true });
   grid.addEventListener('touchcancel', () => { gesture = undefined; }, { passive: true });
   grid.addEventListener('touchend', event => {
-    if (!gesture || !matchMedia('(max-width: 760px)').matches) return;
+    if (!gesture || !phone.matches) return;
     const dx = event.changedTouches[0].clientX - gesture.clientX;
     const dy = event.changedTouches[0].clientY - gesture.clientY;
     gesture = undefined;
     if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) moveDay(dx < 0 ? 1 : -1);
   }, { passive: true });
 
+  function ensureDay(date) {
+    const sections = [...grid.children];
+    const existing = sections.find(section => section.dataset.deliveryDate === date);
+    if (existing) return existing;
+
+    const section = document.createElement('section');
+    section.dataset.deliveryDate = date;
+    section.className = 'delivery-assignment-day';
+    const label = date === schedule.today ? 'Today' : date === schedule.tomorrow ? 'Tomorrow' : weekdays.format(dateValue(date));
+    const heading = document.createElement('h3');
+    heading.textContent = `${label} · ${desktopDate.format(dateValue(date))}`;
+    section.append(heading);
+    const cards = schedule.assignments.filter(card => card.date === date);
+    cards.forEach((card, index) => addCard(section, card, index + 1));
+    if (!cards.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'No deliveries scheduled.';
+      section.append(empty);
+    }
+    const following = sections.find(day => day.dataset.deliveryDate > date);
+    grid.insertBefore(section, following ?? null);
+    return section;
+  }
+
   function render() {
     grid.replaceChildren();
     const dates = days();
-    const history = document.createElement('div');
-    history.className = 'delivery-assignment-history';
-    history.classList.toggle('is-expanded', historyOpen);
-    const summary = document.createElement('button');
-    summary.type = 'button';
-    summary.textContent = 'Past deliveries';
-    summary.setAttribute('aria-expanded', String(historyOpen));
-    summary.addEventListener('click', () => {
-      historyOpen = !historyOpen;
-      history.classList.toggle('is-expanded', historyOpen);
-      summary.setAttribute('aria-expanded', String(historyOpen));
-    });
-    history.append(summary);
-    for (const date of dates) {
-      const section = document.createElement('section');
-      section.dataset.deliveryDate = date;
-      section.className = 'delivery-assignment-day';
-      const label = date === schedule.today ? 'Today' : date === schedule.tomorrow ? 'Tomorrow' : weekdays.format(dateValue(date));
-      const heading = document.createElement('h3');
-      heading.textContent = `${label} · ${desktopDate.format(dateValue(date))}`;
-      section.append(heading);
-      const cards = schedule.assignments.filter(card => card.date === date);
-      cards.forEach((card, index) => addCard(section, card, index + 1));
-      if (!cards.length) {
-        const empty = document.createElement('p');
-        empty.textContent = 'No deliveries scheduled.';
-        section.append(empty);
-      }
-      if (date < schedule.today) history.append(section);
-      else grid.append(section);
-    }
-    if (history.childElementCount > 1) grid.append(history);
-    selectDay(dates.includes(activeDay) ? activeDay : schedule.today);
+    if (!dates.includes(activeDay)) activeDay = schedule.today;
+    if (!desktopDay || desktopDay < dates[0] || desktopDay > dates.at(-1)) desktopDay = schedule.today;
+    dates.forEach(ensureDay);
+    updateNavigation();
   }
 
   async function send(url, options = {}) {
@@ -214,7 +233,7 @@ const DeliveryAssignments = (() => {
       const result = await send('/delivery-assignments');
       if (version !== requestVersion) return;
       const changedDay = schedule.today !== result.today;
-      if (changedDay) activeDay = result.today;
+      if (changedDay) activeDay = desktopDay = result.today;
       if (JSON.stringify(schedule) !== JSON.stringify(result)) {
         schedule = result;
         render();
@@ -256,7 +275,7 @@ const DeliveryAssignments = (() => {
       });
       schedule = result;
       loaded = true;
-      activeDay = schedule.today;
+      activeDay = desktopDay = schedule.today;
       render();
       const messages = [`Saved ${importedCount} delivery ${importedCount === 1 ? 'card' : 'cards'} for today and upcoming dates.`];
       if (missingDriver) messages.push(`Skipped ${missingDriver} ${missingDriver === 1 ? 'stop' : 'stops'} without a driver.`);
@@ -275,13 +294,14 @@ const DeliveryAssignments = (() => {
 
   panel.querySelector('[data-add-delivery]').addEventListener('click', () => {
     if (!loaded || importing) return;
-    const date = matchMedia('(max-width: 760px)').matches ? activeDay : schedule.today;
+    const date = phone.matches ? activeDay : desktopDay;
     const section = [...grid.querySelectorAll('[data-delivery-date]')].find(node => node.dataset.deliveryDate === date);
     if (!section) return;
     section.querySelector(':scope > p')?.remove();
     const draft = { date };
     schedule.assignments.push(draft);
     addCard(section, draft, section.querySelectorAll('form').length + 1).focus();
+    updateNavigation();
   });
   function checkDate() {
     if (!panel.classList.contains('active') || document.hidden) return;
