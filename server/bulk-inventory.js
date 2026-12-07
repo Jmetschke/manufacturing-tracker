@@ -1,4 +1,23 @@
+const { setTimeout: delay } = require('node:timers/promises');
+
 module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
+  function isWriteContention(error) {
+    return /^SQLITE_(BUSY|LOCKED)(_|$)/.test(error.code || '');
+  }
+
+  async function write(operation) {
+    // Retry only lock errors. A transport error can leave the commit outcome unknown.
+    for (const pause of [0, 80, 180, 400, 800]) {
+      if (pause) await delay(pause + Math.floor(Math.random() * 40));
+      try {
+        return await withTransaction(operation);
+      } catch (error) {
+        if (!isWriteContention(error)) throw error;
+        if (pause === 800) throw fail('Inventory is busy. Your changes are still in the form. Try saving again.', 503);
+      }
+    }
+  }
+
   const fail = (message, status = 400) => Object.assign(new Error(message), { status });
   const id = value => {
     const number = Number(value);
@@ -27,8 +46,10 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
   };
   const instanceFields = ['definition_id', 'location_id', 'batch_date', 'quantity', 'lot', 'expiration', 'notes', 'supplier', 'received'];
   const copyFields = [...instanceFields, 'unit'];
-  const insert = (table, fields, values, tx) =>
-    getSql(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')}) RETURNING id`, values, tx);
+  async function insert(table, fields, values, tx) {
+    const result = await runSql(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`, values, tx);
+    return { id: result.lastID };
+  }
   const createInstances = table => `CREATE TABLE IF NOT EXISTS ${table} (
     id INTEGER PRIMARY KEY, definition_id INTEGER NOT NULL REFERENCES bulk_definitions,
     location_id INTEGER NOT NULL REFERENCES bulk_locations, batch_date TEXT NOT NULL DEFAULT '',
@@ -100,8 +121,8 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
     const report = 'distru-inventory-valuation-34fa8f37-47ec-41cd-a528-a421a51306dd';
     await withTransaction(async tx => {
       await runSql('CREATE TABLE IF NOT EXISTS bulk_catalog_imports (report TEXT PRIMARY KEY)', [], tx);
-      const pending = await getSql('INSERT INTO bulk_catalog_imports (report) VALUES (?) ON CONFLICT DO NOTHING RETURNING report', [report], tx);
-      if (!pending) return;
+      const pending = await runSql('INSERT INTO bulk_catalog_imports (report) VALUES (?) ON CONFLICT DO NOTHING', [report], tx);
+      if (!pending.changes) return;
       const rows = names.map(() => "(?, ?, '', '', '', '', 0)").join(', ');
       await runSql(`INSERT INTO bulk_definitions (name, name_key, description, category, sku, supplier, archived)
         VALUES ${rows} ON CONFLICT(name_key) DO NOTHING`, names.flatMap(name => [name, name.toLowerCase()]), tx);
@@ -146,31 +167,33 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
     if (!row) throw fail('Choose an existing location.');
     return row;
   }
-  async function definition(value, tx, current) {
-    const row = await getSql(`SELECT id FROM bulk_definitions WHERE id = ? AND (archived = 0 OR id = ?)`, [id(value), current ?? null], tx);
-    if (!row) throw fail('Choose an active item definition.');
-    return row.id;
-  }
   async function log(instance, from, to, amount, unit, action, tx) {
     await insert('bulk_movements', ['instance_id', 'from_location', 'to_location', 'quantity', 'unit', 'action'],
       [instance, from, to, amount, unit, action], tx);
   }
   async function saveInstance(body, current, tx) {
-    const target = await location(body.location_id, tx);
+    const destination = id(body.location_id);
+    const definitionId = id(body.definition_id);
     const batchDate = date(body.batch_date);
     if (!batchDate) throw fail('Enter a batch date.');
     const amount = body.quantity == null ? null : quantity(body.quantity);
     const values = [
-      await definition(body.definition_id, tx, current?.definition_id), target.id, batchDate, amount,
+      definitionId, destination, batchDate, amount,
       text(body.lot), date(body.expiration), text(body.notes, 4000), text(body.supplier), date(body.received)
     ];
+    const references = await getSql(`SELECT
+      (SELECT name FROM bulk_locations WHERE id = ?) AS location_name,
+      EXISTS (SELECT 1 FROM bulk_definitions WHERE id = ? AND (archived = 0 OR id = ?)) AS valid_definition`,
+      [destination, definitionId, current?.definition_id ?? null], tx);
+    if (references.location_name == null) throw fail('Choose an existing location.');
+    if (!references.valid_definition) throw fail('Choose an active item definition.');
     if (!current) {
       const { id: created } = await insert('bulk_instances', instanceFields, values, tx);
-      await log(created, null, target.label, amount, '', 'Created', tx);
+      await log(created, null, references.location_name, amount, '', 'Created', tx);
       return;
     }
     await update(current.id, instanceFields.map(field => field + ' = ?').join(', '), values, tx);
-    if (target.id !== current.location_id) await log(current.id, current.label, target.label, amount, current.unit, 'Moved', tx);
+    if (destination !== current.location_id) await log(current.id, current.label, references.location_name, amount, current.unit, 'Moved', tx);
   }
   function update(record, assignments, values, tx) {
     return runSql(`UPDATE bulk_instances SET ${assignments}, revision = revision + 1,
@@ -235,7 +258,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
     });
     route('get', '/instances', req => search(req.query));
     route('post', '/audits', async ({body}) => {
-      const audit = await withTransaction(tx => saveAudit(body, tx));
+      const audit = await write(tx => saveAudit(body, tx));
       auditSaved?.(audit).catch(error => console.warn('Could not create bulk audit alert:', error.message));
       return { id: audit.id };
     });
@@ -250,7 +273,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
     route('post', '/room', ({body}) => body.id
       ? runSql('UPDATE bulk_rooms SET name = ? WHERE id = ?', [required(body.name), id(body.id)])
       : insert('bulk_rooms', ['name'], [required(body.name)]));
-    route('post', '/location', ({body}) => withTransaction(async tx => {
+    route('post', '/location', ({body}) => write(async tx => {
       const name = required(body.name);
       const order = body.display_order;
       if (order !== undefined && !Number.isSafeInteger(order)) throw fail('Enter a whole display order.');
@@ -270,20 +293,20 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
       const next = await getSql('SELECT coalesce(max(display_order), 0) + 1 AS position FROM bulk_locations', [], tx);
       await insert('bulk_locations', ['room_id', 'name', 'display_order'], [room.id, name, order ?? next.position], tx);
     }));
-    route('post', '/definition', ({body}) => withTransaction(async tx => {
+    route('post', '/definition', ({body}) => write(async tx => {
       const name = required(body.name);
       const fields = ['name', 'name_key', 'description', 'category', 'sku', 'supplier', 'archived'];
       const values = [name, name.toLowerCase(), text(body.description, 4000), text(body.category), text(body.sku),
         text(body.supplier), Number(body.archived === true)];
       if (!body.id) return insert('bulk_definitions', fields, values, tx);
       const record = id(body.id);
-      const updated = await getSql(`UPDATE bulk_definitions SET ${fields.map(field => field + ' = ?').join(', ')}
-        WHERE id = ? RETURNING id`, [...values, record], tx);
-      if (!updated) throw fail('Bulk item no longer exists.', 404);
-      return updated;
+      const updated = await runSql(`UPDATE bulk_definitions SET ${fields.map(field => field + ' = ?').join(', ')}
+        WHERE id = ?`, [...values, record], tx);
+      if (!updated.changes) throw fail('Bulk item no longer exists.', 404);
+      return { id: record };
     }));
-    route('post', '/instances', ({body}) => withTransaction(tx => saveInstance(body, null, tx)));
-    route('post', '/move', ({body}) => withTransaction(async tx => {
+    route('post', '/instances', ({body}) => write(tx => saveInstance(body, null, tx)));
+    route('post', '/move', ({body}) => write(async tx => {
       if (!Array.isArray(body.instances) || !body.instances.length || body.instances.length > 500 ||
           new Set(body.instances.map(ref => id(ref?.id))).size !== body.instances.length) throw fail('Select up to 500 distinct inventory instances.');
       const target = await location(body.location_id, tx);
@@ -294,7 +317,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
         await log(item.id, item.label, target.label, item.quantity, item.unit, 'Moved', tx);
       }
     }));
-    route('post', '/instances/:id/:action', ({body, params}) => withTransaction(async tx => {
+    route('post', '/instances/:id/:action', ({body, params}) => write(async tx => {
       const item = await current({ id: params.id, revision: body.revision }, tx);
       switch (params.action) {
         case 'edit': return saveInstance(body, item, tx);

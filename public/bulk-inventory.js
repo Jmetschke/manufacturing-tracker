@@ -30,8 +30,9 @@ const BulkInventory = (() => {
     const response = await fetch('/bulk-inventory' + path, body === undefined
       ? { cache: 'no-store' }
       : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || 'Unable to access bulk inventory.');
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(data?.message || `Bulk inventory request failed (${response.status}).`);
+    if (data == null) throw new Error('The server returned an unreadable inventory response.');
     return data;
   }
   function locationName(location) {
@@ -67,7 +68,7 @@ const BulkInventory = (() => {
     dialog = make('dialog', null, 'bulk-dialog');
     panel.append(make('h2', 'Bulk Inventory Locations'), navigation, toolbar, controls, status, content, dialog);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && panel.classList.contains('active') && state.mode !== 'audit') refresh();
+      if (!document.hidden && panel.classList.contains('active') && !dialog.open && state.mode !== 'audit') refresh();
     });
     window.setInterval(() => {
       if (!document.hidden && panel.classList.contains('active') && !dialog.open && !drag && state.mode !== 'audit') refresh();
@@ -593,7 +594,9 @@ const BulkInventory = (() => {
     form.append(save, feedback);
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      if (save.disabled) return;
       save.disabled = true;
+      feedback.textContent = 'Saving…';
       const read = input => {
         if (input.type === 'checkbox') return input.checked;
         if (input.type === 'number') return input.value === '' ? null : input.valueAsNumber;

@@ -7,7 +7,8 @@ const { createClient } = require('@libsql/client');
 
 async function setup(t) {
   const directory = await mkdtemp(join(tmpdir(), 'bulk-inventory-'));
-  const client = createClient({ url: 'file:' + join(directory, 'inventory.db') });
+  const url = 'file:' + join(directory, 'inventory.db');
+  const client = createClient({ url });
   t.after(async () => {
     client.close();
     await rm(directory, { recursive: true, force: true });
@@ -15,7 +16,10 @@ async function setup(t) {
   const execute = (sql, args = [], tx = client) => tx.execute({ sql, args });
   await execute('CREATE TABLE standard_items (id INTEGER PRIMARY KEY, name TEXT, name_key TEXT UNIQUE)');
   const service = require('../server/bulk-inventory')({
-    runSql: execute,
+    runSql: async (...args) => {
+      const result = await execute(...args);
+      return { lastID: Number(result.lastInsertRowid), changes: result.rowsAffected };
+    },
     allSql: async (...args) => (await execute(...args)).rows,
     getSql: async (...args) => (await execute(...args)).rows[0],
     withTransaction: async callback => {
@@ -45,7 +49,7 @@ async function setup(t) {
     assert.equal(code, expected, result?.message);
     return result;
   }
-  return { service, execute, call };
+  return { service, execute, call, url };
 }
 
 test('bulk inventory searches real instances and applies transactional moves and edits', async t => {
@@ -232,4 +236,26 @@ test('room and item audits save all instances, treat blanks as correct and prese
     ['Kitchen', 5, null], ['Warehouse', null, null]
   ]);
   assert.deepEqual((await call('GET', '/audits')).map(row => row.id), [itemAudit, roomAudit]);
+});
+
+test('creating inventory waits for a competing write and records one instance and movement', async t => {
+  const { service, execute, url, call } = await setup(t);
+  await execute('PRAGMA journal_mode = WAL');
+  await service.initialize();
+  await call('POST', '/location', { body: { name: 'Shelf' } });
+  await call('POST', '/definition', { body: { name: 'Sugar' } });
+  const competitor = createClient({ url });
+  const lock = await competitor.transaction('write');
+  const release = setTimeout(() => lock.close(), 140);
+  try {
+    await call('POST', '/instances', { body: { definition_id: 1, location_id: 1, batch_date: '2026-12-07' } });
+    const instances = await call('GET', '/instances');
+    assert.equal(instances.length, 1);
+    const history = await call('GET', '/history/:id', { params: { id: instances[0].id } });
+    assert.deepEqual(history.map(movement => movement.action), ['Created']);
+  } finally {
+    clearTimeout(release);
+    lock.close();
+    competitor.close();
+  }
 });
