@@ -12,7 +12,7 @@ test('activity digests use Central time, active working batches, and daily keys'
     ['2026-12-04', { batchHijnx: [{ item: 'Scheduled batch', units: 24 }], batchSb: [] }]
   ]);
   const alerts = new Map();
-  const options = new Set(Object.values(types));
+  const options = new Set([types.age, types.tomorrow, types.expiry, types.audit]);
   const jobs = createActivityAlerts({
     calendarStore: { read: async date => calendar.has(date) ? { tasks: calendar.get(date) } : null },
     parseSchedule: tasks => tasks,
@@ -54,4 +54,44 @@ test('activity digests use Central time, active working batches, and daily keys'
   const alert = alerts.get('bulk_audit_findings:5');
   assert.equal(alert.related_record_id, 5);
   assert.match(alert.message, /Kitchen has 1 findings across 3 audited instances/);
+});
+
+test('delivery alerts include drivers and stops and send one next-day digest after 3 PM Central', async () => {
+  const cards = [
+    { id: 1, date: '2026-12-08', driver: 'Driver A', van: 'Van A', departureTime: '07:30',
+      stops: [{ name: 'First Dispo', time: '09:00' }, { name: 'Second Dispo', time: '11:00' }] },
+    { id: 2, date: '2026-12-08', driver: 'Driver B', stops: [{ name: 'Third Dispo' }] }
+  ];
+  const sent = new Map();
+  const enabled = new Set();
+  const jobs = createActivityAlerts({
+    allSql: async (sql, args) => {
+      assert.match(sql, /WHERE delivery_date = \?/);
+      assert.deepEqual(args, ['2026-12-08']);
+      return cards.map(card => ({ card: JSON.stringify(card) }));
+    },
+    subscribed: async () => enabled,
+    publish: async alert => {
+      assert.equal(sent.has(alert.event_key), false);
+      sent.set(alert.event_key, alert);
+    },
+    wasPublished: async key => sent.has(key)
+  });
+  await jobs.deliveryCardsAdded(cards);
+  assert.equal(sent.size, 0);
+  enabled.add(types.deliveryAdded);
+  await jobs.deliveryCardsAdded(cards);
+  const added = sent.get('delivery_assignment_added:1');
+  assert.equal(added.related_record_id, 1);
+  for (const value of ['Driver A', 'Van A', '07:30', 'First Dispo', 'Second Dispo']) assert.ok(added.message.includes(value));
+  enabled.add(types.deliveryTomorrow);
+  await jobs.check(new Date('2026-12-07T20:59:00Z'));
+  assert.equal(sent.size, 2);
+  await jobs.check(new Date('2026-12-07T21:00:00Z'));
+  await jobs.check(new Date('2026-12-07T22:00:00Z'));
+  assert.equal(sent.size, 3);
+  const digest = sent.get('delivery_assignments_tomorrow:2026-12-07');
+  for (const value of ['2026-12-08', 'Driver A', 'Driver B', 'First Dispo', 'Second Dispo', 'Third Dispo']) {
+    assert.ok(digest.message.includes(value));
+  }
 });

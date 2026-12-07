@@ -9,7 +9,9 @@ const types = {
   age: 'daily_batch_age',
   tomorrow: 'schedule_tomorrow',
   expiry: 'bulk_expiration',
-  audit: 'bulk_audit_findings'
+  audit: 'bulk_audit_findings',
+  deliveryAdded: 'delivery_assignment_added',
+  deliveryTomorrow: 'delivery_assignments_tomorrow'
 };
 
 function offset(date, days) {
@@ -30,6 +32,12 @@ function batches(row, parseSchedule) {
 
 function batchLine(batch) {
   return `${batch.company} · ${batch.item}${Number(batch.units) > 0 ? ' · ' + batch.units + ' units' : ''}`;
+}
+
+function deliveryLines(card) {
+  const details = [card.driver, card.van && 'Van ' + card.van, card.departureTime && 'Departs ' + card.departureTime];
+  return [details.filter(Boolean).join(' · '),
+    ...card.stops.filter(stop => stop.name).map(stop => `• ${stop.name}${stop.time ? ' · ' + stop.time : ''}`)];
 }
 
 function createActivityAlerts({ calendarStore, allSql, parseSchedule, subscribed, publish, wasPublished }) {
@@ -82,6 +90,15 @@ function createActivityAlerts({ calendarStore, allSql, parseSchedule, subscribed
         message: [`${planned.length} production batches scheduled for ${tomorrow}.`, ...planned.map(batchLine)].join('\n')
       } : null;
     }));
+    if (hour >= 15 && enabled.has(types.deliveryTomorrow)) jobs.push(publishDaily(types.deliveryTomorrow, day, async () => {
+      const tomorrow = offset(day, 1);
+      const rows = await allSql('SELECT card FROM delivery_assignments WHERE delivery_date = ? ORDER BY id', [tomorrow]);
+      return rows.length ? {
+        title: 'Delivery Assignments · Tomorrow’s deliveries',
+        message: [`Delivery schedule for ${tomorrow} (Central Time)`,
+          ...rows.map(row => deliveryLines(JSON.parse(row.card)).join('\n'))].join('\n\n')
+      } : null;
+    }));
     const results = await Promise.allSettled(jobs);
     const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
     if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('; '));
@@ -96,7 +113,20 @@ function createActivityAlerts({ calendarStore, allSql, parseSchedule, subscribed
     });
   }
 
-  return { check, auditSaved };
+  async function deliveryCardsAdded(cards) {
+    if (!cards.length || !(await subscribed()).has(types.deliveryAdded)) return;
+    const results = await Promise.allSettled(cards.map(card => publish({
+      type: types.deliveryAdded,
+      event_key: types.deliveryAdded + ':' + card.id,
+      related_record_id: card.id,
+      title: 'Delivery Assignments · New delivery card',
+      message: [`Delivery on ${card.date} (Central Time)`, ...deliveryLines(card)].join('\n')
+    })));
+    const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('; '));
+  }
+
+  return { check, auditSaved, deliveryCardsAdded };
 }
 
 module.exports = { createActivityAlerts, types };

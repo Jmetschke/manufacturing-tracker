@@ -47,6 +47,7 @@ test('replacement imports preserve past cards and replace every current and futu
     await initialize(runSql);
     const routes = new Map();
     let now = new Date('2026-12-07T15:00:00Z');
+    const notified = [];
     const header = row('STORE', 'DELIVERY DATE', 'PICK-UP TIME', 'DELIVERY TIME', 'DRIVERS', 'VAN');
     let workbook = [
       header, row('Monday stop', '2026-12-07', '8AM', '9AM', 'Driver A', 'Van 1'),
@@ -61,6 +62,7 @@ test('replacement imports preserve past cards and replace every current and futu
       getSql: async (sql, args) => db.prepare(sql).get(...args),
       allSql: async (sql, args) => db.prepare(sql).all(...args),
       clock: () => now,
+      cardsAdded: cards => notified.push(...cards),
       withTransaction: async callback => {
         db.exec('BEGIN');
         try {
@@ -84,13 +86,18 @@ test('replacement imports preserve past cards and replace every current and futu
     const upload = () => call('POST /delivery-assignments/import', Buffer.from('test'));
     const first = await upload();
     assert.equal(first.importedCount, 3);
-    const saved = await call('POST /delivery-assignments/card', { ...first.assignments[0], swag: true });
+    assert.equal(notified.length, 3);
+    const repeated = await upload();
+    assert.equal(notified.length, 3);
+    const saved = await call('POST /delivery-assignments/card', { ...repeated.assignments[0], swag: true });
     assert.equal(saved.revision, 2);
+    assert.equal(notified.length, 3);
     now = new Date('2026-12-08T15:00:00Z');
     assert.equal((await call('GET /delivery-assignments')).today, '2026-12-08');
     workbook = [header, row('Past revision from workbook', '2026-12-07', '8AM', '9AM', 'New driver', 'Van 3'),
       row('New Tuesday', '2026-12-08', '10AM', '11AM', 'New driver', 'Van 3')];
     const second = await upload();
+    assert.deepEqual(notified.map(card => card.stops[0].name), ['Monday stop', 'Old Tuesday', 'Old Friday', 'New Tuesday']);
     assert.deepEqual(second.assignments.map(card => [card.date, card.stops[0].name, card.swag]), [
       ['2026-12-07', 'Monday stop', true], ['2026-12-08', 'New Tuesday', undefined]
     ]);
@@ -100,6 +107,11 @@ test('replacement imports preserve past cards and replace every current and futu
     assert.equal((await call('GET /delivery-assignments')).assignments.length, 2);
     workbook = [header];
     assert.equal((await upload()).assignments.length, 1);
+    const manual = await call('POST /delivery-assignments/card', {
+      date: '2026-12-09', driver: 'Manual driver', stops: [{ name: 'Manual stop', time: '09:00' }]
+    });
+    assert.equal(notified.at(-1).id, manual.id);
+    assert.equal(notified.at(-1).stops[0].name, 'Manual stop');
   } finally {
     db.close();
   }

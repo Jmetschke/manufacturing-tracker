@@ -2531,7 +2531,7 @@ deliveryAssignments.register(app, {
     type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
     limit: "14mb"
   }),
-  readWorkbook: readXlsxFile, runSql, allSql, getSql, withTransaction
+  readWorkbook: readXlsxFile, runSql, allSql, getSql, withTransaction, cardsAdded: activityAlerts.deliveryCardsAdded
 });
 
 app.post("/active-skus/import-preview", express.raw({

@@ -48,6 +48,13 @@ const alertRecipientGroups = [
     ]
   },
   {
+    label: "Delivery Assignments",
+    options: [
+      { value: "delivery_assignment_added", label: "New delivery card", detail: "When a new card is saved or imported, with the driver and dispensary stops." },
+      { value: "delivery_assignments_tomorrow", label: "Tomorrow’s deliveries", detail: "Daily at 3 PM Central when deliveries are scheduled for the next day." }
+    ]
+  },
+  {
     label: "Other existing alerts",
     options: [
       { value: "recipe_published", label: "Recipe Published" },
