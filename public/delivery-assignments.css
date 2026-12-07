@@ -24,6 +24,8 @@
   touch-action: pan-y;
 }
 .delivery-assignment-card {
+  --delivery-text-size: 16px;
+  font-size: var(--delivery-text-size);
   min-width: 0;
   border: 1px solid #89979d;
   background: #fff;
@@ -45,7 +47,7 @@
   border: 1px solid #a1aeb2;
   border-radius: 3px;
   font: inherit;
-  font-size: 16px;
+  font-size: var(--delivery-text-size);
 }
 .delivery-assignment-date, .delivery-assignment-route {
   display: grid;
@@ -75,6 +77,12 @@
 .delivery-assignment-driver {
   grid-column: 1 / -1;
 }
+.delivery-assignment-card .delivery-assignment-driver,
+.delivery-assignment-card .delivery-assignment-driver input[type="text"] {
+  font-size: calc(var(--delivery-text-size) * 1.3);
+  font-weight: 700;
+  text-align: center;
+}
 .delivery-assignment-card table {
   width: 100%;
   margin: 0;
@@ -103,10 +111,10 @@
 .delivery-card-actions { padding: 6px 8px; border-top: 1px solid #89979d; }
 .delivery-card-actions small { margin-inline-start: 8px; }
 @media (min-width: 761px) {
+  .delivery-assignment-card { --delivery-text-size: 14px; }
   .delivery-assignment-card :is(input[type="text"], input[type="date"], input[type="time"]) {
     min-height: 34px;
     padding: 4px 6px;
-    font-size: 14px;
   }
   .delivery-assignment-card :is(th, td) { padding-block: 4px; }
   .delivery-assignment-date, .delivery-assignment-route { padding: 7px 9px; }
