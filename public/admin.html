@@ -2706,13 +2706,13 @@
 
       <section class="ordered-card ordered-import-action">
         <button class="ordered-mobile-toggle" type="button" onclick="toggleAdminMobileOrderedPanel(this)">
-          <span>Import PDF</span>
+          <span>Import PDFs</span>
         </button>
         <h3>Import Order PDF</h3>
         <div class="ordered-form">
           <div class="ordered-field">
-            <label for="ordered_import_pdf">Order Details PDF</label>
-            <input type="file" id="ordered_import_pdf" accept="application/pdf">
+            <label for="ordered_import_pdf">Order Details PDFs</label>
+            <input type="file" id="ordered_import_pdf" accept="application/pdf,.pdf" multiple>
           </div>
           <div class="ordered-field">
             <label for="ordered_import_department">Department</label>
@@ -2720,9 +2720,9 @@
           </div>
         </div>
         <div class="ordered-actions">
-          <button type="button" onclick="importOrderedPdf()">Import PDF</button>
+          <button type="button" onclick="importOrderedPdf(this)">Import PDFs</button>
         </div>
-        <div id="orderedImportResult" class="ordered-import-result"></div>
+        <div id="orderedImportResult" class="ordered-import-result" role="status"></div>
       </section>
     </div>
 
@@ -2870,6 +2870,7 @@
 <script src="daily-batch-completion.js"></script>
 <script src="admin-calendar-view.js"></script>
 <script src="admin-calendar-editor.js"></script>
+<script src="ordered-pdf-import.js"></script>
 <script src="admin.js"></script>
 
 <script src="/current-packages-print.js"></script>

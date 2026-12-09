@@ -2466,13 +2466,13 @@
 
       <section class="ordered-card ordered-import-action">
         <button class="ordered-mobile-toggle" type="button" onclick="toggleMobileOrderedPanel(this)">
-          <span>Import PDF</span>
+          <span>Import PDFs</span>
         </button>
-        <h3>Import PDF</h3>
+        <h3>Import PDFs</h3>
         <div class="request-form">
           <div class="request-field">
-            <label for="main_ordered_import_pdf">Invoice or Order PDF</label>
-            <input type="file" id="main_ordered_import_pdf" accept="application/pdf">
+            <label for="main_ordered_import_pdf">Invoice or Order PDFs</label>
+            <input type="file" id="main_ordered_import_pdf" accept="application/pdf,.pdf" multiple>
           </div>
           <div class="request-field">
             <label for="main_ordered_import_department">Department</label>
@@ -2480,9 +2480,9 @@
           </div>
         </div>
         <div class="request-actions">
-          <button type="button" onclick="importMainOrderedPdf()">Import PDF</button>
+          <button type="button" onclick="importMainOrderedPdf(this)">Import PDFs</button>
         </div>
-        <div id="mainOrderedImportResult" class="ordered-import-result"></div>
+        <div id="mainOrderedImportResult" class="ordered-import-result" role="status"></div>
       </section>
     </div>
 
@@ -2618,6 +2618,7 @@
 <script src="batch-metrc.js"></script>
 <script src="batch-notes.js"></script>
 <script src="daily-batch-completion.js"></script>
+<script src="ordered-pdf-import.js"></script>
 <script src="app.js"></script>
 
 <script src="/current-packages-print.js"></script>

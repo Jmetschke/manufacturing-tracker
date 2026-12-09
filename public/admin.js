@@ -6981,55 +6981,21 @@ async function saveOrderedItem() {
   }
 }
 
-async function importOrderedPdf() {
-  const fileInput = document.getElementById("ordered_import_pdf");
-  const departmentInput = document.getElementById("ordered_import_department");
-  const result = document.getElementById("orderedImportResult");
-  const file = fileInput.files[0];
-  const department = departmentInput.value.trim();
-
-  result.textContent = "";
-
-  if (!file) {
-    showMessage("Choose an order details PDF to import.", "error");
-    return;
-  }
-
-  if (!department) {
-    showMessage("Department is required for imported order items.", "error");
-    departmentInput.focus();
-    return;
-  }
-
-  const res = await adminFetch(`/admin/ordered-items/import-pdf?department=${encodeURIComponent(department)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/pdf" },
-    body: file
+function importOrderedPdf(button) {
+  return importOrderedPdfs({
+    button,
+    fileInput: document.getElementById("ordered_import_pdf"),
+    departmentInput: document.getElementById("ordered_import_department"),
+    result: document.getElementById("orderedImportResult"),
+    post: adminFetch,
+    endpoint: "/admin/ordered-items/import-pdf",
+    showItems: true,
+    onImported: async () => {
+      await loadOrderedItems();
+      await loadAdminCalendar();
+      window.productionTrackerAlerts?.load();
+    }
   });
-
-  if (!res.ok) {
-    const text = await res.text();
-    showMessage("PDF import failed: " + text, "error");
-    return;
-  }
-
-  const imported = await res.json();
-  fileInput.value = "";
-  showMessage(`Imported ${imported.items.length} order item${imported.items.length === 1 ? "" : "s"}.`, "success");
-  result.textContent = imported.items
-    .map(item => {
-      const status = item.received_date
-        ? `delivered ${item.received_date}`
-        : item.import_needs_delivery_date
-          ? "needs delivery date"
-          : `expected ${item.expected_delivery_date}`;
-      return `${status}: ${item.item_name} - QTY ${item.package_qty}`;
-    })
-    .join("\n");
-
-  await loadOrderedItems();
-  await loadAdminCalendar();
-  window.productionTrackerAlerts?.load();
 }
 
 async function importProductionNeedsPdf() {

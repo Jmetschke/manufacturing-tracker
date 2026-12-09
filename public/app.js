@@ -2886,46 +2886,19 @@ async function saveManualReceivedItem() {
   return ManualReceivedEntry.save(false);
 }
 
-async function importMainOrderedPdf() {
-  const fileInput = document.getElementById("main_ordered_import_pdf");
-  const departmentInput = document.getElementById("main_ordered_import_department");
-  const result = document.getElementById("mainOrderedImportResult");
-  const file = fileInput.files[0];
-  const department = departmentInput.value.trim();
-
-  result.textContent = "";
-
-  if (!file) {
-    alert("Choose an invoice or order PDF to import.");
-    return;
-  }
-
-  if (!department) {
-    alert("Department is required for imported order items.");
-    departmentInput.focus();
-    return;
-  }
-
-  const res = await fetch(`/ordered-items/import-pdf?department=${encodeURIComponent(department)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/pdf" },
-    body: file
+function importMainOrderedPdf(button) {
+  return importOrderedPdfs({
+    button,
+    fileInput: document.getElementById("main_ordered_import_pdf"),
+    departmentInput: document.getElementById("main_ordered_import_department"),
+    result: document.getElementById("mainOrderedImportResult"),
+    post: fetch,
+    endpoint: "/ordered-items/import-pdf",
+    onImported: async () => {
+      await loadOrderedItems();
+      window.productionTrackerAlerts?.load();
+    }
   });
-
-  if (!res.ok) {
-    const text = await res.text();
-    alert("PDF import failed: " + text);
-    return;
-  }
-
-  const imported = await res.json();
-  fileInput.value = "";
-  result.textContent = [
-    `Imported ${imported.items.length} item${imported.items.length === 1 ? "" : "s"}.`,
-    `${imported.received || 0} delivered, ${imported.needs_delivery_date || 0} need delivery date.`
-  ].join("\n");
-  await loadOrderedItems();
-  window.productionTrackerAlerts?.load();
 }
 
 function renderOrderRequests() {
