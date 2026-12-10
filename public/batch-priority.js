@@ -38,7 +38,7 @@ function appendBatchPriority(card, batch) {
     try {
       const response = await fetch('/schedule/batch-priority', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sourceDate: batch.scheduleDate, batchType: batch.batchType, batchIndex: batch.batchIndex,
+        body: JSON.stringify({ sourceDate: batch.scheduleDate, batchType: batch.batchType, batch_id: batch.batch_id, batchIndex: batch.batchIndex,
           item: batch.item, base_revision: batch.revision, priority: Number(select.value) })
       });
       if (!response.ok) throw new Error(await response.text());

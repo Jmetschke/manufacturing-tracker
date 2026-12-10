@@ -13,6 +13,7 @@ const entryAlertThresholds = require("./entry-alert-thresholds.json");
 const calendarDb = db.calendar || db;
 const hasSeparateCalendarDb = calendarDb !== db;
 const { createCalendarStore, revision: calendarRevision } = require("./server/calendar-store");
+const productionIdentity = require("./server/production-identity");
 const { completeBatch } = require("./server/complete-batch");
 const calendarStore = createCalendarStore({ database: calendarDb,
   mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql });
@@ -287,19 +288,41 @@ app.get("/employees.js", async (req, res) => {
   } catch (err) { res.status(500).send("Could not load employee names"); }
 });
 app.get("/admin/employees", async (req, res) => {
-  try { res.set("Cache-Control", "no-store").json(await employees.list()); }
+  try { res.set("Cache-Control", "no-store").json(await employees.list(true)); }
   catch (err) { res.status(500).send(err.message); }
 });
+app.get("/admin/employees/legacy-review", async (req, res) => {
+  try {
+    const rows = await allSql(`WITH names AS (
+      SELECT employee AS historical_name, COUNT(*) AS entries FROM time_logs
+      WHERE employee IS NOT NULL AND trim(employee) <> '' GROUP BY employee
+    ), candidates AS (
+      SELECT name, id AS employee_id FROM employee_choices
+      UNION SELECT name, employee_id FROM employee_name_aliases
+    )
+    SELECT n.*, COUNT(DISTINCT c.employee_id) AS candidate_count,
+      GROUP_CONCAT(DISTINCT c.employee_id) AS candidate_ids
+    FROM names n LEFT JOIN candidates c ON trim(n.historical_name) = c.name COLLATE NOCASE
+    GROUP BY n.historical_name ORDER BY n.historical_name`);
+    res.set("Cache-Control", "no-store").json(rows.map(row => ({
+      ...row, status: row.candidate_count > 1 ? "Ambiguous" : row.candidate_count ? "Name match, unverified" : "Unresolved"
+    })));
+  } catch (err) { res.status(500).send("Could not review historical employee names."); }
+});
 app.post("/admin/employees", async (req, res) => {
-  try { await employees.add(req.body.name); res.json(await employees.list()); }
+  try { await employees.add(req.body.name); res.json(await employees.list(true)); }
   catch (err) { res.status(err.status || 500).send(err.message); }
 });
 app.put("/admin/employees/:id", async (req, res) => {
-  try { await employees.rename(req.params.id, req.body.name); res.json(await employees.list()); }
+  try { await employees.rename(req.params.id, req.body.name); res.json(await employees.list(true)); }
   catch (err) { res.status(err.status || 500).send(err.message); }
 });
 app.delete("/admin/employees/:id", async (req, res) => {
-  try { await employees.remove(req.params.id); res.json(await employees.list()); }
+  try { await employees.remove(req.params.id); res.json(await employees.list(true)); }
+  catch (err) { res.status(err.status || 500).send(err.message); }
+});
+app.post("/admin/employees/:id/reactivate", async (req, res) => {
+  try { await employees.reactivate(req.params.id); res.json(await employees.list(true)); }
   catch (err) { res.status(err.status || 500).send(err.message); }
 });
 
@@ -1469,7 +1492,8 @@ function getCompletionItemName(batchItem) {
   return productionBatchItemAliases[batchItem] || batchItem;
 }
 
-function getBatchFromSourceKey(payload, sourceBatchKey) {
+function getBatchFromSourceKey(payload, sourceBatchKey, batchId) {
+  if (batchId) return productionIdentity.batches(payload).find(entry => entry.batch.batch_id === batchId)?.batch || null;
   if (!sourceBatchKey || typeof sourceBatchKey !== "string") return null;
 
   const [batchType, rawIndex] = getGeneratedSourceBatchBaseKey(sourceBatchKey).split(":");
@@ -1490,10 +1514,10 @@ function taskHasAnyCompletionDate(task) {
   return Array.isArray(task && task.completedDates) && task.completedDates.some(isIsoDate);
 }
 
-function getCompletedTaskAliasesForBatch(payload, sourceBatchKey) {
+function getCompletedTaskAliasesForBatch(payload, sourceBatchKey, batchId) {
   const baseSourceBatchKey = getGeneratedSourceBatchBaseKey(sourceBatchKey);
   return (payload.processingTasks || [])
-    .filter(task => task && getGeneratedSourceBatchBaseKey(task.sourceBatchKey) === baseSourceBatchKey && taskHasAnyCompletionDate(task))
+    .filter(task => task && (task.batch_id ? task.batch_id === batchId : getGeneratedSourceBatchBaseKey(task.sourceBatchKey) === baseSourceBatchKey) && taskHasAnyCompletionDate(task))
     .reduce((aliases, task) => {
       getCompletionTaskAliases(task.text).forEach(alias => aliases.add(alias));
       return aliases;
@@ -1503,14 +1527,14 @@ function getCompletedTaskAliasesForBatch(payload, sourceBatchKey) {
 function updateBatchCompletionFromTask(payload, task) {
   if (!task || !task.sourceBatchKey) return;
 
-  const batch = getBatchFromSourceKey(payload, task.sourceBatchKey);
+  const batch = getBatchFromSourceKey(payload, task.sourceBatchKey, task.batch_id);
   if (!batch || typeof batch !== "object") return;
 
   const itemName = getCompletionItemName(String(batch.item || task.item || "").trim());
   const requirements = batchCompletionRequirementsByItem.get(normalizeCompletionText(itemName));
   if (!requirements) return;
 
-  const completedTaskAliases = getCompletedTaskAliasesForBatch(payload, task.sourceBatchKey);
+  const completedTaskAliases = getCompletedTaskAliasesForBatch(payload, task.sourceBatchKey, task.batch_id);
   batch.checklist = batch.checklist && typeof batch.checklist === "object" ? batch.checklist : {};
   // Only document-backed production steps are auto-updated here. Manual-only
   // checklist items, such as final Metrc count entry, stay user controlled.
@@ -1540,8 +1564,8 @@ function parseSchedulePayloadForCleanup(rawValue) {
     if (parsed && !Array.isArray(parsed) && typeof parsed === "object") {
       return {
         ...parsed,
-        batchHijnx: Array.isArray(parsed.batchHijnx) ? parsed.batchHijnx : [],
-        batchSb: Array.isArray(parsed.batchSb) ? parsed.batchSb : [],
+        batchHijnx: Array.isArray(parsed.batchHijnx) ? parsed.batchHijnx : typeof parsed.batchHijnx === "string" && parsed.batchHijnx.trim() ? [parsed.batchHijnx] : [],
+        batchSb: Array.isArray(parsed.batchSb) ? parsed.batchSb : typeof parsed.batchSb === "string" && parsed.batchSb.trim() ? [parsed.batchSb] : [],
         events: Array.isArray(parsed.events) ? parsed.events : [],
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
         testPickups: Array.isArray(parsed.testPickups) ? parsed.testPickups : [],
@@ -1701,6 +1725,8 @@ function normalizeCompletionFallbackTask(value, sourceDate) {
   const days = Math.max(1, Number.parseInt(value.days, 10) || 1);
   return {
     item: String(value.item || "").trim(),
+    batch_id: value.batch_id || undefined,
+    batch_task_id: value.batch_task_id || undefined,
     text,
     units: Math.max(0, Number.parseFloat(value.units) || 0),
     scheduleDate: isIsoDate(value.scheduleDate) ? value.scheduleDate : sourceDate,
@@ -1734,7 +1760,6 @@ function getCompletionTaskIdentities(task) {
   const sourceBatchLabel = String(task.sourceBatchLabel || "").trim();
   const normalizedText = normalizeCompletionText(task.text);
   return [
-    `${sourceBatchKey}:${task.text}`,
     `${sourceBatchKey}:${sourceTaskOrder}:${task.text}`,
     `batch:${sourceBatchKey}:order:${sourceTaskOrder}:text:${normalizedText}`,
     sourceBatchLabel ? `label:${sourceBatchLabel}:order:${sourceTaskOrder}:text:${normalizedText}` : ""
@@ -1747,13 +1772,26 @@ function findCompletionTargetTasks(taskList, taskType, taskIndex, fallbackTask) 
     return task && typeof task === "object" ? [task] : [];
   }
 
+  if (fallbackTask.batch_task_id) {
+    const matches = taskList.filter(task => task?.batch_task_id === fallbackTask.batch_task_id);
+    if (matches.length !== 1 || matches[0].batch_id !== fallbackTask.batch_id) throw productionIdentity.conflict("Production task changed. Reload the calendar.");
+    return matches;
+  }
+  if (fallbackTask.batch_id) {
+    const matches = taskList.filter(task => task?.batch_id === fallbackTask.batch_id &&
+      productionIdentity.taskKey(task) === productionIdentity.taskKey(fallbackTask));
+    if (matches.length > 1) throw productionIdentity.conflict("Production task is ambiguous. Reload the calendar.");
+    if (matches.length) return matches;
+  }
   const fallbackIdentities = new Set(getCompletionTaskIdentities(fallbackTask));
   const matchingTasks = taskList.filter(task =>
-    getCompletionTaskIdentities(task).some(identity => fallbackIdentities.has(identity))
+    (!fallbackTask.batch_id || !task?.batch_id) && getCompletionTaskIdentities(task).some(identity => fallbackIdentities.has(identity))
   );
 
+  if (matchingTasks.length > 1) throw productionIdentity.conflict("Legacy production task has multiple matches. Review the task links.");
   if (matchingTasks.length) return matchingTasks;
 
+  if (fallbackTask.batch_id) fallbackTask.batch_task_id = crypto.randomUUID();
   taskList.push(fallbackTask);
   return [fallbackTask];
 }
@@ -1761,6 +1799,7 @@ function findCompletionTargetTasks(taskList, taskType, taskIndex, fallbackTask) 
 function setScheduleTaskCompletion(rawValue, taskType, taskIndex, activeDate, completed, fallbackTask = null) {
   const payload = parseSchedulePayloadForCleanup(rawValue);
   const taskList = taskType === "processingTasks" ? payload.processingTasks : payload.tasks;
+  if (fallbackTask?.batch_id) productionIdentity.findBatch(payload, fallbackTask);
   const targetTasks = findCompletionTargetTasks(taskList, taskType, taskIndex, fallbackTask);
   if (!targetTasks.length) return null;
 
@@ -1867,6 +1906,19 @@ async function reconcileCalendarDatabase() {
 
   console.log(`Reconciled ${rows.length} authoritative calendar rows to the primary database.`);
 }
+
+const productionLabor = require("./server/production-labor")({
+  runSql, getSql, allSql, withTransaction,
+  calendarRows: tx => allSql(`SELECT schedule_date, tasks FROM schedule_days
+    WHERE instr(tasks, '"batch_id"') > 0 ORDER BY schedule_date`, [], hasSeparateCalendarDb ? calendarDb : tx || calendarDb),
+  parseCalendar: parseSchedulePayloadForCleanup,
+  batchAliases: productionBatchItemAliases
+});
+productionLabor.register(app);
+const productionEvidence = require("./server/production-evidence")({
+  runSql, getSql, allSql, withTransaction, labor: productionLabor
+});
+productionEvidence.register(app);
 
 async function initializeDatabase() {
   await deliveryAssignments.initialize(runSql);
@@ -2212,6 +2264,8 @@ async function initializeDatabase() {
 
   // The database becomes the durable item master after first initialization. This
   // prevents names replaced by a master-list import from being re-added on restart.
+  await productionLabor.initialize();
+  await productionEvidence.initialize();
   await seedInitialItems();
   await seedItemProductionCompanies();
   await removeNames("items", ["Item A", "Item B"]);
@@ -3437,6 +3491,7 @@ app.put("/admin/schedule/:date", async (req, res) => {
         storedEvents = collectStoredEvents(await getAllScheduleRows(calendarDb));
       }
       incomingPayload.events = reconcileIncomingEvents(incomingPayload.events, storedEvents, scheduleDate);
+      productionIdentity.reconcileProductionIdentity(incomingPayload, parseSchedulePayloadForCleanup(previous?.tasks));
       const reconciledTasks = JSON.stringify(incomingPayload);
       return isWeekendIsoDate(scheduleDate) ? removeScheduleTasks(reconciledTasks) : reconciledTasks;
     });
@@ -3502,16 +3557,16 @@ app.put("/schedule/batch-checklist", async (req, res) => {
 });
 
 app.put("/schedule/batch-completion", async (req, res) => {
-  const { sourceDate, batchType, batchIndex, item, completedDate, base_revision } = req.body;
+  const { sourceDate, batch_id, batchType, batchIndex, item, completedDate, base_revision } = req.body;
   if (!isIsoDate(sourceDate) || !isIsoDate(completedDate) ||
-      !["hijnx", "sb"].includes(batchType) || !Number.isInteger(batchIndex) || batchIndex < 0 || typeof item !== "string") {
+      (!batch_id && (!["hijnx", "sb"].includes(batchType) || !Number.isInteger(batchIndex) || batchIndex < 0 || typeof item !== "string"))) {
     return res.status(400).send("Choose a valid batch and completion date");
   }
   try {
     const saved = await calendarStore.save(sourceDate, base_revision, previous => {
       if (!previous) throw Object.assign(new Error("Schedule day not found"), { status: 404 });
       return JSON.stringify(completeBatch(parseSchedulePayloadForCleanup(previous.tasks),
-        { batchType, batchIndex, item, completedDate }));
+        { batch_id, batchType, batchIndex, item, completedDate }));
     });
     res.json({ message: "All batch tasks completed", ...saved });
   } catch (err) { res.status(err.status || 500).send(err.message); }
@@ -3546,7 +3601,7 @@ app.put("/schedule/task-completion", async (req, res) => {
         const { completedDates, ...identity } = task;
         return identity;
       }));
-      if (originalTaskStructure !== undefined && originalTaskStructure !== structure) {
+      if (!fallbackTask?.batch_task_id && originalTaskStructure !== undefined && originalTaskStructure !== structure) {
         throw Object.assign(new Error("These tasks changed while saving. Reload the calendar and try again."), { status: 409 });
       }
       originalTaskStructure = structure;
@@ -5039,7 +5094,7 @@ app.delete("/ordered-items/:id", async (req, res) => {
 });
 
 /* ---------- START TIMER ---------- */
-app.post("/start", (req, res) => {
+app.post("/start", async (req, res) => {
   const { item_id, task_id, employee, work_date } = req.body;
   const dispensaryName = normalizeRequiredText(req.body.dispensary_name);
 
@@ -5047,6 +5102,16 @@ app.post("/start", (req, res) => {
     return res.status(400).send("Employee and date are required");
   }
 
+  if (req.body.production_session_id) {
+    try {
+      res.json(await productionEvidence.startDetailed({ item_id, task_id, employee, work_date, dispensaryName,
+        production_session_id: req.body.production_session_id, production_request_id: req.body.production_request_id }));
+    } catch (error) {
+      if (!error.status) console.error("Linked task timer:", error.message);
+      res.status(error.status || 500).send(error.status ? error.message : "Could not start the linked Task Timer.");
+    }
+    return;
+  }
   db.run(
     `INSERT INTO time_logs (item_id, task_id, employee, work_date, start_time, paused_seconds, dispensary_name)
      VALUES (?, ?, ?, ?, datetime('now'), 0, ?)`,

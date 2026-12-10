@@ -1,0 +1,184 @@
+const ProductionLaborAdmin = (() => {
+  const panel = document.getElementById('productionLaborPanel');
+  if (!panel) return { load() {} };
+  panel.innerHTML = `
+    <h2>Production Labor</h2>
+    <p>Finalized production totals exclude open sessions, corrections awaiting review, and Task Timer records. Finished unlinked labor counts toward employee and product totals.</p>
+    <form class="production-labor-filters">
+      <label>From (Central Time) <input type="date" name="from" required></label>
+      <label>Through (Central Time) <input type="date" name="to" required></label>
+      <label>Employee <select name="employee" aria-label="Employee"></select></label>
+      <label>Product <select name="product" aria-label="Product"></select></label>
+      <label>Batch <select name="batch" aria-label="Batch"></select></label>
+      <label>Status <select name="status" aria-label="Status"><option value="">All statuses</option><option value="running">Running</option>
+        <option value="paused">Paused</option><option value="finished">Finished</option><option value="review">Needs review</option></select></label>
+      <label>Batch link <select name="link" aria-label="Batch link"><option value="">All activity</option><option value="linked">Linked</option><option value="unlinked">Unlinked</option></select></label>
+      <button type="submit">Apply Filters</button>
+    </form>
+    <p role="status" data-labor-status></p>
+    <div class="production-labor-totals"></div>
+    <div data-labor-rows></div>
+  `;
+  const filters = panel.querySelector('form'), status = panel.querySelector('[data-labor-status]');
+  const summaries = panel.querySelector('.production-labor-totals'), rows = panel.querySelector('[data-labor-rows]');
+  const formatter = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', dateStyle: 'medium', timeStyle: 'short' });
+  const evidence = window.ProductionEvidence?.appendAdmin(panel, () => new URLSearchParams(new FormData(filters)));
+  let requestSequence = 0;
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function shiftDate() {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
+  function minutes(value) { return `${(value / 3_600_000).toFixed(2)} h`; }
+  function dateTime(value) { return value ? formatter.format(new Date(value)) + ' CT' : '—'; }
+  function batchLabel(snapshot) {
+    return snapshot ? `${snapshot.label} · ${snapshot.date} · ${snapshot.company.toUpperCase()} batch ${snapshot.number}` : 'Unlinked';
+  }
+  async function send(path, data) {
+    const response = await adminFetch('/admin/production-labor' + path, data ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+    } : { cache: 'no-store' });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result == null) throw new Error(result?.message || 'Could not access production labor.');
+    return result;
+  }
+  function showSummary(totals) {
+    summaries.replaceChildren();
+    for (const [key, title] of [['employee', 'By employee'], ['product', 'By product'], ['batch', 'By batch'], ['phase', 'By phase'], ['workday', 'By Central workday']]) {
+      const group = element('div');
+      group.append(element('h3', title));
+      if (!totals[key].length) group.append(element('p', 'No finalized hours.'));
+      for (const row of totals[key]) group.append(element('p', `${row.name} · ${minutes(row.active_ms)}`));
+      summaries.append(group);
+    }
+  }
+  function correction(session, parent) {
+    if (parent.querySelector('.production-correction')) return;
+    const form = element('form');
+    form.className = 'production-correction';
+    const fields = [
+      ['started_at', 'Start (UTC ISO timestamp)', session.started_at, true],
+      ['finished_at', 'Finish (UTC ISO timestamp)', session.finished_at, true],
+      ['notes', 'Notes', session.notes, false], ['reason', 'Correction or review reason', '', true]
+    ];
+    for (const [name, label, value, required] of fields) {
+      const wrapper = element('label', label);
+      const input = element(name === 'reason' || name === 'notes' ? 'textarea' : 'input');
+      input.name = name;
+      input.setAttribute('aria-label', label);
+      input.value = value;
+      input.required = required;
+      input.maxLength = name.endsWith('_at') ? 24 : 2000;
+      wrapper.append(input);
+      form.append(wrapper);
+    }
+    const save = element('button', 'Save Correction');
+    const cancel = element('button', 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => form.remove());
+    const feedback = element('p');
+    feedback.setAttribute('role', 'status');
+    form.append(save, cancel, feedback);
+    let pending;
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      const values = Object.fromEntries(new FormData(form));
+      const key = JSON.stringify(values);
+      if (pending?.key !== key) pending = { key, id: crypto.randomUUID() };
+      try {
+        const result = await send('/' + session.id + '/correct', { ...values, revision: session.revision, request_id: pending.id });
+        await query(result.review_status === 'pending'
+          ? 'Overlapping correction recorded for review. The original interval remains unchanged.'
+          : 'Correction saved with the original activity history.');
+      } catch (error) { feedback.textContent = error.message; }
+      finally { save.disabled = false; }
+    });
+    parent.append(form);
+  }
+
+  function renderSession(session, serverNow) {
+    const card = element('article');
+    card.className = 'production-session';
+    const batch = session.batch_snapshot && JSON.parse(session.batch_snapshot);
+    const open = session.status !== 'finished';
+    const runningDelta = session.status === 'running' ? Math.max(0, Date.parse(serverNow) - Date.parse(session.updated_at)) : 0;
+    const pausedDelta = session.status === 'paused' ? Math.max(0, Date.parse(serverNow) - Date.parse(session.paused_at)) : 0;
+    card.append(
+      element('h4', `${session.employee_name} · ${session.item_name}`),
+      element('p', `${batchLabel(batch)} · ${session.phase || 'Unclassified'}`),
+      element('p', `${dateTime(session.started_at)} → ${dateTime(session.finished_at)}`),
+      element('p', `${minutes(session.active_ms + runningDelta)} active · ${minutes(session.paused_ms + pausedDelta)} paused · ${session.status}`),
+      element('p', session.review_status === 'pending' ? 'Needs overlap review. Excluded from finalized totals.'
+        : open ? 'Open session. Excluded from finalized totals.' : `${minutes(session.report_active_ms)} in the selected date range`)
+    );
+    if (session.phase_active_ms) {
+      const values = Object.entries(session.phase_active_ms).filter(([, ms]) => ms).map(([name, ms]) => `${name}: ${minutes(ms)}`);
+      if (values.length) card.append(element('p', values.join(' · ')));
+    }
+    if (session.notes) card.append(element('p', session.notes));
+    if (!open) {
+      const edit = element('button', session.review_status === 'pending' ? 'Review Correction' : 'Correct Session');
+      edit.type = 'button';
+      edit.addEventListener('click', () => correction(session, card));
+      card.append(edit);
+    }
+    const history = element('details');
+    history.append(element('summary', 'Activity History'));
+    history.addEventListener('toggle', async () => {
+      if (!history.open || history.childElementCount > 1) return;
+      const list = element('ul');
+      history.append(list);
+      try {
+        for (const event of await send('/' + session.id + '/history')) {
+          const info = JSON.parse(event.details);
+          list.append(element('li', [event.action.replaceAll('_', ' '), dateTime(event.effective_at),
+            `recorded ${dateTime(event.recorded_at)}`, event.actor, info.reason, event.action === "phase" && `${info.from || "unclassified"} → ${info.phase || "unclassified"}`,
+            info.prior && `prior interval ${dateTime(info.prior.started_at)} to ${dateTime(info.prior.finished_at)}`,
+            info.proposed && `proposed ${dateTime(info.proposed.started_at)} to ${dateTime(info.proposed.finished_at)}`,
+            info.overlapping_session_id && `overlaps session ${info.overlapping_session_id}`].filter(Boolean).join(' · ')));
+        }
+      } catch (error) { list.append(element('li', error.message)); }
+    });
+    card.append(history);
+    return card;
+  }
+  async function query(message = '') {
+    const version = ++requestSequence;
+    status.textContent = 'Loading production labor…';
+    try {
+      const result = await send('?' + new URLSearchParams(new FormData(filters)));
+      if (version !== requestSequence) return;
+      showSummary(result.totals);
+      evidence?.();
+      rows.replaceChildren(...result.sessions.map(session => renderSession(session, result.now)));
+      if (!result.sessions.length) rows.append(element('p', 'No production sessions matched these filters.'));
+      status.textContent = message;
+    } catch (error) { if (version === requestSequence) status.textContent = error.message; }
+  }
+  function populate(select, choices, placeholder, label = item => item.name) {
+    const saved = select.value;
+    select.replaceChildren(new Option(placeholder, ''), ...choices.map(item => new Option(label(item), item.id)));
+    if (choices.some(item => String(item.id) === saved)) select.value = saved;
+  }
+  async function load() {
+    filters.elements.from.value ||= shiftDate();
+    filters.elements.to.value ||= shiftDate();
+    try {
+      const options = await send('/options');
+      populate(filters.elements.employee, options.employees, 'All employees');
+      populate(filters.elements.product, options.products, 'All products');
+      populate(filters.elements.batch, options.batches, 'All batches', batchLabel);
+      await query();
+    } catch (error) { status.textContent = error.message; }
+  }
+  filters.addEventListener('submit', event => { event.preventDefault(); query(); });
+  return { load };
+})();

@@ -14,7 +14,7 @@ function setup() {
   const getSql = async (sql, args = []) => { queries.push(sql); return db.prepare(sql).get(...args); };
   const allSql = async (sql, args = []) => { queries.push(sql); return db.prepare(sql).all(...args); };
   const routes = {};
-  const ctx = { crypto, console, db, calendarDb: db, hasSeparateCalendarDb: false,
+  const ctx = { crypto, console, productionIdentity: require("../server/production-identity"), db, calendarDb: db, hasSeparateCalendarDb: false,
     calendarRevision, calendarStore: createCalendarStore({ database: db, getSql, runSql }),
     runSql, getSql, allSql, MAX_SCHEDULE_TASKS_LENGTH: 100000,
     withTransaction: async fn => { db.exec('BEGIN'); try { const result = await fn(db); db.exec('COMMIT'); return result; } catch (err) { db.exec('ROLLBACK'); throw err; } },

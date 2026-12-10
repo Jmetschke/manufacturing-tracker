@@ -214,7 +214,7 @@ async function moveAdminCalendarEvent(event, targetDate) {
     const res = await adminFetch("/admin/calendar/move-event", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sourceDate: event.sourceDate, targetDate, eventId: event.id,
-        kind: event.kind, batchType: event.batchType, batchIndex: event.batchIndex, item: event.item,
+        kind: event.kind, batch_id: event.batch_id, batchType: event.batchType, batchIndex: event.batchIndex, item: event.item,
         sourceRevision: adminScheduleRevisions.get(event.sourceDate) || "missing",
         targetRevision: adminScheduleRevisions.get(targetDate) || "missing" })
     });

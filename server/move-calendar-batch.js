@@ -1,11 +1,13 @@
+const { findBatch, batches, resolveParent } = require('./production-identity');
 // Move a batch and its linked tasks, keeping positional batch keys consistent.
 module.exports = function moveBatch(source, target, input) {
-  const { sourceDate, targetDate, batchType, batchIndex, item } = input;
+  const { sourceDate, targetDate } = input;
   const fail = message => Object.assign(new Error(message), { status: 409 });
-  if (!['hijnx', 'sb'].includes(batchType) || !Number.isInteger(batchIndex) || batchIndex < 0) throw fail('Invalid production batch. Refresh the calendar.');
-  const field = batchType === 'hijnx' ? 'batchHijnx' : 'batchSb';
-  const batch = (source[field] || [])[batchIndex];
-  if (!batch || batch.item !== item) throw fail('This batch changed. Refresh the calendar before moving it.');
+  const entries = batches(source);
+  const { batch, type: batchType, index: batchIndex, name: item, field } = findBatch(source, input);
+  if (batch.batch_id && batches(target).some(entry => entry.batch.batch_id === batch.batch_id) && sourceDate !== targetDate) {
+    throw fail('Production batch ID already exists on the destination day.');
+  }
   if (sourceDate === targetDate) return;
   const day = new Date(targetDate + 'T00:00:00Z').getUTCDay();
   if (day === 0 || day === 6) throw Object.assign(new Error('Production tasks are scheduled on weekdays. Drop this batch on Monday through Friday.'), { status: 400 });
@@ -13,14 +15,15 @@ module.exports = function moveBatch(source, target, input) {
   const newIndex = destination.length;
   const offset = Date.parse(targetDate) - Date.parse(sourceDate);
   const rekey = (task, index) => ({ ...task,
-    sourceBatchKey: task.sourceBatchKey.replace(/^(hijnx|sb):\d+:/, `${batchType}:${index}:`)
+    sourceBatchKey: (task.sourceBatchKey || `${batchType}:${batchIndex}:${item}`).replace(/^(hijnx|sb):\d+:/, `${batchType}:${index}:`)
   });
   for (const key of ['tasks', 'processingTasks']) {
     const kept = [], moved = [];
     for (const task of source[key] || []) {
       const match = typeof task.sourceBatchKey === 'string' && task.sourceBatchKey.match(/^(hijnx|sb):(\d+):/);
-      if (!match || match[1] !== batchType) { kept.push(task); continue; }
-      const index = Number(match[2]);
+      const parent = task.batch_id ? resolveParent(task, entries) : null;
+      if (task.batch_id ? parent?.type !== batchType : !match || match[1] !== batchType) { kept.push(task); continue; }
+      const index = parent ? parent.index : Number(match[2]);
       if (index === batchIndex) {
         const updated = rekey(task, newIndex);
         updated.sourceBatchLabel = `${batchType === 'hijnx' ? 'Hijnx' : 'SB'} batch ${newIndex + 1}: ${batch.item}`;

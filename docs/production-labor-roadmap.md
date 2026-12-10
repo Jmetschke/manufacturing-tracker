@@ -1,0 +1,58 @@
+# Manufacturing Tracker production labor roadmap
+
+## Objectives
+
+Estimate labor for each scheduled production batch, with separate cooking, processing, and packaging requirements. Use eligible historical timing data and identify missing inputs. Compare required labor with available employee man-hours. Schedule downstream work independently, identify outstanding production, and eventually estimate remaining labor from actual output. Compare estimated labor with recorded production labor.
+
+## Completed investigations and implementation
+
+The initial application audit traced production cards, scheduled cooks, generated tasks, historical Task Timer records, existing average rates, and the calendar's projected-time display. The project has not validated the coverage or suitability of live historical timing data. The existing projections remain in place while the foundation below is developed.
+
+| Phase | Implementation |
+| --- | --- |
+| 3 | Permanent batch and generated-task UUIDs in calendar JSON. Identity-aware calendar edits, moves, checklist updates, and Daily Report views preserve relationships. A reviewable migration for older entries uses a preview checksum, conditional writes, and mirror reconciliation. See [production identity migration](production-identity-migration.md). |
+| 4 | Permanent employee IDs with display-name aliases. Production Tracking records server-authoritative start, pause, resume, finish, and switch activity. Administrative reports show actual production time, open or unlinked work, and corrections. See [production tracking](production-tracking.md). |
+| 5 | Optional phase boundaries, opt-in Detailed Task Timer attribution and review, actual output with explicit quantity bases, and production card progress and correction history. See [production evidence](production-evidence.md). |
+
+## Data relationships
+
+| Record | Role and relationship |
+| --- | --- |
+| `batch_id` | Permanent UUID in authoritative `schedule_days.tasks` JSON. Identifies the same production batch across calendar dates and reorderings. |
+| `batch_task_id` | Permanent UUID on a generated calendar task. Its `batch_id` identifies the parent batch. Legacy keys and name fields remain readable. |
+| `employee_choices` and `employee_name_aliases` | Employee row ID survives display-name edits and inactivation. Aliases retain prior names. Legacy calendar assignments and timer snapshots remain readable. |
+| `time_logs` | Original Detailed Task Timer record with employee display name, item and task identifiers, timestamps, duration, and quantity. Existing timer lifecycle, Qty Calculator, edits, historical reports, and rates continue to use this record. |
+| `production_labor_sessions` | Production interval for a permanent employee and product, with optional permanent batch association, state, pause accounting, and revision. |
+| `production_activity_events` | Server-timestamped production timer actions, switches, phase boundaries, and correction history. |
+| `production_task_links` | Links a single legacy log to the permanent employee and original production session when explicitly selected at start. |
+| `production_task_link_reviews` | Append-only decisions and snapshots of the underlying records. Reviewed intervals can carry a batch task association where verified. |
+| `production_output_events` | Independent accepted and rejected increments, plan basis confirmations, and superseding corrections. References the permanent batch and optionally a task, or records a phase. Stores original snapshots, quantity basis, actor, and timestamps. |
+
+## Accounting rules
+
+- Production person-hours come from eligible finalized production sessions. Phase intervals partition that time and exclude pauses. Reports clip eligible production time by Central Time workday. Open sessions and pending corrections remain visible for review. Product-only labor remains distinguishable from batch-linked labor.
+- Attributed detailed labor is a subset of production labor. Standalone timers are reported separately. A reviewed timer may span eligible disjoint production intervals, with its original quantity kept on its single task log. Reviews preserve their prior decisions and can become stale after source edits.
+- Production output is recorded independently of employee sessions. Two employees can contribute labor to one batch while a single output increment represents their combined result. Identical retries use the same request ID. Separately submitted similar entries can require review. Corrections preserve original events.
+- Remaining quantity uses the current confirmed batch target and accepted whole-batch output in the same basis. Incompatible bases and task- or phase-scoped quantities are reported separately. Output and checklist completion remain independently recorded.
+- **Missing labor estimates must never be treated as zero. Elapsed labor must never be treated as proof of completed production quantities. Production-level labor records cannot automatically establish detailed task rates.**
+
+## Known limitations and outstanding decisions
+
+- Live historical timing coverage and unit consistency are unverified. Historical quantity bases and conversions need approval, and product and task mappings need reconciliation.
+- Ambiguous legacy production links and historical employee names require human review. Historical rate eligibility, minimum evidence, and approval rules remain unresolved.
+- Shared admin access identifies administrative actions by role. Forgotten or abandoned production sessions require review, and the app does not infer a shift end.
+- Physical mobile acceptance is pending. Isolated Chrome acceptance with an emulated iPhone verified phase changes, recovery in a second browser session, linked timer quantity submission, switch review visibility, and saved output after reload.
+- The checkpoint suite passed 88 of 89 tests. The equipment inventory import test predates this project and returns HTTP 400 where the test expects 201.
+- Live migration and deployment are pending. Before an authorized rollout, identify and back up the authoritative calendar and primary stores, verify compatible readers, review the Phase 3 migration preview, and reconcile the mirror as described in the migration guide. Phase 4 and 5 tables are additive on startup. Keep history and permanent IDs if application code is rolled back, and prefer a forward repair once records reference those IDs.
+
+## Remaining implementation sequence
+
+1. Historical Data Coverage and Production Data Readiness dashboard.
+2. Configurable and versioned production task requirements.
+3. Approved historical rates, quantity bases, and quantity conversions.
+4. Unified server-side labor estimation engine.
+5. Production card labor requirement displays.
+6. Employee availability and labor capacity planning.
+7. Outstanding production and independent downstream scheduling.
+8. Estimated remaining labor based on actual production progress.
+9. Estimated versus actual production labor reporting.

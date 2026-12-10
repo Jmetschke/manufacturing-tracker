@@ -1,9 +1,10 @@
+const { findBatch } = require('./production-identity');
 const { randomUUID } = require('node:crypto');
-function updateBatchNotes(payload, { batchType, batchIndex, item, action, text, noteId }) {
+function updateBatchNotes(payload, { batch_id, batchType, batchIndex, item, action, text, noteId }) {
   const fail = (message, status = 400) => Object.assign(new Error(message), { status });
-  if (!['hijnx', 'sb'].includes(batchType) || !Number.isInteger(batchIndex) || batchIndex < 0) throw fail('Choose a valid batch.');
-  const batch = (payload[batchType === 'hijnx' ? 'batchHijnx' : 'batchSb'] || [])[batchIndex];
-  if (!batch || batch.item !== item) throw fail('This batch changed. Refresh the Daily Report before updating notes.', 409);
+  if ((!batch_id && (!['hijnx', 'sb'].includes(batchType) || !Number.isInteger(batchIndex) || batchIndex < 0))) throw fail('Choose a valid batch.');
+  const entry = findBatch(payload, { batch_id, batchType, batchIndex, item });
+  const { batch } = entry;
   const notes = Array.isArray(batch.notes) ? batch.notes : [];
   if (action === 'add') {
     if (typeof text !== 'string' || !text.trim() || text.trim().length > 2000) throw fail('Enter a note of 1–2,000 characters.');

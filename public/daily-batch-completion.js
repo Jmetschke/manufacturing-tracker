@@ -20,7 +20,7 @@ function appendDailyBatchCompletion(card, batch) {
       const response = await fetch('/schedule/batch-completion', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sourceDate: batch.scheduleDate, batchType: batch.batchType,
-          batchIndex: batch.batchIndex, item: batch.item, base_revision: batch.revision,
+          batch_id: batch.batch_id, batchIndex: batch.batchIndex, item: batch.item, base_revision: batch.revision,
           completedDate: toIsoDate(new Date()) })
       });
       if (!response.ok) throw new Error(await response.text());
@@ -37,11 +37,11 @@ function appendDailyBatchCompletion(card, batch) {
 
 function filterDailyIncompleteTasks(tasks, batches) {
   const completedBatches = new Set(batches.filter(batch => !isBatchInProgress(batch))
-    .map(batch => `${batch.scheduleDate}\n${batch.batchType}:${batch.batchIndex}`));
+    .map(batch => `${batch.scheduleDate}\n${batch.batch_id || `${batch.batchType}:${batch.batchIndex}`}`));
   return tasks.filter(task => {
     if (task.completed || task.completedAny) return false;
     if (!task.sourceBatchKey) return true;
-    const key = task.sourceBatchKey.split(':').slice(0, 2).join(':');
+    const key = task.batch_id || task.sourceBatchKey.split(':').slice(0, 2).join(':');
     return !completedBatches.has(`${task.sourceScheduleDate}\n${key}`);
   });
 }

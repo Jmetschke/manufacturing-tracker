@@ -617,7 +617,7 @@ function selectEntryEmployee(id, name) {
 
 let employeeChoicesBusy = false;
 function renderEmployeeChoices(rows) {
-  window.employeeNames = rows.map(row => row.name);
+  window.employeeNames = rows.filter(row => row.active !== 0).map(row => row.name);
   loadEmployeeSelects();
   const list = document.getElementById("employeeChoiceList");
   list.replaceChildren();
@@ -626,12 +626,17 @@ function renderEmployeeChoices(rows) {
     const line = document.createElement("div");
     line.className = "controls";
     const label = document.createElement("span");
-    label.textContent = row.name;
+    label.textContent = row.active === 0 ? `${row.name} (retired)` : row.name;
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = "Delete";
-    button.setAttribute("aria-label", `Delete employee choice ${row.name}`);
-    button.onclick = () => saveEmployeeChoice(row.id);
+    button.textContent = row.active === 0 ? "Reactivate" : "Retire";
+    button.setAttribute("aria-label", `${button.textContent} employee choice ${row.name}`);
+    button.onclick = () => saveEmployeeChoice(row.id, undefined, row.active === 0);
+    if (row.active === 0) {
+      line.append(label, button);
+      list.appendChild(line);
+      return;
+    }
     const edit = document.createElement("button");
     edit.type = "button";
     edit.textContent = "Edit Name";
@@ -676,7 +681,7 @@ async function loadEmployeeChoices() {
   }
 }
 
-async function saveEmployeeChoice(id, renamedName) {
+async function saveEmployeeChoice(id, renamedName, reactivate = false) {
   if (employeeChoicesBusy) return;
   employeeChoicesBusy = true;
   const status = document.getElementById("employeeChoiceStatus");
@@ -685,14 +690,14 @@ async function saveEmployeeChoice(id, renamedName) {
   buttons.forEach(button => { button.disabled = true; });
   status.textContent = "Saving…";
   try {
-    const res = await adminFetch(id ? `/admin/employees/${id}` : "/admin/employees", renamedName !== undefined
+    const res = await adminFetch(id ? `/admin/employees/${id}${reactivate ? "/reactivate" : ""}` : "/admin/employees", renamedName !== undefined
       ? { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: renamedName }) }
-      : id ? { method: "DELETE" }
+      : id ? { method: reactivate ? "POST" : "DELETE" }
       : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: input.value }) });
     if (!res.ok) throw new Error(await res.text());
     renderEmployeeChoices(await res.json());
     if (!id) input.value = "";
-    status.textContent = renamedName !== undefined ? "Employee name updated. Past entries are preserved." : id ? "Employee choice deleted. Past entries are preserved." : "Employee choice saved.";
+    status.textContent = renamedName !== undefined ? "Employee name updated. Past entries are preserved." : reactivate ? "Employee reactivated." : id ? "Employee retired. Past entries are preserved." : "Employee choice saved.";
   } catch (err) {
     status.textContent = `Could not save: ${err.message}`;
   } finally {
@@ -826,10 +831,12 @@ function isIsoDate(value) {
 function normalizeBatchList(value) {
   if (Array.isArray(value)) {
     return value
-      .map(item => {
+      .map((item, index) => {
         if (item && typeof item === "object") {
           const checklist = item.checklist && typeof item.checklist === "object" ? item.checklist : {};
           return {
+            batch_id: item.batch_id,
+            legacyIndex: index,
             notes: Array.isArray(item.notes) ? item.notes : [],
             priority: [1, 2, 3].includes(item.priority) ? item.priority : 2,
             metrc_number: String(item.metrc_number || "").trim(),
@@ -842,6 +849,7 @@ function normalizeBatchList(value) {
         }
 
         return {
+          legacyIndex: index,
           item: String(item || "").trim(),
           units: "",
           checklist: {}
@@ -851,7 +859,7 @@ function normalizeBatchList(value) {
   }
 
   const singleValue = String(value || "").trim();
-  return singleValue ? [{ item: singleValue, units: "", checklist: {} }] : [];
+  return singleValue ? [{ legacyIndex: 0, item: singleValue, units: "", checklist: {} }] : [];
 }
 
 function isHHMM(value) {
@@ -1026,6 +1034,8 @@ function normalizeScheduleTask(task) {
     days,
     totalHours,
     assignments,
+    batch_id: task?.batch_id,
+    batch_task_id: task?.batch_task_id,
     sourceBatchKey,
     sourceBatchLabel,
     sourceTaskOrder: Number.isFinite(sourceTaskOrder) ? sourceTaskOrder : null,
@@ -1092,6 +1102,7 @@ function normalizeGeneratedTaskText(value) {
 }
 
 function getGeneratedTaskCompletionKeys(task) {
+  if (task?.batch_task_id) return [`id:${task.batch_task_id}`];
   if (!task || !task.sourceBatchKey || !task.text) return [];
   const baseKey = getGeneratedSourceBatchBaseKey(task.sourceBatchKey);
   const order = task.sourceTaskOrder === null || task.sourceTaskOrder === undefined ? "" : String(task.sourceTaskOrder);
@@ -1142,7 +1153,7 @@ function appendBatchList(container, payload, sourceDate = "") {
   batches.forEach(([label, batch, batchType, batchIndex]) => {
     const item = document.createElement("div");
     item.className = "admin-batch-item";
-    if (sourceDate) setupCalendarEventDrag(item, { kind: "batch", batchType, batchIndex, item: batch.item, sourceDate, date: sourceDate });
+    if (sourceDate) setupCalendarEventDrag(item, { kind: "batch", batch_id: batch.batch_id, batchType, batchIndex: batch.legacyIndex ?? batchIndex, item: batch.item, sourceDate, date: sourceDate });
     item.textContent = batch.units
       ? `${label}: ${batch.item} - ${batch.units} units - ${getBatchProgress(batch).percent}%`
       : `${label}: ${batch.item} - ${getBatchProgress(batch).percent}%`;
@@ -1181,7 +1192,8 @@ function getPayloadBatchesByKey(payload) {
     ...payload.batchHijnx.map((batch, index) => ({ type: "hijnx", index, batch })),
     ...payload.batchSb.map((batch, index) => ({ type: "sb", index, batch }))
   ].forEach(({ type, index, batch }) => {
-    batchesByKey.set(getGeneratedBatchKey(type, index, batch.item), batch);
+    if (batch.batch_id) batchesByKey.set(batch.batch_id, batch);
+    batchesByKey.set(getGeneratedBatchKey(type, batch.legacyIndex ?? index, batch.item), batch);
   });
 
   return batchesByKey;
@@ -1220,6 +1232,7 @@ function appendBatchDetail(container, batch) {
   units.textContent = batch.units ? `${batch.units} units` : "Units not set";
   item.appendChild(units);
 
+  window.ProductionEvidence?.appendProgress(item, batch, true);
   container.appendChild(item);
 }
 
@@ -1302,7 +1315,8 @@ function buildAdminProjectedTasksByDate(rows, visibleStart, visibleEnd, taskSele
     tasksForProjection.forEach((task, taskIndex) => {
       if (taskType === "processingTasks" && task.autoGenerated && task.sourceBatchKey) {
         const sourceBatchKey = getGeneratedSourceBatchBaseKey(task.sourceBatchKey);
-        const batch = batchesByKey.get(sourceBatchKey) || batchesByKey.get(getBatchColorKey(task));
+        const batch = task.batch_id ? batchesByKey.get(task.batch_id)
+          : batchesByKey.get(sourceBatchKey) || batchesByKey.get(getBatchColorKey(task));
         for (
           let activeDate = rangeStart;
           activeDate <= rangeEnd;
@@ -1376,9 +1390,9 @@ function getProcessingTasksWithGeneratedBatchFallback(payload, row) {
   const existingGeneratedKeys = new Set();
   const addGeneratedTaskKeys = task => {
     if (!task || !task.sourceBatchKey || !task.text) return;
-    const sourceBatchKey = getGeneratedSourceBatchBaseKey(task.sourceBatchKey);
+    const sourceBatchKey = task.batch_id || getGeneratedSourceBatchBaseKey(task.sourceBatchKey);
     const sourceTaskOrder = task.sourceTaskOrder === null || task.sourceTaskOrder === undefined ? "" : String(task.sourceTaskOrder);
-    existingGeneratedKeys.add(`${sourceBatchKey}:${task.text}`);
+    if (!sourceTaskOrder) existingGeneratedKeys.add(`${sourceBatchKey}:${task.text}`);
     existingGeneratedKeys.add(`${sourceBatchKey}:${sourceTaskOrder}:${task.text}`);
   };
 
@@ -1393,19 +1407,21 @@ function getProcessingTasksWithGeneratedBatchFallback(payload, row) {
     const template = getBatchTaskTemplate(batch.item);
     if (!template.length) return;
 
-    const sourceBatchKey = getGeneratedBatchKey(type, index, batch.item);
+    const sourceBatchKey = getGeneratedBatchKey(type, batch.legacyIndex ?? index, batch.item);
     const sourceBatchLabel = `${type === "hijnx" ? "Hijnx" : "SB"} batch ${index + 1}: ${batch.item}`;
     const itemName = getBatchTaskItemName(batch.item);
     const units = Math.max(0, Number.parseFloat(batch.units) || 0);
 
     template.forEach(templateTask => {
-      const generatedKey = `${sourceBatchKey}:${templateTask.order}:${templateTask.task}`;
-      const generatedKeyWithoutOrder = `${sourceBatchKey}:${templateTask.task}`;
+      const parentKey = batch.batch_id || sourceBatchKey;
+      const generatedKey = `${parentKey}:${templateTask.order}:${templateTask.task}`;
+      const generatedKeyWithoutOrder = `${parentKey}:${templateTask.task}`;
       if (existingGeneratedKeys.has(generatedKey)) return;
-      if (existingGeneratedKeys.has(generatedKeyWithoutOrder)) return;
+      if (existingGeneratedKeys.has(generatedKeyWithoutOrder) ||
+          existingGeneratedKeys.has(`${sourceBatchKey}:${templateTask.order}:${templateTask.task}`) ||
+          existingGeneratedKeys.has(`${sourceBatchKey}:${templateTask.task}`)) return;
 
       existingGeneratedKeys.add(generatedKey);
-      existingGeneratedKeys.add(generatedKeyWithoutOrder);
       processingTasks.push({
         item: itemName,
         text: templateTask.task,
@@ -1415,6 +1431,7 @@ function getProcessingTasksWithGeneratedBatchFallback(payload, row) {
         days: 1,
         assignments: [],
         autoGenerated: true,
+        batch_id: batch.batch_id,
         sourceBatchKey,
         sourceBatchLabel,
         sourceTaskOrder: templateTask.order,
@@ -1494,7 +1511,8 @@ function buildAdminActiveScheduleByDate(rows, visibleStart, visibleEnd) {
       tasks.forEach((task, taskIndex) => {
         if (taskType === "processingTasks" && task.autoGenerated && task.sourceBatchKey) {
           const sourceBatchKey = getGeneratedSourceBatchBaseKey(task.sourceBatchKey);
-          const batch = batchesByKey.get(sourceBatchKey) || batchesByKey.get(getBatchColorKey(task));
+          const batch = task.batch_id ? batchesByKey.get(task.batch_id)
+          : batchesByKey.get(sourceBatchKey) || batchesByKey.get(getBatchColorKey(task));
           for (
             let activeDate = rangeStart;
             activeDate <= rangeEnd;
@@ -1722,26 +1740,6 @@ function getGeneratedBatchKey(batchType, batchIndex, batchItem) {
   return `${batchType}:${batchIndex}:${batchItem}`;
 }
 
-function getGeneratedBatchTaskKey(batchType, batchIndex, batchItem, order, task) {
-  return `${getGeneratedBatchKey(batchType, batchIndex, batchItem)}:${order}:${task}`;
-}
-
-function getGeneratedTaskIdentityKey(task) {
-  const baseKey = getGeneratedSourceBatchBaseKey(task.sourceBatchKey) || getBatchColorKey(task);
-  return `${baseKey}:${task.sourceTaskOrder}:${task.text}`;
-}
-
-function getGeneratedProcessingTaskMap() {
-  return new Map(
-    getProcessingTaskValues()
-      .filter(task => task.autoGenerated && task.sourceBatchKey)
-      .flatMap(task => [
-        [`${task.sourceBatchKey}:${task.sourceTaskOrder}:${task.text}`, task],
-        [getGeneratedTaskIdentityKey(task), task]
-      ])
-  );
-}
-
 function getGeneratedProcessingRows() {
   return Array.from(document.querySelectorAll("#processingTaskRows .schedule-task-row.batch-generated-task"));
 }
@@ -1884,10 +1882,15 @@ function refreshBatchRows(type) {
   });
 }
 
+let batchDraftSequence = 0;
 function addBatchEntry(type, value = "", unitsValue = "") {
   const rows = getBatchRows(type);
   const row = document.createElement("div");
   row.className = "batch-row";
+  row.dataset.batchId = value?.batch_id || "";
+  row.dataset.legacyIndex = value?.legacyIndex ?? "";
+  row.dataset.editorBatchKey = row.dataset.batchId || `draft:${++batchDraftSequence}`;
+  if (row.dataset.legacyIndex !== "") row.dataset.originalBatchKey = getGeneratedBatchKey(type, value.legacyIndex, value.item);
   row.dataset.batchNotes = JSON.stringify(value && Array.isArray(value.notes) ? value.notes : []);
   row.dataset.priority = value && [1, 2, 3].includes(value.priority) ? String(value.priority) : "2";
   row.dataset.metrcNumber = value && typeof value === "object" ? String(value.metrc_number || "") : "";
@@ -1970,6 +1973,11 @@ function addBatchEntry(type, value = "", unitsValue = "") {
   removeButton.type = "button";
   removeButton.textContent = "Remove";
   removeButton.addEventListener("click", () => {
+    const batchId = row.dataset.batchId;
+    const draftKey = row.dataset.editorBatchKey;
+    getGeneratedProcessingRows().forEach(taskRow => {
+      if (taskRow.dataset.editorBatchKey === draftKey || (batchId && taskRow.dataset.batchId === batchId)) taskRow.remove();
+    });
     row.remove();
     if (!rows.children.length) {
       addBatchEntry(type);
@@ -1979,8 +1987,24 @@ function addBatchEntry(type, value = "", unitsValue = "") {
     refreshBatchRows(type);
     syncGeneratedBatchTasksFromBatches();
   });
-  row.appendChild(removeButton);
+  const actions = document.createElement("div");
+  actions.appendChild(removeButton);
 
+  for (const [label, direction] of [["Move up", "previousElementSibling"], ["Move down", "nextElementSibling"]]) {
+    const move = document.createElement("button");
+    move.type = "button";
+    move.textContent = label;
+    move.addEventListener("click", () => {
+      const sibling = row[direction];
+      if (!sibling) return;
+      if (direction === "previousElementSibling") rows.insertBefore(row, sibling);
+      else rows.insertBefore(sibling, row);
+      refreshBatchRows(type);
+      syncGeneratedBatchTasksFromBatches();
+    });
+    actions.appendChild(move);
+  }
+  row.appendChild(actions);
   rows.appendChild(row);
   refreshBatchRows(type);
   return input;
@@ -2001,6 +2025,9 @@ function populateBatchRows(type, values) {
 function getBatchValues(type) {
   return Array.from(getBatchRows(type).querySelectorAll(".batch-row"))
     .map(row => ({
+      batch_id: row.dataset.batchId || undefined,
+      _legacyIndex: row.dataset.legacyIndex ? Number(row.dataset.legacyIndex) : undefined,
+      _newBatch: !row.dataset.batchId && !row.dataset.legacyIndex || undefined,
       notes: JSON.parse(row.dataset.batchNotes || "[]"),
       priority: [1, 2, 3].includes(Number(row.dataset.priority)) ? Number(row.dataset.priority) : 2,
       metrc_number: row.dataset.metrcNumber || "",
@@ -2018,18 +2045,21 @@ function syncGeneratedBatchTasksFromBatches() {
   const processingRows = document.getElementById("processingTaskRows");
   if (!processingRows) return;
 
-  const existingGeneratedTasks = getGeneratedProcessingTaskMap();
+  const existingGeneratedTasks = getProcessingTaskValues().filter(task => task.autoGenerated);
+  const keptTasks = new Set();
+  const activeEditorKeys = new Set();
   processingRows.querySelectorAll(".schedule-task-row.batch-generated-task").forEach(row => row.remove());
 
   const batchRows = [
-    ...Array.from(getBatchRows("hijnx").querySelectorAll(".batch-row")).map((row, index) => ({ type: "hijnx", index, row })),
-    ...Array.from(getBatchRows("sb").querySelectorAll(".batch-row")).map((row, index) => ({ type: "sb", index, row }))
+    ...["hijnx", "sb"].flatMap(type => Array.from(getBatchRows(type).querySelectorAll(".batch-row"))
+      .filter(row => row.querySelector(".batch-input").value.trim()).map((row, index) => ({ type, index, row })))
   ];
 
   batchRows.forEach(({ type, index, row }) => {
     const batchItem = row.querySelector(".batch-input").value.trim();
     const batchUnits = Math.max(0, Number.parseFloat(row.querySelector(".batch-units").value) || 0);
     if (!batchItem) return;
+    activeEditorKeys.add(row.dataset.editorBatchKey);
 
     const itemName = getBatchTaskItemName(batchItem);
     const template = getBatchTaskTemplate(batchItem);
@@ -2042,10 +2072,17 @@ function syncGeneratedBatchTasksFromBatches() {
       .sort((a, b) => a.order - b.order || a.task.localeCompare(b.task))
       .forEach(templateTask => {
         const sourceBatchKey = getGeneratedBatchKey(type, index, batchItem);
-        const existingKey = `${sourceBatchKey}:${templateTask.order}:${templateTask.task}`;
-        const legacySourceBatchKey = getGeneratedBatchTaskKey(type, index, batchItem, templateTask.order, templateTask.task);
-        const legacyExistingKey = `${legacySourceBatchKey}:${templateTask.order}:${templateTask.task}`;
-        const existingTask = existingGeneratedTasks.get(existingKey) || existingGeneratedTasks.get(legacyExistingKey);
+        const matches = existingGeneratedTasks.filter(task => {
+          const belongs = task.editorBatchKey ? task.editorBatchKey === row.dataset.editorBatchKey
+            : task.batch_id ? task.batch_id === row.dataset.batchId
+            : row.dataset.originalBatchKey && getGeneratedSourceBatchBaseKey(task.sourceBatchKey) === row.dataset.originalBatchKey;
+          return belongs && task.text === templateTask.task &&
+            (task.sourceTaskOrder === templateTask.order || (task.sourceTaskOrder == null &&
+              template.filter(step => step.task === task.text).length === 1));
+        });
+        if (matches.length > 1) return;
+        const existingTask = matches[0];
+        if (existingTask) keptTasks.add(existingTask);
         const generatedTaskPlanned = Boolean(existingTask && (
           existingTask.totalHours > 0 ||
           (existingTask.assignments || []).length ||
@@ -2063,6 +2100,9 @@ function syncGeneratedBatchTasksFromBatches() {
           days: existingTask ? existingTask.days : 1,
           assignments: existingTask ? existingTask.assignments : [],
           autoGenerated: true,
+          batch_id: existingTask && !existingTask.batch_id ? undefined : row.dataset.batchId || undefined,
+          batch_task_id: existingTask?.batch_task_id,
+          editorBatchKey: row.dataset.editorBatchKey,
           sourceBatchKey,
           sourceBatchLabel,
           sourceTaskOrder: templateTask.order,
@@ -2078,6 +2118,10 @@ function syncGeneratedBatchTasksFromBatches() {
       });
   });
 
+  for (const task of existingGeneratedTasks) {
+    if (keptTasks.has(task) || (task.editorBatchKey && !activeEditorKeys.has(task.editorBatchKey))) continue;
+    addScheduleTask(task, task.days, "processingTaskRows");
+  }
   renderBatchTaskPlanner();
 }
 
@@ -2318,6 +2362,8 @@ function groupDailyTaskAssignments(tasks) {
         sourceScheduleDate: task.sourceScheduleDate || "",
         sourceTaskIndex: Number.isInteger(task.sourceTaskIndex) ? task.sourceTaskIndex : null,
         activeDate: task.activeDate || "",
+        batch_id: task.batch_id,
+        batch_task_id: task.batch_task_id,
         sourceBatchKey: task.sourceBatchKey || "",
         sourceBatchLabel: task.sourceBatchLabel || "",
         assignedHours: 0,
@@ -2366,6 +2412,8 @@ function createProjectedTask(task, row, taskType, taskIndex, activeDate, dayInde
     neededHours: task.totalHours,
     units: task.units,
     scheduleDate: task.scheduleDate,
+    batch_id: task.batch_id,
+    batch_task_id: task.batch_task_id,
     sourceBatchKey: task.sourceBatchKey,
     sourceBatchLabel: task.sourceBatchLabel,
     sourceTaskOrder: task.sourceTaskOrder,
@@ -2404,6 +2452,8 @@ async function toggleScheduleTaskCompletion(task, completed, checkbox) {
           days: task.days,
           assignments: [],
           autoGenerated: Boolean(task.sourceBatchKey),
+          batch_id: task.batch_id,
+          batch_task_id: task.batch_task_id,
           sourceBatchKey: task.sourceBatchKey,
           sourceBatchLabel: task.sourceBatchLabel,
           sourceTaskOrder: task.sourceTaskOrder,
@@ -2625,6 +2675,8 @@ function showAdminTab(tabName) {
   const deliveryAssignments = document.getElementById("deliveryAssignmentsPanel");
   deliveryAssignments.classList.toggle("active", tabName === "deliveryAssignments");
   if (tabName === "deliveryAssignments") DeliveryAssignments.load();
+  document.getElementById("productionLaborPanel")?.classList.toggle("active", tabName === "productionLabor");
+  if (tabName === "productionLabor") ProductionLaborAdmin.load();
   clearAdminPrintModes();
 
   document.getElementById("entriesPanel").classList.toggle("active", tabName === "entries");
@@ -2640,6 +2692,7 @@ function showAdminTab(tabName) {
   document.querySelectorAll(".admin-tab-button").forEach(button => {
     const isActive =
       (tabName === "deliveryAssignments" && button.textContent === "Delivery Assignments") ||
+      (tabName === "productionLabor" && button.textContent === "Production Labor") ||
       (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
       (tabName === "storage" && button.textContent === "Received Items") ||
       (tabName === "entries" && button.textContent === "Entries") ||
@@ -4852,6 +4905,7 @@ function renderDailyWorkingBatches(batches) {
     card.appendChild(text);
     appendBatchMetrc(card, batch);
     appendBatchNotes(card, batch);
+    window.ProductionEvidence?.appendProgress(card, batch, true);
     appendDailyBatchCompletion(card, batch);
     container.appendChild(card);
   });
@@ -4868,7 +4922,7 @@ function getBatchesFromScheduleRows(rows) {
       ...payload.batchHijnx.map((batch, index) => ({
         label: "Hijnx",
         batchType: "hijnx",
-        batchIndex: index,
+        batchIndex: batch.legacyIndex ?? index,
         scheduleDate: row.schedule_date,
         revision: row.revision,
         ...batch
@@ -4876,7 +4930,7 @@ function getBatchesFromScheduleRows(rows) {
       ...payload.batchSb.map((batch, index) => ({
         label: "SB",
         batchType: "sb",
-        batchIndex: index,
+        batchIndex: batch.legacyIndex ?? index,
         scheduleDate: row.schedule_date,
         revision: row.revision,
         ...batch
@@ -5416,6 +5470,9 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows")
     row.classList.add("batch-generated-task");
     row.dataset.autoGenerated = "true";
     row.dataset.generatedTaskPlanned = task.generatedTaskPlanned ? "true" : "false";
+    row.dataset.batchId = task.batch_id || "";
+    row.dataset.batchTaskId = task.batch_task_id || "";
+    row.dataset.editorBatchKey = task.editorBatchKey || "";
     row.dataset.sourceBatchKey = task.sourceBatchKey || "";
     row.dataset.sourceBatchLabel = task.sourceBatchLabel || "";
     row.dataset.sourceTaskOrder = task.sourceTaskOrder === null || task.sourceTaskOrder === undefined ? "" : String(task.sourceTaskOrder);
@@ -5730,6 +5787,9 @@ function getScheduleTaskValues(selector) {
           .filter(assignment => assignment.dayIndex < days && assignment.employee && assignment.hours > 0),
         autoGenerated: row.dataset.autoGenerated === "true",
         generatedTaskPlanned: row.dataset.generatedTaskPlanned === "true",
+        batch_id: row.dataset.batchId || undefined,
+        batch_task_id: row.dataset.batchTaskId || undefined,
+        editorBatchKey: row.dataset.editorBatchKey || undefined,
         sourceBatchKey: row.dataset.sourceBatchKey || "",
         sourceBatchLabel: row.dataset.sourceBatchLabel || "",
         sourceTaskOrder: row.dataset.sourceTaskOrder === "" ? null : Number.parseInt(row.dataset.sourceTaskOrder, 10),
@@ -7091,6 +7151,7 @@ if (window.matchMedia) {
 }
 
 function getActiveAdminTabName() {
+  if (document.getElementById("productionLaborPanel").classList.contains("active")) return "productionLabor";
   if (document.getElementById("deliveryAssignmentsPanel").classList.contains("active")) return "deliveryAssignments";
   if (document.getElementById("reviewPanel").classList.contains("active")) return "review";
   if (document.getElementById("itemTaskManagementPanel").classList.contains("active")) return "itemTasks";

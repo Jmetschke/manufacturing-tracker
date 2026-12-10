@@ -57,7 +57,7 @@ function appendBatchNotes(card, batch) {
       const response = await fetch('/schedule/batch-notes', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sourceDate: batch.scheduleDate, batchType: batch.batchType,
-          batchIndex: batch.batchIndex, item: batch.item, base_revision: batch.revision,
+          batch_id: batch.batch_id, batchIndex: batch.batchIndex, item: batch.item, base_revision: batch.revision,
           action, text: action === 'add' ? input.value : undefined, noteId })
       });
       if (!response.ok) throw new Error(await response.text());

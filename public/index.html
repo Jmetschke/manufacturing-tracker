@@ -2126,7 +2126,12 @@
 </div>
 
 <section id="trackerTab" class="tab-panel active">
-  <div class="tracker-flow">
+  <nav class="production-labor-modes" aria-label="Timer mode">
+    <button type="button" data-timer-mode="production" aria-pressed="true">Production Tracking</button>
+    <button type="button" data-timer-mode="task" aria-pressed="false">Task Timer</button>
+  </nav>
+  <section id="productionTracking" aria-label="Production Tracking"></section>
+  <div class="tracker-flow" id="detailedTaskTimer" hidden>
     <div class="entry-fields">
       <select id="employee">
         <option value="">Employee Name</option>
@@ -2150,6 +2155,7 @@
       <div id="timerHint" class="timer-hint">Choose the work details, then start the timer.</div>
       <div id="timerContext" class="timer-context"></div>
 
+      <label id="taskProductionLink" hidden><input type="checkbox" id="linkTaskToProduction"> Link this task to the current production session</label>
       <div id="readyActions" class="timer-actions">
         <button class="primary-action" type="button" id="startBtn" onclick="startTimer()">Start Timer</button>
       </div>
@@ -2619,6 +2625,9 @@
 <script src="batch-notes.js"></script>
 <script src="daily-batch-completion.js"></script>
 <script src="ordered-pdf-import.js"></script>
+<link rel="stylesheet" href="production-labor.css">
+<script src="production-evidence.js"></script>
+<script src="production-tracking.js"></script>
 <script src="app.js"></script>
 
 <script src="/current-packages-print.js"></script>

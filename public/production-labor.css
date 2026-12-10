@@ -1,0 +1,30 @@
+#productionTracking[hidden], #productionTracking [hidden], #detailedTaskTimer[hidden], #productionLaborPanel [hidden] { display: none !important; }
+.production-labor-modes, .production-labor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 10px;
+}
+.production-labor-modes [aria-pressed="true"] { background: #154d66; color: white; }
+#productionTracking { max-width: 680px; display: grid; gap: 10px; }
+#productionTracking label, .production-labor-filters label, .production-correction label { display: grid; gap: 4px; }
+#productionTracking select, .production-labor-filters :is(select, input), .production-correction :is(input, textarea) {
+  width: 100%; min-width: 0; box-sizing: border-box; min-height: 42px; font-size: 16px;
+}
+.production-labor-actions button, .production-labor-modes button { min-height: 44px; }
+.production-current { padding: 12px; border: 1px solid #b9c9d0; background: #f1f6f8; border-radius: 8px; }
+.production-current output { display: block; font: 700 1.8rem ui-monospace, monospace; margin-top: 5px; }
+.production-labor-filters, .production-labor-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; }
+.production-session { padding: 12px; margin-block: 8px; border: 1px solid #c4cdd1; border-radius: 8px; }
+.production-session h4 { margin: 0 0 6px; }
+.production-session p { margin: 4px 0; overflow-wrap: anywhere; }
+.production-correction { display: grid; gap: 8px; }
+
+.production-evidence { grid-column: 1 / -1; border: 1px solid #c4cdd1; padding: 8px; margin-block: 8px; border-radius: 6px; }
+.production-evidence form { display: grid; gap: 8px; padding: 8px 0; }
+.production-evidence form label { display: block; }
+.production-evidence :is(input, select, button) { max-width: 100%; min-width: 0; }
+.production-evidence p { overflow-wrap: anywhere; }
+.production-evidence article + article { border-top: 1px solid #c4cdd1; }
+.production-evidence [hidden] { display: none !important; }
+#taskProductionLink[hidden] { display: none !important; }

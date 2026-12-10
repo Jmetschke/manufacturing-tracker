@@ -36,7 +36,7 @@ function appendBatchMetrc(card, batch) {
       const response = await fetch('/schedule/batch-metrc', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sourceDate: batch.scheduleDate, batchType: batch.batchType,
-          batchIndex: batch.batchIndex, item: batch.item, base_revision: batch.revision,
+          batch_id: batch.batch_id, batchIndex: batch.batchIndex, item: batch.item, base_revision: batch.revision,
           metrc_number: input.value })
       });
       if (!response.ok) throw new Error(await response.text());
@@ -59,7 +59,9 @@ function applyDailyBatchMetadata(saved) {
       for (const entry of dailyMetrcBatches) {
         if (entry.scheduleDate !== saved.schedule_date) continue;
         entry.revision = saved.revision;
-        const value = payload[entry.batchType === 'hijnx' ? 'batchHijnx' : 'batchSb'][entry.batchIndex];
+        const list = payload[entry.batchType === 'hijnx' ? 'batchHijnx' : 'batchSb'];
+        const value = entry.batch_id ? list.find(batch => batch.batch_id === entry.batch_id) : list[entry.batchIndex];
+        if (value?.batch_id) entry.batch_id = value.batch_id;
         if (value) {
           entry.notes = Array.isArray(value.notes) ? value.notes : [];
           entry.metrc_number = value.metrc_number || '';
