@@ -360,7 +360,17 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     route('post', '/admin/production-labor/:id/correct', req => correct(req.params.id, req.body || {}));
   }
 
-  return { initialize, register, transition, report, correct, choices, pauses };
+  async function batchActual(batchId, itemId) {
+    return getSql(`SELECT
+      SUM(CASE WHEN batch_id = ? AND status = 'finished' AND review_status <> 'pending' THEN active_ms END) AS finalized,
+      COUNT(CASE WHEN batch_id = ? AND status IN ('running','paused') THEN 1 END) AS open,
+      COUNT(CASE WHEN batch_id = ? AND review_status = 'pending' THEN 1 END) AS pending,
+      COUNT(CASE WHEN batch_id IS NULL THEN 1 END) AS unlinked
+      FROM production_labor_sessions WHERE batch_id = ? OR (batch_id IS NULL AND item_id = ?)`,
+      [batchId,batchId,batchId,batchId,itemId]);
+  }
+
+  return { initialize, register, transition, report, correct, choices, pauses, batchActual };
 };
 
 module.exports.centralMidnight = centralMidnight;

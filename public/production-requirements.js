@@ -152,6 +152,7 @@ window.ProductionRequirements = (() => {
       identity.append(link);
     }
     workspace.replaceChildren(identity);
+    globalThis.ProductionCardForecasts?.returnControl(identity);
     if (!history.some(row => row.status === 'draft' && !row.archived)) {
       const controls = node('div',null,'readiness-controls');
       const newDraft = mode => create({ mode });
@@ -374,7 +375,11 @@ window.ProductionRequirements = (() => {
       section.append(evidence);
     }
     if (req.provenance) section.append(previewPanel(req));
-    if (draft && req.provenance) section.append(approvalPanel(req));
+    if (draft && req.provenance) {
+      const rates = approvalPanel(req);
+      if (section.open && selectedTask) rates.open = true;
+      section.append(rates);
+    }
     return section;
   }
 
@@ -714,5 +719,5 @@ window.ProductionRequirements = (() => {
       message('');
     } catch(error) { message(error.message); }
   }
-  return { open };
+  return { open, estimateDetails, sample };
 })();

@@ -235,5 +235,15 @@ window.ProductionReadiness = (() => {
     }
   }
   return { open: () => { if (!loaded) load(); }, load: () => load(),
-    forProduct: name => { form.reset(); form.elements.product.value = name; return load(); } };
+    forProduct: name => {
+      const old = panel.querySelector('[data-return-forecast]');
+      if (old) old.remove();
+      const navigation = node('div');
+      navigation.dataset.returnForecast = '';
+      globalThis.ProductionCardForecasts?.returnControl(navigation);
+      panel.prepend(navigation);
+      form.reset();
+      form.elements.product.value = name;
+      return load();
+    } };
 })();

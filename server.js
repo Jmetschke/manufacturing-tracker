@@ -1940,6 +1940,13 @@ const productionForecastSnapshots = require("./server/production-forecast-snapsh
   requireAdmin: requireAdminAccessRoute
 });
 productionForecastSnapshots.register(app);
+require("./server/production-card-forecasts")({
+  allSql,
+  calendarRange: (from,to) => allSql("SELECT schedule_date,tasks FROM schedule_days WHERE schedule_date BETWEEN ? AND ? ORDER BY schedule_date",
+    [from,to], calendarDb),
+  parseCalendar: parseSchedulePayloadForCleanup, batchAliases: productionBatchItemAliases, snapshots: productionForecastSnapshots,
+  requirements: productionRequirements, labor: productionLabor, evidence: productionEvidence, requireAdmin: requireAdminAccessRoute
+}).register(app);
 
 async function initializeDatabase() {
   await deliveryAssignments.initialize(runSql);

@@ -166,8 +166,10 @@ async function saveScheduleDay() {
   const scheduleDate = document.getElementById("schedule_edit_date").value;
   if (!scheduleDate) return;
   let tasks;
+  let queued = [];
   try {
     tasks = buildSchedulePayload(!isWeekendIsoDate(scheduleDate));
+    queued = globalThis.ProductionCardForecasts?.capture() || [];
   } catch (err) {
     setScheduleSaveStatus(err.message, "error");
     return;
@@ -183,6 +185,7 @@ async function saveScheduleDay() {
   saveButton.textContent = "Saving…";
   setScheduleSaveStatus("Saving calendar day…");
   let saved = false;
+  let forecastFailures = 0;
 
   try {
     const result = await submitCalendarDay(scheduleDate, tasks, scheduleEditorBaseRevision);
@@ -191,6 +194,13 @@ async function saveScheduleDay() {
     adminScheduleRows.set(scheduleDate, result.tasks);
     adminScheduleRevisions.set(scheduleDate, result.revision);
     saved = true;
+    if (queued.length) {
+      try { forecastFailures = await globalThis.ProductionCardForecasts.afterCalendarSave(queued,result); }
+      catch (error) {
+        forecastFailures = queued.length;
+        console.error("Calendar saved but forecast confirmation failed",error);
+      }
+    }
   } catch (err) {
     if (!saved) {
       document.getElementById("scheduleReloadButton").hidden = false;
@@ -207,7 +217,8 @@ async function saveScheduleDay() {
 
   if (saved) {
     cancelScheduleEdit();
-    showMessage("Calendar day updated.", "success");
+    showMessage(forecastFailures ? "Calendar day saved, but one or more forecast saves could not be confirmed. Retry the forecast or open its production card."
+      : "Calendar day updated.", forecastFailures ? "error" : "success");
     try {
       const gridStart = dateOnly(adminCalendarStartDate);
       const rows = Array.from(adminScheduleRows, ([schedule_date, tasks]) => ({ schedule_date, tasks }));

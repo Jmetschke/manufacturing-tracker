@@ -1,5 +1,5 @@
 const { amount, calculated, fail, pieceBasis, validatePieceLabor, variable } = require('./production-requirement-config');
-const ENGINE_VERSION = '2';
+const ENGINE_VERSION = '3';
 
 function quantities(profile, requirement, scheduled) {
   const { batchBasis } = profile;
@@ -97,7 +97,11 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
     issues.push('Estimated labor exceeds the supported numeric range.');
     laborSeconds = null;
   }
+  const fixedLaborSeconds = laborSeconds == null ? null : variable(labor.method) ? (labor.setupSeconds || 0) : laborSeconds;
   return { ...values, laborSeconds, personHours: laborSeconds == null ? null : laborSeconds / 3600,
+    fixedLaborSeconds, variableLaborSeconds:laborSeconds == null ? null : laborSeconds - fixedLaborSeconds,
+    appliedConversions:{ scheduled:requirement.scheduleConversion, handled:requirement.handledConversion,
+      historical:requirement.timingConversion, finished:requirement.outputConversion },
     approvedRate: approval ? { ...approval } : null,
     waitingSeconds: labor.waitingSeconds ?? null, issues: [...issues, ...values.outputIssues] };
 }
@@ -123,10 +127,12 @@ function estimateBatch(version, scheduled, decisions, occurrences = {}, operatio
     const issue = operationalIssue(req);
     if (req.labor.method === 'fixed-occurrence' && (!Object.hasOwn(occurrences, req.id) || occurrences[req.id] == null)) {
       const estimate = estimateRequirement(version.config, req, scheduled, 1, issue);
-      return { id: req.id, name: req.name, phase: req.phase, ...estimate, laborQuantity: null, laborSeconds: null, personHours: null,
+      return { id: req.id, name: req.name, phase: req.phase, taskId:req.timingTaskId ?? req.taskId, ...estimate,
+        laborQuantity:null, laborSeconds:null,personHours:null,fixedLaborSeconds:null,variableLaborSeconds:null,
         issues: [...estimate.issues, 'Enter an occurrence count for this requirement.'] };
     }
-    return { id: req.id, name: req.name, phase: req.phase, ...estimateRequirement(version.config, req, scheduled, occurrences[req.id] ?? 1, issue) };
+    return { id: req.id, name: req.name, phase: req.phase, taskId:req.timingTaskId ?? req.taskId,
+      ...estimateRequirement(version.config, req, scheduled, occurrences[req.id] ?? 1, issue) };
   });
   const known = rows.reduce((sum, row) => sum + (row.laborSeconds ?? 0), 0);
   const knownLaborSeconds = rows.some(row => row.laborSeconds != null) && Number.isFinite(known) ? known : null;

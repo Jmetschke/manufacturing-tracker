@@ -56,6 +56,18 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     }) };
   }
 
+  async function latestFor(ids) {
+    if (!ids.length) return [];
+    const records = [];
+    for (let index = 0; index < ids.length; index += 200) {
+      const group = ids.slice(index,index + 200);
+      records.push(...await allSql(`SELECT s.* FROM production_forecast_snapshots s
+        WHERE s.batch_id IN (${group.map(() => '?').join(',')}) AND s.revision =
+          (SELECT MAX(r.revision) FROM production_forecast_snapshots r WHERE r.batch_id = s.batch_id)`,group));
+    }
+    return records.map(snapshot);
+  }
+
   async function save(batchId, body) {
     if (!uuid(batchId) || !uuid(body.requestId)) throw fail('Choose a batch and a valid request ID.');
     const requestHash = digest([batchId,body]);
@@ -107,5 +119,6 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     route('post','/batches/:batch',req => save(req.params.batch,req.body || {}));
   }
 
-  return { initialize, register, batchById, batches, history, save };
+  return { initialize, register, batchById, batches, history, latestFor, save };
 };
+module.exports.batchInput = batchInput;

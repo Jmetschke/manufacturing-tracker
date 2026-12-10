@@ -332,6 +332,22 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     return { entries, taskTotals: [...taskTotals], workdays: [...workdays], standalone };
   }
 
+  async function attributedBatch(batchId) {
+    const rows = await allSql(logSelect + ` WHERE l.end_time IS NOT NULL AND EXISTS (
+      SELECT 1 FROM production_labor_sessions s WHERE s.batch_id = ? AND s.employee_id = p.employee_id
+        AND s.status = 'finished' AND s.review_status <> 'pending'
+        AND julianday(s.started_at) < julianday(l.end_time) AND julianday(s.finished_at) > julianday(l.start_time)
+    )`,[batchId]);
+    let milliseconds = 0;
+    for (const row of rows) {
+      const entry = await inspectLink(row);
+      for (const allocation of entry.allocations) {
+        if (allocation.batch_id === batchId && allocation.status === 'finished') milliseconds += allocation.active_ms;
+      }
+    }
+    return milliseconds;
+  }
+
   function register(app) {
     const route = (method, path, handler) => app[method](path, async (req,res) => {
       try { res.set('Cache-Control','no-store').json(await handler(req)); }
@@ -349,5 +365,5 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     route('get', '/admin/production-task-links', req => details(req.query));
     route('post', '/admin/production-task-links/:id/review', req => reviewLink(Number(req.params.id), req.body || {}));
   }
-  return { initialize, register, output, recordOutput, startDetailed, reviewLink, details };
+  return { initialize, register, output, recordOutput, startDetailed, reviewLink, details, attributedBatch };
 };

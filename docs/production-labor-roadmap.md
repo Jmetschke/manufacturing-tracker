@@ -16,6 +16,7 @@ The initial application audit traced production cards, scheduled cooks, generate
 | 6 | Admin-only, read-only Production Data Readiness diagnostics for requirement sources, exact and candidate timing coverage, quantity bases, and review flags. Includes search, filtering, a prioritized worklist, and CSV export. Verified on isolated fixtures. Live coverage and performance remain unverified. See [Production Data Readiness](production-data-readiness.md). |
 | 7 | Configurable versioned production profiles, independently confirmed quantity bases and conversions, and requirement-specific rate approvals. Drafts reuse Phase 6 evidence. Published versions retain approved numerical rate and evidence snapshots, and may explicitly have forecast gaps. See [Production Requirements](production-requirements.md). |
 | 8 | Added a unified, version-specific forecast calculator, phase totals, and an admin preview. Administrators can explicitly save original and revised estimates for permanent batches from the authoritative calendar. Counting and Bagging use individual pieces handled for labor, independently of finished output and packaging. See [Production labor forecast preview](production-forecast.md). |
+| 9 | Integrated saved and current forecasts into the admin calendar, focused production cards, and Daily Report. Scheduling can explicitly save an initial forecast after the calendar save. Daily and weekly generated workload aggregates and separate actual labor are available. See [Production card forecasts](production-card-forecasts.md). |
 
 ## Data relationships
 
@@ -54,7 +55,7 @@ The initial application audit traced production cards, scheduled cooks, generate
 2. Configurable and versioned production task requirements. Completed in Phase 7.
 3. Approved historical rates, quantity bases, and quantity conversions. Configuration and approval workflows completed in Phase 7. Live review and approval remain pending.
 4. Unified server-side labor estimation engine. Completed with version-specific previews, permanent calendar batch lookup, and immutable forecast snapshots. Production card display follows in the next phase.
-5. Production card labor requirement displays.
+5. Production card labor requirement displays. Completed in Phase 9, including calendar workload visibility.
 6. Employee availability and labor capacity planning.
 7. Outstanding production and independent downstream scheduling.
 8. Estimated remaining labor based on actual production progress.

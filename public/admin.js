@@ -1001,6 +1001,7 @@ function appendBatchList(container, payload, sourceDate = "") {
     item.textContent = batch.units
       ? `${label}: ${batch.item} - ${batch.units} units - ${getBatchProgress(batch).percent}%`
       : `${label}: ${batch.item} - ${getBatchProgress(batch).percent}%`;
+    globalThis.ProductionCardForecasts?.chip(item,batch);
     batchList.appendChild(item);
   });
 
@@ -1077,6 +1078,7 @@ function appendBatchDetail(container, batch) {
   item.appendChild(units);
 
   window.ProductionEvidence?.appendProgress(item, batch, true);
+  globalThis.ProductionCardForecasts?.append(item,batch);
   container.appendChild(item);
 }
 
@@ -1849,6 +1851,7 @@ function addBatchEntry(type, value = "", unitsValue = "") {
     actions.appendChild(move);
   }
   row.appendChild(actions);
+  globalThis.ProductionCardForecasts?.editor(row,input,units,type);
   rows.appendChild(row);
   refreshBatchRows(type);
   return input;
@@ -4756,9 +4759,12 @@ function renderDailyWorkingBatches(batches) {
     appendBatchMetrc(card, batch);
     appendBatchNotes(card, batch);
     window.ProductionEvidence?.appendProgress(card, batch, true);
+    globalThis.ProductionCardForecasts?.chip(card,batch);
+    globalThis.ProductionCardForecasts?.append(card,batch);
     appendDailyBatchCompletion(card, batch);
     container.appendChild(card);
   });
+  globalThis.ProductionCardForecasts?.cards(container);
 }
 
 function getWorkingBatchesFromRows(rows) {

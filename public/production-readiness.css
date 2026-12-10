@@ -36,3 +36,14 @@
 #productionRequirementsPanel .readiness-controls { display: flex; flex-wrap: wrap; gap: .75rem; margin-block: .75rem; }
 #productionRequirementsPanel details { margin-block: .6rem; }
 #productionRequirementsPanel summary { cursor: pointer; font-weight: 600; }
+
+.forecast-chip { display: block; font-size: .8em; line-height: 1.3; margin-top: .25rem; }
+.forecast-chip span { display: block; }
+.forecast-week { grid-column: 1 / -1; min-width: 0; }
+.card-forecast { margin-block: .35rem; min-width: 0; overflow-wrap: anywhere; }
+.card-forecast summary { cursor: pointer; font-weight: 600; }
+.card-forecast summary::marker { color: #355872; }
+.card-forecast label { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .3rem; align-items: center; }
+.card-forecast select, .card-forecast input { max-width: 100%; }
+.card-forecast .forecast-message:empty, #calendarForecastRetry:empty { display: none; }
+.batch-row > .card-forecast { grid-column: 1 / -1; }

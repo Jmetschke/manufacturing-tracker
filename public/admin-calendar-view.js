@@ -92,8 +92,15 @@ function renderAdminCalendar(gridStart, options = {}) {
   for (let index = 0; index < 42; index += 1) {
     const date = addDays(gridStart, index);
     const isoDate = toIsoDate(date);
+    if (index % 7 === 0 && globalThis.ProductionCardForecasts) {
+      const week = document.createElement("div");
+      week.className = "forecast-week";
+      week.dataset.generatedWeek = isoDate;
+      calendar.appendChild(week);
+    }
     const cell = document.createElement("div");
     cell.className = "admin-calendar-day";
+    cell.dataset.scheduleDate = isoDate;
     if (date.getDay() === 0 || date.getDay() === 6) {
       cell.classList.add("weekend");
     }
@@ -114,6 +121,12 @@ function renderAdminCalendar(gridStart, options = {}) {
     appendEventList(cell, activeEvents, true);
 
     appendBatchList(cell, scheduleDay, isoDate);
+    if (globalThis.ProductionCardForecasts && (scheduleDay.batchHijnx.length || scheduleDay.batchSb.length)) {
+      const generated = document.createElement("div");
+      generated.dataset.generatedDate = isoDate;
+      generated.addEventListener("click", event => event.stopPropagation());
+      cell.appendChild(generated);
+    }
     appendTestPickupList(cell, scheduleDay);
     cell.addEventListener("click", event => {
       if (event.target.closest("[draggable=true], button")) return;
@@ -138,6 +151,7 @@ function renderAdminCalendar(gridStart, options = {}) {
 
     calendar.appendChild(cell);
   }
+  globalThis.ProductionCardForecasts?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
 }
 
 let calendarDraggedEvent = null;
