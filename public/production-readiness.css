@@ -1,0 +1,17 @@
+#productionReadinessPanel .readiness-filters,
+#productionReadinessPanel .readiness-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .75rem;
+}
+#productionReadinessPanel label { display: grid; align-content: start; gap: .3rem; }
+#productionReadinessPanel .readiness-controls { grid-column: 1 / -1; display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+#productionReadinessPanel .readiness-metrics > div { border: 1px solid #cbd5e1; border-radius: .3rem; padding: .65rem; }
+#productionReadinessPanel dd { margin: .35rem 0 0; font-size: 1.25rem; font-weight: 700; }
+#productionReadinessPanel .readiness-table { overflow-x: auto; }
+#productionReadinessPanel td, #productionReadinessPanel th { min-width: 7rem; vertical-align: top; text-align: left; }
+#productionReadinessPanel details { margin-block: .45rem; }
+#productionReadinessPanel summary { cursor: pointer; font-weight: 600; }
+#productionReadinessPanel td:first-child, #productionReadinessPanel th:first-child { min-width: 12rem; }
+#productionReadinessPanel th details { font-weight: normal; max-width: min(34rem, 82vw); }
+#productionReadinessPanel .readiness-table .readiness-table { max-width: min(34rem, 82vw); }

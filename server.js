@@ -1919,6 +1919,15 @@ const productionEvidence = require("./server/production-evidence")({
   runSql, getSql, allSql, withTransaction, labor: productionLabor
 });
 productionEvidence.register(app);
+require("./server/production-readiness")({
+  allSql,
+  calendarRows: () => allSql("SELECT tasks FROM schedule_days ORDER BY schedule_date", [], calendarDb),
+  batchAliases: productionBatchItemAliases,
+  checklistRequirements: batchCompletionRequirementsByItem,
+  checklistAliases: getCompletionTaskAliases,
+  rateGroups: itemTaskRateGroups,
+  requireAdmin: requireAdminAccessRoute
+}).register(app);
 
 async function initializeDatabase() {
   await deliveryAssignments.initialize(runSql);

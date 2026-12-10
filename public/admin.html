@@ -2210,6 +2210,7 @@
   <button class="admin-tab-button" type="button" onclick="showAdminTab('daily')">Daily Report</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('batches')">Batch Tracker</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('productionLabor')">Production Labor</button>
+  <button class="admin-tab-button" type="button" onclick="showAdminTab('productionReadiness')">Production Data Readiness</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('calendar')">Calendar</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('ordered')">Ordered Items</button>
   <button class="admin-tab-button" type="button" onclick="showAdminTab('storage')">Received Items</button>
@@ -2849,6 +2850,7 @@
 <section id="storagePanel" class="admin-panel"><h2>Received Items</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
 <section id="bulkInventoryPanel" class="admin-panel"></section>
 <section id="productionLaborPanel" class="admin-panel"></section>
+<section id="productionReadinessPanel" class="admin-panel"></section>
 <section id="deliveryAssignmentsPanel" class="admin-panel"></section>
 <link rel="stylesheet" href="delivery-assignments.css">
 <script defer src="delivery-assignments.js"></script>
@@ -2876,6 +2878,9 @@
 <link rel="stylesheet" href="production-labor.css">
 <script src="production-evidence.js"></script>
 <script src="production-labor-admin.js"></script>
+<link rel="stylesheet" href="production-readiness.css">
+<script src="production-calendar-config.js"></script>
+<script src="production-readiness.js"></script>
 <script src="admin.js"></script>
 
 <script src="/current-packages-print.js"></script>

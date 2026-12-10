@@ -13,6 +13,7 @@ The initial application audit traced production cards, scheduled cooks, generate
 | 3 | Permanent batch and generated-task UUIDs in calendar JSON. Identity-aware calendar edits, moves, checklist updates, and Daily Report views preserve relationships. A reviewable migration for older entries uses a preview checksum, conditional writes, and mirror reconciliation. See [production identity migration](production-identity-migration.md). |
 | 4 | Permanent employee IDs with display-name aliases. Production Tracking records server-authoritative start, pause, resume, finish, and switch activity. Administrative reports show actual production time, open or unlinked work, and corrections. See [production tracking](production-tracking.md). |
 | 5 | Optional phase boundaries, opt-in Detailed Task Timer attribution and review, actual output with explicit quantity bases, and production card progress and correction history. See [production evidence](production-evidence.md). |
+| 6 | Admin-only, read-only Production Data Readiness diagnostics for requirement sources, exact and candidate timing coverage, quantity bases, and review flags. Includes search, filtering, a prioritized worklist, and CSV export. Verified on isolated fixtures. Live coverage and performance remain unverified. See [Production Data Readiness](production-data-readiness.md). |
 
 ## Data relationships
 
@@ -47,7 +48,7 @@ The initial application audit traced production cards, scheduled cooks, generate
 
 ## Remaining implementation sequence
 
-1. Historical Data Coverage and Production Data Readiness dashboard.
+1. Historical Data Coverage and Production Data Readiness dashboard. Completed in Phase 6.
 2. Configurable and versioned production task requirements.
 3. Approved historical rates, quantity bases, and quantity conversions.
 4. Unified server-side labor estimation engine.
