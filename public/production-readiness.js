@@ -100,7 +100,7 @@ window.ProductionReadiness = (() => {
       ]));
   }
 
-  function renderTask(row) {
+  function renderTask(row, product) {
     return disclosure(row.name + (row.id == null ? ' · ID unresolved' : ' · #' + row.id), details => {
       details.append(node('p', row.statuses.join(' · ')),
         node('p', 'Sources · ' + row.sources.join(', ') + '. ' + row.classification + '.'),
@@ -113,6 +113,8 @@ window.ProductionReadiness = (() => {
         row.references.map(ref => [ref.task_name, format(ref.average_seconds_per_unit), format(ref.entries),
           format(ref.total_duration_seconds), format(ref.total_quantity), ref.source_file_name || 'Unavailable', ref.imported_at || 'Unavailable'])));
       if (row.action) details.append(node('p', 'Next review · ' + row.action));
+      if (product.id && product.batchBasis === 'Unconfirmed') details.append(action('Open Requirement Configuration',
+        () => showAdminTab('productionRequirements', { itemId: product.id, taskId: row.id })));
     });
   }
 
@@ -121,6 +123,16 @@ window.ProductionReadiness = (() => {
       if (product.alternateNames.length) details.append(node('p', 'Alternate names · ' + product.alternateNames.join(', ')));
       if (product.calendarNames.length) details.append(node('p', 'Calendar labels · ' + product.calendarNames.join(', ')));
       if (product.batchSource) details.append(node('p', 'Default batch quantity source · ' + product.batchSource));
+      if (product.id && product.batchBasis === 'Unconfirmed') {
+        const profile = product.profile;
+        details.append(node('p', profile ? profile.forecastStatus + ' · ' + profile.status + ' v' + profile.version +
+          ' · Confirmed requirements ' + format(profile.confirmedCount) + ' · Approved rates ' + format(profile.approved) +
+          ' · Unresolved bases ' + format(profile.missingBases) + ' · Missing conversions ' + format(profile.missingConversions) +
+          ' · Missing rates ' + format(profile.missingRates) + ' · Pending reviews ' + format(profile.pendingReview) +
+          ' · Outstanding diagnostic reviews ' + format(profile.pendingQuality) +
+          (profile.draft && profile.draft.version !== profile.version ? ' · Draft v' + profile.draft.version : '') : 'No production profile.'));
+        details.append(action('Open Production Requirements', () => showAdminTab('productionRequirements', { itemId: product.id })));
+      }
       if (product.candidates.length) details.append(node('p', 'Candidate item IDs · ' + product.candidates.map(item => item.name + ' #' + item.id).join(', ')));
       if (product.families.length) details.append(node('p', 'Configured rate pools · ' + product.families.join(', ')));
       if (product.warnings.length) details.append(list(product.warnings));
@@ -139,7 +151,7 @@ window.ProductionReadiness = (() => {
       for (const phase of phases) {
         const rows = product.requirements.filter(row => row.phase === phase);
         if (!rows.length) continue;
-        details.append(node('h4', phase), ...rows.map(renderTask));
+        details.append(node('h4', phase), ...rows.map(row => renderTask(row,product)));
       }
     });
   }
@@ -180,14 +192,15 @@ window.ProductionReadiness = (() => {
       content.append(node('p', 'No products match these filters.'));
       return;
     }
-    content.append(table(['Product','Type / brand','Default batch quantity','Task candidates','Exact timing','Missing exact','Alternatives','Mapping conflicts','Quantity basis / status'],
+    content.append(table(['Product','Type / brand','Default batch quantity','Task candidates','Exact timing','Missing exact','Alternatives','Mapping conflicts','Historical quantity basis','Production profile'],
       data.products.map(product => {
         const tasks = product.requirements.filter(row => row.requirement);
         const covered = tasks.filter(row => row.exact.secondsPerUnit != null).length;
         return [renderProduct(product), [product.kind, product.brand].filter(Boolean).join(' · '), format(product.batchSize),
           format(tasks.length), format(covered), format(tasks.length - covered), format(tasks.filter(row => row.alternative).length),
           [product.productMapping && 'Product mapping', tasks.some(row => row.mapping.length) && 'Task mapping'].filter(Boolean).join(' · ') || 'None among displayed candidates',
-          product.batchBasis === 'Unconfirmed' ? 'Unconfirmed · ' + (product.incomplete ? 'Requirements unresolved' : 'Approval pending') : 'Outside manufacturing readiness'];
+          product.batchBasis === 'Unconfirmed' ? 'Unconfirmed · ' + (product.incomplete ? 'Requirements unresolved' : 'Approval pending') : 'Outside manufacturing readiness',
+          product.profile ? 'v' + product.profile.version + ' · ' + product.profile.forecastStatus : 'No profile'];
       })));
     content.append(pager);
   }
@@ -221,5 +234,6 @@ window.ProductionReadiness = (() => {
       status.textContent = error instanceof SyntaxError ? 'The server did not return diagnostic data.' : error.message;
     }
   }
-  return { open: () => { if (!loaded) load(); }, load: () => load() };
+  return { open: () => { if (!loaded) load(); }, load: () => load(),
+    forProduct: name => { form.reset(); form.elements.product.value = name; return load(); } };
 })();

@@ -62,7 +62,8 @@ function makeCsv(list) {
     'Task mapping conflicts','Historical basis','Required task basis','Status','Warnings','Next action',
     ...countFields, 'Recorded seconds','Recorded quantity','Seconds per recorded unit','Recorded units per hour',
     'Earliest valid date','Latest valid date','Exact candidate','Family candidates','Task-wide candidate','Imported candidates',
-    'Production sessions','Production person-hours'];
+    'Production sessions','Production person-hours','Profile status','Profile version','Confirmed requirements',
+    'Approved rates','Unresolved profile bases','Missing conversions','Missing approved rates','Outstanding reviews','Outstanding diagnostic reviews','Forecast status'];
   const cell = value => {
     let text = String(value ?? '');
     if (typeof value === 'string' && /^[\s\uFEFF]*[=+\-@\t\r\n]/.test(text)) text = "'" + text;
@@ -75,15 +76,18 @@ function makeCsv(list) {
     req?.historicalBasis, req?.taskBasis, req?.statuses.join(' | '), req?.warnings.join(' | '), req?.action,
     ...countFields.map(field => req?.exact?.[field]), req?.exact?.seconds, req?.exact?.quantity, req?.exact?.secondsPerUnit,
     req?.exact?.unitsPerHour, req?.exact?.first, req?.exact?.last, rate(req?.exact), rate(req?.family), rate(req?.taskWide),
-    rate(req?.references), product.actual?.sessions, product.actual && product.actual.active_ms / 3600000
+    rate(req?.references), product.actual?.sessions, product.actual && product.actual.active_ms / 3600000,
+    product.profile?.status, product.profile?.version, product.profile?.confirmedCount, product.profile?.approved,
+    product.profile?.missingBases, product.profile?.missingConversions, product.profile?.missingRates, product.profile?.pendingReview, product.profile?.pendingQuality,
+    product.profile?.forecastStatus
   ]))].map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 
 module.exports = function createReadiness({ allSql, calendarRows, batchAliases, checklistRequirements, checklistAliases, rateGroups,
-  requireAdmin, clock = () => new Date() }) {
-  async function inspect(query = {}, asCsv = false) {
+  requireAdmin, profileSummaries = async () => new Map(), clock = () => new Date() }) {
+  async function inspect(query = {}, asCsv = false, target = {}) {
     const filter = filters(query);
-    const [items, tasks, assignments, metrc, references, logs, actual, output, schedule] = await Promise.all([
+    const [items, tasks, assignments, metrc, references, logs, actual, output, schedule, profiles] = await Promise.all([
       allSql('SELECT id,name,production_company,common_name,distru_name,alternate_names,batch_size,master_source_file FROM items'),
       allSql('SELECT id,name FROM tasks'),
       allSql('SELECT item_id,task_id FROM item_task_assignments'),
@@ -93,7 +97,7 @@ module.exports = function createReadiness({ allSql, calendarRows, batchAliases, 
       allSql(`SELECT item_id,kind,basis,COUNT(*) AS events,COUNT(DISTINCT batch_id) AS batches,MAX(recorded_at) AS latest
         FROM production_output_events o WHERE NOT EXISTS (SELECT 1 FROM production_output_events n WHERE n.supersedes_id = o.id)
         GROUP BY item_id,kind,basis`),
-      calendarRows()
+      calendarRows(), target.itemId ? new Map() : profileSummaries()
     ]);
     const itemsById = new Map(items.map(item => [item.id, item]));
     const tasksById = new Map(tasks.map(task => [task.id, task]));
@@ -262,6 +266,9 @@ module.exports = function createReadiness({ allSql, calendarRows, batchAliases, 
       }
       for (const row of observed) add(tasksById.get(row.task_id)?.name || (row.task_id == null ? 'No task recorded' : 'Missing task #' + row.task_id),
         'Historical log', row.task_id);
+      if (item?.id === target.itemId && tasksById.has(target.taskId)) {
+        add(tasksById.get(target.taskId).name, 'Historical rate lookup', target.taskId);
+      }
       const batchSize = positive(item?.batch_size) ? Number(item.batch_size) : null;
       if (isProduction && !batchSize) warnings.add('No default batch quantity');
       if (isProduction) warnings.add('Scheduled batch quantity basis unconfirmed');
@@ -271,7 +278,7 @@ module.exports = function createReadiness({ allSql, calendarRows, batchAliases, 
       const flags = [];
       for (const row of requirements.values()) {
         const sources = [...row.sources];
-        const requirement = sources.some(source => !['Historical log','Checklist control only'].includes(source));
+        const requirement = sources.some(source => !['Historical log','Checklist control only','Historical rate lookup'].includes(source));
         if (sources.includes('Calendar template') && !sources.includes('Item-task assignment')) row.mapping.add('Calendar template task is absent from assignments');
         if (staticTemplates.length && sources.includes('Item-task assignment') && !sources.includes('Calendar template')) row.mapping.add('Assigned task is absent from the configured calendar template');
         if (row.steps.size > 1) row.mapping.add('Same task appears under multiple checklist controls');
@@ -340,9 +347,14 @@ module.exports = function createReadiness({ allSql, calendarRows, batchAliases, 
         incomplete: isProduction && (!identified.length || !staticTemplates.length || flags.some(req => req.mapping.length)),
         historyRecords: observed.reduce((sum, row) => sum + row.records, 0), actual: actualByItem.get(item?.id) || null,
         output: { bases: outputRows.filter(row => row.kind !== 'plan'), targetBases: outputRows.filter(row => row.kind === 'plan') },
+        profile: profiles.get(item?.id) || null,
         requirements: flags.sort((a,b) => a.priority - b.priority || a.name.localeCompare(b.name)) };
     }
 
+    if (target.itemId) {
+      const item = itemsById.get(target.itemId);
+      return item ? makeProduct(item, entriesByItem.get(item.id) || []) : null;
+    }
     const products = [...items.map(item => makeProduct(item, entriesByItem.get(item.id) || [])),
       ...unresolved.map(entry => makeProduct(null, [entry.entry], entry))];
     const manufacturing = products.filter(product => product.kind === 'Manufacturing');

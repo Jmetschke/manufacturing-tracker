@@ -1909,8 +1909,9 @@ async function reconcileCalendarDatabase() {
 
 const productionLabor = require("./server/production-labor")({
   runSql, getSql, allSql, withTransaction,
-  calendarRows: tx => allSql(`SELECT schedule_date, tasks FROM schedule_days
-    WHERE instr(tasks, '"batch_id"') > 0 ORDER BY schedule_date`, [], hasSeparateCalendarDb ? calendarDb : tx || calendarDb),
+  calendarRows: (tx, batchId) => allSql(`SELECT schedule_date, tasks FROM schedule_days
+    WHERE instr(tasks, '"batch_id"') > 0 ${batchId ? 'AND instr(tasks, ?) > 0' : ''}
+    ORDER BY schedule_date`, batchId ? [batchId] : [], hasSeparateCalendarDb ? calendarDb : tx || calendarDb),
   parseCalendar: parseSchedulePayloadForCleanup,
   batchAliases: productionBatchItemAliases
 });
@@ -1919,15 +1920,26 @@ const productionEvidence = require("./server/production-evidence")({
   runSql, getSql, allSql, withTransaction, labor: productionLabor
 });
 productionEvidence.register(app);
-require("./server/production-readiness")({
+const productionReadiness = require("./server/production-readiness")({
   allSql,
   calendarRows: () => allSql("SELECT tasks FROM schedule_days ORDER BY schedule_date", [], calendarDb),
   batchAliases: productionBatchItemAliases,
   checklistRequirements: batchCompletionRequirementsByItem,
   checklistAliases: getCompletionTaskAliases,
   rateGroups: itemTaskRateGroups,
+  requireAdmin: requireAdminAccessRoute,
+  profileSummaries: () => productionRequirements.summaries()
+});
+const productionRequirements = require("./server/production-requirements")({
+  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute
+});
+productionReadiness.register(app);
+productionRequirements.register(app);
+const productionForecastSnapshots = require("./server/production-forecast-snapshots")({
+  runSql, getSql, allSql, withTransaction, labor: productionLabor, requirements: productionRequirements,
   requireAdmin: requireAdminAccessRoute
-}).register(app);
+});
+productionForecastSnapshots.register(app);
 
 async function initializeDatabase() {
   await deliveryAssignments.initialize(runSql);
@@ -2275,6 +2287,8 @@ async function initializeDatabase() {
   // prevents names replaced by a master-list import from being re-added on restart.
   await productionLabor.initialize();
   await productionEvidence.initialize();
+  await productionRequirements.initialize();
+  await productionForecastSnapshots.initialize();
   await seedInitialItems();
   await seedItemProductionCompanies();
   await removeNames("items", ["Item A", "Item B"]);

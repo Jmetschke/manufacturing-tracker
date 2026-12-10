@@ -1,0 +1,718 @@
+window.ProductionRequirements = (() => {
+  const panel = document.getElementById('productionRequirementsPanel');
+  const url = '/admin/production-requirements';
+  let data, item, version, original, selectedTask, busy, selection = 0;
+  const pending = new Map();
+  const node = (tag, text, className) => {
+    const element = document.createElement(tag);
+    if (text != null) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  };
+  const number = value => value == null ? 'Unavailable' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 }).format(value);
+  const options = values => values.map(value => [value,value]);
+  const emptyBasis = () => ({ unit: null, confirmed: false });
+  const action = (label, handler) => {
+    const button = node('button', label);
+    button.type = 'button';
+    button.onclick = () => Promise.resolve().then(handler).catch(error => message(error.message));
+    return button;
+  };
+  function status() {
+    const element = node('p');
+    element.setAttribute('role','status');
+    return element;
+  }
+  const feedback = status(), filters = node('div', null, 'requirements-grid'), portfolio = node('div'), workspace = node('div');
+  panel.append(node('h3', 'Production Requirements'), feedback, filters, portfolio, workspace);
+
+  function message(text) { feedback.textContent = text || ''; }
+  function list(values) {
+    const result = node('ul');
+    for (const value of values) result.append(node('li',value));
+    return result;
+  }
+  function field(parent, label, { type = 'text', value, choices, onChange } = {}) {
+    const wrap = node('label', label);
+    const input = node(choices ? 'select' : type === 'textarea' ? 'textarea' : 'input');
+    input.setAttribute('aria-label',label);
+    if (choices) for (const [key,name] of choices) input.add(new Option(name,key));
+    else if (type !== 'textarea') input.type = type;
+    if (type === 'number') input.step = 'any';
+    if (type === 'checkbox') input.checked = value === true;
+    else input.value = value ?? '';
+    if (onChange) input.addEventListener(choices ? 'change' : 'input', () => {
+      onChange(type === 'checkbox' ? input.checked : type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value);
+    });
+    wrap.append(input);
+    parent.append(wrap);
+    return input;
+  }
+  const search = field(filters, 'Search products', { type: 'search', onChange: renderList });
+  const brand = field(filters, 'Production company', { choices: [['','All companies']], onChange: renderList });
+  const state = field(filters, 'Profile status', { choices: [['','All statuses'], ['draft','Has draft'],
+    ['published','Published'], ['archived','Archived'], ['none','No profile']], onChange: renderList });
+  async function api(path, { method = 'GET', body } = {}) {
+    const response = await fetch(path.startsWith('/admin/') ? path : url + path, { cache: 'no-store', method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body && JSON.stringify(body) });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result) throw new Error(result?.issues?.join(' · ') || result?.message || 'Production Requirements is unavailable.');
+    return result;
+  }
+  async function write(path, body, method = 'POST') {
+    if (busy) return null;
+    const key = JSON.stringify([path,method,body]);
+    if (!pending.has(key)) pending.set(key, crypto.randomUUID());
+    busy = true;
+    workspace.inert = true;
+    message('Saving production requirements…');
+    try {
+      const result = await api(path,{ method, body: { ...body, requestId: pending.get(key) } });
+      pending.delete(key);
+      message('Saved.');
+      return result;
+    } finally {
+      busy = false;
+      workspace.inert = false;
+    }
+  }
+  function hasEdits() {
+    return version?.status === 'draft' && JSON.stringify([version.config,version.requirements]) !== original;
+  }
+  function canLeave() {
+    return !hasEdits() || window.confirm('Discard unsaved profile changes?');
+  }
+  function needSaved() {
+    if (hasEdits()) throw new Error('Save the draft before previewing, approving, or publishing.');
+  }
+  async function load() {
+    data = await api('');
+    const savedBrand = brand.value;
+    brand.replaceChildren(new Option('All companies',''), ...[...new Set(data.items.map(row => row.brand).filter(Boolean))].sort().map(name => new Option(name,name)));
+    brand.value = savedBrand;
+    renderList();
+  }
+  function renderList() {
+    if (!data) return;
+    const products = data.items.filter(row => (!search.value || row.name.toLowerCase().includes(search.value.trim().toLowerCase())) &&
+      (!brand.value || row.brand === brand.value) && (!state.value ||
+      (state.value === 'draft' && row.profile?.draft) || (state.value === 'none' ? !row.profile : row.profile?.status === state.value)));
+    const select = node('select');
+    select.setAttribute('aria-label','Product');
+    select.add(new Option('Choose product',''));
+    for (const row of products) {
+      const status = row.profile ? row.profile.status + ' v' + row.profile.version : 'No profile';
+      select.add(new Option(row.name + ' · ' + status + (row.profile?.draft && row.profile.status !== 'draft' ? ' · Draft available' : ''), row.id));
+    }
+    select.value = item?.id ?? '';
+    select.onchange = () => {
+      const next = data.items.find(row => row.id === Number(select.value));
+      if (!next || !canLeave() || busy) { select.value = item?.id ?? ''; return; }
+      selectProduct(next, null).catch(error => message(error.message));
+    };
+    portfolio.replaceChildren(select);
+    if (!products.length) portfolio.append(node('p','No products match these filters.'));
+  }
+  async function selectProduct(next, versionId, taskId) {
+    const request = ++selection;
+    item = next;
+    selectedTask = taskId;
+    version = null;
+    original = null;
+    workspace.replaceChildren(node('p','Loading profile versions…'));
+    const history = await api('/items/' + item.id + '/versions');
+    if (request !== selection) return;
+    const choice = versionId || item.profile?.draft?.id || item.profile?.versionId || history[0]?.id;
+    await renderWorkspace(history, choice, request);
+  }
+  async function renderWorkspace(history, versionId, request = selection) {
+    const result = versionId && await api('/versions/' + versionId);
+    if (request !== selection) return;
+    version = result || null;
+    original = version ? JSON.stringify([version.config,version.requirements]) : null;
+    const identity = node('section', null, 'requirements-card');
+    const header = item.name + ' · #' + item.id + (item.brand ? ' · ' + item.brand : '');
+    identity.append(node('h4',header));
+    if (history.length) {
+      const choose = field(identity, 'Profile version history', {
+        choices: history.map(row => [row.id, 'Version ' + row.version + ' · ' + (row.archived ? 'archived' : row.status) +
+          (row.effective_date ? ' · Effective ' + row.effective_date : '')]), value: versionId,
+        onChange: async key => {
+          if (!canLeave() || busy) { choose.value = version?.id || ''; return; }
+          try { await renderWorkspace(history,key,++selection); }
+          catch (error) { message(error.message); }
+        }
+      });
+    }
+    if (version) {
+      const link = action('Open Production Data Readiness', () => {
+        showAdminTab('productionReadiness');
+        return ProductionReadiness.forProduct(item.name);
+      });
+      identity.append(link);
+    }
+    workspace.replaceChildren(identity);
+    if (!history.some(row => row.status === 'draft' && !row.archived)) {
+      const controls = node('div',null,'readiness-controls');
+      const newDraft = mode => create({ mode });
+      controls.append(action('Start Blank Draft', () => newDraft('blank')), action('Import Diagnostic Suggestions', () => newDraft('import')));
+      if (version && version.status !== 'draft') controls.append(action('Create New Draft from This Version', () =>
+        create({ mode:'copy', sourceVersionId:version.id })));
+      identity.append(controls, copyPanel());
+    }
+    if (version) renderVersion();
+  }
+  async function refresh(result) {
+    if (!result) return;
+    await load();
+    const refreshed = data.items.find(row => row.id === result.item_id);
+    await selectProduct(refreshed, result.id, selectedTask);
+    renderList();
+  }
+  async function create(body) {
+    await refresh(await write('/items/' + item.id + '/versions', body));
+  }
+  function copyPanel() {
+    const box = node('details'), content = node('div',null,'requirements-grid');
+    box.append(node('summary','Copy Configuration from Another Product'), content);
+    const copies = {};
+    const source = field(content, 'Source product', { choices: [['','Choose source product'],
+      ...data.items.filter(row => row.id !== item.id && row.profile).map(row => [row.id,row.name])] });
+    const versions = field(content,'Source version',{ choices:[['','Choose finalized version']] });
+    source.onchange = async () => {
+      try {
+        const selected = source.value;
+        if (!selected) { versions.replaceChildren(new Option('Choose finalized version','')); return; }
+        const history = await api('/items/' + selected + '/versions');
+        if (source.value !== selected) return;
+        versions.replaceChildren(new Option('Choose finalized version',''), ...history.filter(row => row.status !== 'draft')
+          .map(row => new Option('Version ' + row.version + (row.archived ? ' · archived' : ' · published'),row.id)));
+      } catch(error) { message(error.message); }
+    };
+    for (const [key,label] of Object.entries({ mappings:'Copy task mappings', bases:'Copy quantity bases for review',
+      conversions:'Copy conversions for review', labor:'Copy labor methods and waiting time', rates:'Show source rates as suggestions',
+      notes:'Copy profile notes' })) field(content,label,{type:'checkbox',onChange:value => { copies[key] = value; }});
+    box.append(node('p','Requirement names, phases and order are copied. Copied bases, conversions and rates require confirmation for this product.'),
+      action('Create Copied Draft', () => {
+        if (!versions.value) throw new Error('Choose a finalized source version.');
+        return create({ mode:'copy',sourceVersionId:versions.value,copy:copies });
+      }));
+    return box;
+  }
+
+  const conversionLabels = { unit:'One task unit per matching scheduled unit', ratio:'Multiply by an explicit factor', group:'One unit per group',
+    fixed:'Fixed task quantity per batch', weight:'Explicit weight-to-weight factor' };
+  const laborLabels = { quantity:'Labor proportional to quantity','fixed-batch':'Fixed labor per batch',
+    'fixed-occurrence':'Fixed labor per occurrence','setup-plus-quantity':'Fixed setup plus quantity labor',manual:'Manual labor estimate per batch' };
+  function basisFields(parent, label, basis) {
+    const wrap = node('fieldset');
+    wrap.append(node('legend',label));
+    const custom = data.options.bases.includes(basis.unit) || !basis.unit ? '' : basis.unit.replace(/^other: /,'');
+    const input = field(wrap,'Measurement basis',{ value:custom ? 'other' : basis.unit,
+      choices:[['','Unresolved'],...options(data.options.bases),['other','Other unit']] });
+    const other = field(wrap,'Other unit name',{value:custom});
+    const check = field(wrap,'Confirm this basis',{type:'checkbox',value:basis.confirmed,
+      onChange:value => { basis.confirmed = value; }});
+    const sync = () => {
+      other.parentElement.hidden = input.value !== 'other';
+      check.checked = false;
+      basis.confirmed = false;
+      basis.unit = input.value === 'other' ? (other.value.trim() ? 'other: ' + other.value.trim() : null) : input.value || null;
+    };
+    other.parentElement.hidden = input.value !== 'other';
+    other.oninput = input.onchange = sync;
+    parent.append(wrap);
+  }
+  function conversionFields(parent, label, req, key, units = () => key === 'scheduleConversion'
+    ? [version.config.batchBasis, req.taskBasis] : [req.taskBasis, req.timingBasis]) {
+    const wrap = node('fieldset');
+    wrap.append(node('legend',label));
+    const initial = req[key] || {};
+    const method = field(wrap,'Calculation method',{value:initial.method,
+      choices:[['','Unresolved'],...data.options.conversions.filter(value => key !== 'timingConversion' || value !== 'fixed')
+        .map(value => [value, key === 'timingConversion' && value === 'unit' ? 'One historical unit per matching task unit' : conversionLabels[value]])]});
+    const factor = field(wrap,'Factor, group size, or fixed quantity',{type:'number',value:initial.factor});
+    const rounding = field(wrap,'Rounding',{value:initial.rounding,choices:[['','Choose rounding'],...options(data.options.rounding)]});
+    const check = field(wrap,'Confirm conversion and rounding',{type:'checkbox',value:initial.confirmed});
+    const change = event => {
+      if (event.target !== check) check.checked = false;
+      factor.disabled = method.value === 'unit' || !method.value;
+      const [source,target] = units();
+      req[key] = method.value ? { method:method.value, factor:method.value === 'unit' ? 1 : factor.valueAsNumber,
+        rounding:rounding.value, confirmed:check.checked,
+        binding:check.checked ? JSON.stringify([method.value === 'fixed' ? null : source.unit,target.unit]) : null } : null;
+    };
+    factor.disabled = method.value === 'unit' || !method.value;
+    wrap.addEventListener('input',change);
+    parent.append(wrap);
+  }
+  function taskOptions() {
+    return [['','No task selected'], ...data.tasks.map(task => [task.id,task.name + ' · #' + task.id])];
+  }
+  function edit(parent, object, key, label, settings = {}) {
+    return field(parent,label,{ value:object[key], ...settings, onChange:value => {
+      object[key] = settings.task ? Number(value) || null : value;
+    }});
+  }
+
+  function renderVersion() {
+    const draft = version.status === 'draft';
+    const settings = node('section', null, 'requirements-card');
+    const review = version.review;
+    settings.append(node('h4','Version ' + version.version + ' · ' + version.status));
+    settings.append(node('p', 'Confirmed requirements · ' + number(review.confirmedCount) + ' | Approved labor · ' + number(review.approved) +
+      ' | Missing rates · ' + number(review.missingRates) + ' | Missing conversions · ' + number(review.missingConversions) +
+      ' | Unresolved bases · ' + number(review.missingBases) + ' | Outstanding reviews · ' + number(review.pendingReview)));
+    const validation = node('details');
+    validation.open = review.errors.length > 0;
+    validation.append(node('summary','Publication and Forecast Review'),
+      node('p', review.forecastReady ? 'Configuration is complete for future forecasting.' :
+        review.errors.length ? 'Resolve these issues before publication.' : 'The process can be published with forecast gaps.'));
+    if (review.errors.length) validation.append(list(review.errors));
+    if (review.forecast.length) validation.append(node('p','Forecast gaps'),list(review.forecast));
+    settings.append(validation);
+    const grid = node('fieldset',null,'requirements-grid');
+    grid.disabled = !draft;
+    const value = version.config;
+    edit(grid,value,'batchQuantity','Standard batch quantity',{type:'number'});
+    edit(grid,value,'effectiveDate','Effective date',{type:'date'});
+    basisFields(grid,'Scheduled batch quantity basis',value.batchBasis);
+    basisFields(grid,'Actual batch output basis',value.outputBasis);
+    edit(grid,value,'notes','Profile notes',{type:'textarea'});
+    edit(grid,value,'processConfirmed','Confirm the complete manufacturing requirement set',{type:'checkbox'});
+    edit(grid,value,'processReview','Process review reason',{type:'textarea'});
+    settings.append(grid);
+    const controls = node('div',null,'readiness-controls');
+    if (draft) {
+      controls.append(action('Add Requirement', () => {
+        version.requirements.push({ id:crypto.randomUUID(), name:'', phase:'Other or Unclassified', designation:'required',
+          disposition:'suggested', taskBasis:emptyBasis(), timingBasis:emptyBasis(), outputBasis:emptyBasis(), labor:{} });
+        rerenderVersion();
+      }));
+      controls.append(action('Save Draft', async () => {
+        await refresh(await write('/versions/' + version.id, { revision:version.revision,config:version.config,requirements:version.requirements },'PUT'));
+      }));
+    }
+    settings.append(controls);
+    workspace.append(settings);
+    if (draft) workspace.append(bulkPanel());
+    const groups = node('section',null,'requirements-card');
+    groups.append(node('h4','Manufacturing Requirements'));
+    if (!version.requirements.length) groups.append(node('p','No requirements saved.'));
+    for (const phase of data.options.phases) {
+      const rows = version.requirements.filter(req => req.phase === phase);
+      if (!rows.length) continue;
+      groups.append(node('h5',phase), ...rows.map(req => requirement(req,draft)));
+    }
+    workspace.append(groups, versionActions(draft));
+  }
+  function rerenderVersion(openRequirement) {
+    while (workspace.children.length > 1) workspace.lastElementChild.remove();
+    renderVersion();
+    if (openRequirement) {
+      const detail = workspace.querySelector('[data-requirement-id="' + openRequirement + '"]');
+      if (detail) detail.open = true;
+    }
+  }
+  function requirement(req, draft) {
+    const section = node('details',null,'requirement-detail');
+    section.dataset.requirementId = req.id;
+    section.open = Boolean(selectedTask && (req.taskId === selectedTask || req.timingTaskId === selectedTask));
+    section.append(node('summary',(req.name || 'New requirement') + ' · ' + req.disposition + (req.approval ? ' · Approved labor' : '')));
+    if (req.provenance?.length) section.append(node('p','Sources · ' + req.provenance.join(' · ')));
+    if (req.mappingIssues?.length) section.append(list(req.mappingIssues));
+    if (req.diagnosticWarnings?.length) section.append(node('p','Warnings at draft import'),list(req.diagnosticWarnings));
+    if (req.copiedRate) section.append(node('p','Copied evidence for review · ' + req.copiedRate.name + ' · ' + number(req.copiedRate.seconds) + ' seconds'));
+    const grid = node('fieldset',null,'requirements-grid');
+    grid.disabled = !draft;
+    edit(grid,req,'name','Requirement name');
+    edit(grid,req,'phase','Production phase',{choices:options(data.options.phases)});
+    edit(grid,req,'taskId','Operational catalog task',{choices:taskOptions(),task:true});
+    edit(grid,req,'timingTaskId','Historical timing task',{choices:taskOptions(),task:true});
+    edit(grid,req,'designation','Applicability',{choices:options(['required','optional','conditional'])});
+    edit(grid,req,'condition','Condition for applying this requirement');
+    edit(grid,req,'alternative','Alternative method group');
+    edit(grid,req,'disposition','Review disposition',{choices:options(['suggested','included','excluded'])});
+    edit(grid,req,'reviewed','I reviewed this requirement, mappings and diagnostic warnings',{type:'checkbox'});
+    edit(grid,req,'reviewNote','Requirement review reason',{type:'textarea'});
+    edit(grid,req,'notes','Requirement notes',{type:'textarea'});
+    basisFields(grid,'Required task quantity basis',req.taskBasis);
+    basisFields(grid,'Historical timing or manual rate quantity basis',req.timingBasis);
+    basisFields(grid,'Finished output basis',req.outputBasis);
+    conversionFields(grid,'Scheduled quantity to task quantity',req,'scheduleConversion');
+    conversionFields(grid,'Task quantity to historical rate quantity',req,'timingConversion');
+    edit(grid,req.labor,'method','Labor estimation method',{choices:[['','Unresolved'],...Object.entries(laborLabels)]});
+    edit(grid,req.labor,'setupSeconds','Setup labor seconds',{type:'number'});
+    edit(grid,req.labor,'waitingSeconds','Independent waiting seconds',{type:'number'});
+    field(grid,'Unavailable rate status',{value:req.rateState || 'pending',
+      choices:[['pending',req.approval ? 'Keep approval' : 'Awaiting approval'],['unresolved','Explicitly unresolved']],
+      onChange:value => { req.rateState = value; }});
+    edit(grid,req,'unresolvedReason','Reason the rate remains unresolved',{type:'textarea'});
+    section.append(grid);
+    section.append(groupedOutput(req,draft));
+    if (draft) {
+      const movement = node('div',null,'readiness-controls');
+      function move(direction) {
+        const index = version.requirements.indexOf(req);
+        const next = index + direction;
+        if (next < 0 || next >= version.requirements.length) return;
+        [version.requirements[index],version.requirements[next]] = [version.requirements[next],version.requirements[index]];
+        rerenderVersion();
+      }
+      movement.append(action('Earlier in Sequence',() => move(-1)),action('Later in Sequence',() => move(1)));
+      if (!req.provenance) movement.append(action('Discard Unsaved Requirement',() => {
+        version.requirements.splice(version.requirements.indexOf(req),1);
+        rerenderVersion();
+      }));
+      section.append(movement);
+    }
+    if (req.approval) {
+      const evidence = node('details');
+      evidence.append(node('summary','Approved Labor Evidence'),
+        node('p',req.approval.name + ' · ' + number(req.approval.seconds) + ' seconds · ' + (req.approval.basis || req.approval.mode)),
+        node('p',req.approval.approvedAt + ' · ' + req.approval.reason), sample(req.approval));
+      section.append(evidence);
+    }
+    if (req.provenance) section.append(previewPanel(req));
+    if (draft && req.provenance) section.append(approvalPanel(req));
+    return section;
+  }
+
+  const pieces = {unit:'piece',confirmed:true};
+  function groupedOutput(req,draft) {
+    const details = node('details'), grid = node('fieldset',null,'requirements-grid');
+    grid.disabled = !draft;
+    details.append(node('summary','Individual Units, Finished Output, and Packaging'),grid);
+    edit(grid,req,'handledPieceLabor','Use individual pieces handled for labor',{type:'checkbox'});
+    conversionFields(grid,'Scheduled quantity to individual pieces handled',req,'handledConversion',
+      () => [version.config.batchBasis,pieces]);
+    field(grid,'Finished output input',{value:req.outputSource || 'task',
+      choices:[['task','Task work quantity'],['handled','Individual pieces handled']],onChange:value => { req.outputSource = value; }});
+    conversionFields(grid,'Finished output conversion',req,'outputConversion',
+      () => [req.outputSource === 'handled' ? pieces : req.taskBasis,req.outputBasis]);
+    const work = data.groupingSuggestions?.[req.taskId], timing = data.groupingSuggestions?.[req.timingTaskId];
+    const hint = req.taskId && req.timingTaskId
+      ? work && timing && work.operation === timing.operation && work.groupSize === timing.groupSize && work
+      : work || timing;
+    if (draft && hint) {
+      details.prepend(node('p',hint.operation + ' labor uses pieces handled. Review the suggested group size of ' + hint.groupSize + '.'));
+      details.append(action('Fill Individual-Piece Labor Suggestion', () => {
+        if (!window.confirm('Replace the quantity and conversion fields on this draft requirement with an unconfirmed suggestion?')) return;
+        req.handledPieceLabor = false;
+        req.taskBasis = {unit:'piece',confirmed:false};
+        req.timingBasis = {unit:'piece',confirmed:false};
+        req.outputBasis = {unit:hint.outputBasis,confirmed:false};
+        req.timingConversion = null;
+        req.handledConversion = null;
+        req.scheduleConversion = version.config.batchBasis.unit === 'piece'
+          ? {method:'unit',factor:1,rounding:'exact',confirmed:false} : null;
+        req.outputSource = 'handled';
+        req.outputConversion = {method:'group',factor:hint.groupSize,rounding:'down',confirmed:false};
+        rerenderVersion(req.id);
+        const open = workspace.querySelector('[data-requirement-id="' + req.id + '"] .grouped-output');
+        if (open) open.open = true;
+      }));
+    }
+    details.className = 'grouped-output';
+    for (const material of req.packagingMaterials || []) {
+      const row = node('fieldset',null,'requirements-grid');
+      row.disabled = !draft;
+      row.append(node('legend','Packaging material'));
+      edit(row,material,'name','Material name');
+      basisFields(row,'Material quantity basis',material.basis);
+      conversionFields(row,'Finished output to material quantity',material,'conversion',() => [req.outputBasis,material.basis]);
+      if (draft) row.append(action('Remove Packaging Material',() => {
+        req.packagingMaterials = req.packagingMaterials.filter(entry => entry !== material);
+        rerenderVersion(req.id);
+        workspace.querySelector('[data-requirement-id="' + req.id + '"] .grouped-output').open = true;
+      }));
+      details.append(row);
+    }
+    if (draft) details.append(action('Add Packaging Material',() => {
+      (req.packagingMaterials ||= []).push({name:'',basis:emptyBasis(),conversion:null});
+      rerenderVersion(req.id);
+      workspace.querySelector('[data-requirement-id="' + req.id + '"] .grouped-output').open = true;
+    }));
+    return details;
+  }
+
+  function sample(rate) {
+    const row = rate.sample;
+    const details = node('div');
+    if (row) {
+      details.append(node('p','Observations · ' + number(row.valid ?? row.entries) + ' | Recorded seconds · ' +
+        number(row.seconds ?? row.total_duration_seconds) + ' | Recorded quantity · ' + number(row.quantity ?? row.total_quantity)));
+      if (row.first || row.last) details.append(node('p','Observation dates · ' + [row.first,row.last].filter(Boolean).join(' to ')));
+      if (row.products?.length) details.append(node('p','Included products · ' + row.products.join(', ')));
+      if (row.source_file_name) details.append(node('p','Reference · ' + row.source_file_name + ' · ' + (row.imported_at || 'Import date unavailable')));
+    }
+    if (rate.from || rate.to) details.append(node('p','Requested date range · ' + (rate.from || 'No start') + ' to ' + (rate.to || 'No end')));
+    details.append(node('p',rate.eligibility));
+    if (rate.warnings?.length) details.append(list(rate.warnings));
+    if (rate.acknowledgment) details.append(node('p','Warning review · ' + rate.acknowledgment));
+    return details;
+  }
+  function previewPanel(req) {
+    const details = node('details');
+    details.append(node('summary','Preview This Requirement'));
+    const grid = node('div',null,'requirements-grid');
+    const batch = field(grid,'Example scheduled quantity',{type:'number',value:version.config.batchQuantity});
+    const count = field(grid,'Example number of occurrences',{type:'number',value:1});
+    const result = node('div');
+    result.setAttribute('role','status');
+    details.append(grid,action('Calculate Preview', async () => {
+      needSaved();
+      const value = await api('/versions/' + version.id + '/preview',{method:'POST',
+        body:{ requirementId:req.id,batchQuantity:batch.valueAsNumber,occurrences:count.valueAsNumber }});
+      result.replaceChildren(estimateDetails(value));
+    }),result);
+    return details;
+  }
+
+  function estimateDetails(value) {
+    const grouping = value.outputConversion;
+    const unit = (quantity,basis) => number(quantity) + (basis ? ' ' + basis : '');
+    const approval = value.approvedRate;
+    const rows = [
+      'Task quantity · ' + unit(value.taskQuantity,value.taskBasis),
+      'Individual pieces handled · ' + number(value.handledPieces),
+      'Labor calculation quantity · ' + unit(value.laborQuantity,value.laborBasis),
+      'Finished output · ' + unit(value.finishedOutputQuantity,value.finishedOutputBasis),
+      ...(grouping ? ['Output conversion · ' + (grouping.method === 'group' ? 'One output unit per ' + number(grouping.factor) : conversionLabels[grouping.method] + ' ' + number(grouping.factor))
+        + ' · Rounding ' + grouping.rounding + (grouping.confirmed ? '' : ' · Unconfirmed')] : []),
+      'Approved rate · ' + (approval ? number(approval.seconds) + ' seconds per ' + (approval.basis || value.laborBasis || approval.mode) : 'Unavailable'),
+      'Estimated labor · ' + (value.laborSeconds == null ? 'Unresolved' : number(value.laborSeconds) + ' seconds · ' + number(value.personHours) + ' person-hours'),
+      'Waiting time · ' + number(value.waitingSeconds) + (value.waitingSeconds == null ? '' : ' seconds'),
+      ...value.packagingMaterials.map(material => material.name + ' · ' + unit(material.quantity,material.basis)),
+      ...value.issues
+    ];
+    return list(rows);
+  }
+
+  function batchForecast() {
+    const box = node('details'), inputs = node('div',null,'requirements-grid'), result = node('div');
+    result.setAttribute('role','status');
+    box.append(node('summary','Preview Batch Labor Forecast'),inputs);
+    const current = version;
+    const quantity = field(inputs,'Hypothetical scheduled batch quantity',{type:'number',value:current.config.batchQuantity});
+    const choices = new Map(), counts = new Map();
+    for (const req of current.requirements.filter(row => row.disposition === 'included')) {
+      if (req.designation !== 'required') choices.set(req.id,field(inputs,req.name + (req.condition ? ' · ' + req.condition : ''),{
+        choices:[['','Undecided'],['apply','Include'],['skip','Exclude']]
+      }));
+      if (req.labor.method === 'fixed-occurrence') counts.set(req.id,field(inputs,'Occurrences · ' + req.name,{type:'number'}));
+    }
+    const decisions = () => ({
+      apply:[...choices].filter(([,control]) => control.value === 'apply').map(([id]) => id),
+      skip:[...choices].filter(([,control]) => control.value === 'skip').map(([id]) => id),
+      occurrences:Object.fromEntries([...counts].filter(([,control]) => control.value !== '').map(([id,control]) => [id,control.valueAsNumber]))
+    });
+    box.append(action('Calculate Batch Forecast',async () => {
+      const value = await api('/versions/' + current.id + '/forecast-preview',{method:'POST',body:{
+        batchQuantity:quantity.valueAsNumber, ...decisions()
+      }});
+      result.replaceChildren(node('p','Hypothetical preview'),renderForecast(value));
+    }),result);
+    const area = node('div');
+    const saved = savedForecasts(current,decisions);
+    saved.addEventListener('toggle',() => { if (saved.open) box.open = false; });
+    box.addEventListener('toggle',() => { if (box.open) saved.open = false; });
+    area.append(box,saved);
+    return area;
+  }
+  function renderForecast(value) {
+    const hours = seconds => seconds == null ? 'Unresolved' : number(seconds / 3600) + ' person-hours';
+    const section = node('div');
+    section.append(node('p',value.totalLaborSeconds == null ? 'Batch labor is unresolved. Known labor subtotal · ' + hours(value.knownLaborSeconds)
+      : 'Estimated batch labor · ' + hours(value.totalLaborSeconds)));
+    if (value.phaseTotals.length) section.append(list(value.phaseTotals.map(row => row.phase + ' · ' +
+      (row.totalLaborSeconds == null ? 'Incomplete · Known subtotal ' + hours(row.knownLaborSeconds) : hours(row.totalLaborSeconds)))));
+    if (value.warnings.length) section.append(list(value.warnings));
+    for (const row of value.rows) section.append(node('h5',row.name),estimateDetails(row));
+    return section;
+  }
+  function savedForecasts(current, decisions) {
+    const box = node('details'), content = node('div');
+    const endpoint = '/admin/production-forecasts';
+    box.append(node('summary','Saved Production Batch Forecasts'), content);
+    let inspected, selection = 0;
+    const batch = field(content,'Existing production batch',{choices:[['','Choose a permanent batch']]});
+    const id = field(content,'Or enter a permanent batch ID');
+    const history = node('div'), savePanel = node('div');
+    batch.onchange = () => {
+      ++selection;
+      id.value = batch.value;
+      inspected = null;
+      history.replaceChildren();
+      savePanel.replaceChildren();
+      if (batch.value) inspect(batch.value).catch(error => message(error.message));
+    };
+    id.oninput = () => { ++selection; inspected = null; history.replaceChildren(); savePanel.replaceChildren(); };
+    async function inspect(batchId) {
+      const request = ++selection;
+      const value = await api(endpoint + '/batches/' + encodeURIComponent(batchId));
+      if (request !== selection) return;
+      inspected = value;
+      history.replaceChildren();
+      savePanel.replaceChildren();
+      if (value.batch) history.append(node('p',value.batch.label + ' · ' + value.batch.date +
+        ' · Current scheduled quantity ' + number(value.batch.quantity)));
+      else history.append(node('p','The current batch or its product mapping could not be resolved.'));
+      if (!value.snapshots.length) history.append(node('p','No saved forecasts for this batch.'));
+      for (const entry of value.snapshots) {
+        const record = node('details');
+        record.append(node('summary',(entry.previous_id ? 'Revision ' + entry.revision : 'Original forecast') + ' · ' + entry.purpose),
+          node('p',entry.created_at + ' · Profile v' + entry.estimate.version + ' · Engine ' + entry.engine_version),
+          node('p','Scheduled quantity · ' + number(entry.estimate.scheduledQuantity) + ' ' + entry.scheduledBasis +
+            ' · Calendar date when saved ' + entry.batch.date),
+          renderForecast(entry.estimate));
+        if (entry.reviewNeeded) record.append(node('p','The current batch quantity or product differs, or the batch is unavailable. Review whether a revised forecast is needed.'));
+        history.append(record);
+      }
+      if (!value.batch || value.batch.itemId !== current.item_id || current.status !== 'published') return;
+      const purpose = field(savePanel,'Forecast purpose');
+      const confirmed = field(savePanel,'Use published profile v' + current.version + ' and confirm the scheduled basis is ' + current.config.batchBasis.unit,{type:'checkbox'});
+      savePanel.append(action(value.snapshots.length ? 'Save Revised Forecast' : 'Save Original Forecast',async () => {
+        if (!confirmed.checked) throw new Error('Explicitly confirm this published profile version and scheduled quantity basis.');
+        const selected = inspected;
+        if (!selected?.batch) throw new Error('Inspect the current batch before saving.');
+        const result = await write(endpoint + '/batches/' + selected.batch.id,{
+          versionId:current.id,basis:current.config.batchBasis.unit,batchState:selected.batch.state,
+          previousId:selected.snapshots[0]?.id ?? null,purpose:purpose.value,...decisions()
+        });
+        if (result) await inspect(selected.batch.id);
+      }));
+    }
+    content.append(action('Inspect Batch Forecast History',() => inspect(id.value.trim())),history,savePanel);
+    box.addEventListener('toggle',async () => {
+      if (!box.open || batch.options.length > 1) return;
+      try {
+        const list = await api(endpoint + '/items/' + current.item_id + '/batches');
+        if (!list.length) message('No mapped calendar batches found for this product.');
+        for (const row of list) batch.add(new Option(row.date + ' · ' + row.label + ' · ' + number(row.quantity) + ' · ' + row.id,row.id));
+      } catch (error) { message(error.message); }
+    });
+    return box;
+  }
+  function approvalPanel(req) {
+    const section = node('details'), rates = node('div');
+    section.append(node('summary','Review and Approve a Rate'));
+    const grid = node('div',null,'requirements-grid');
+    const from = field(grid,'Historical work date from',{type:'date'});
+    const to = field(grid,'Historical work date through',{type:'date'});
+    const reason = field(grid,'Approval reason',{type:'textarea'});
+    const acknowledged = field(grid,'I reviewed the source and mapping warnings',{type:'checkbox'});
+    const acknowledgment = field(grid,'Warning acknowledgment or resolution',{type:'textarea'});
+    const manual = node('div',null,'requirements-grid');
+    const seconds = field(manual,'Manual seconds',{type:'number'});
+    const estimate = field(manual,'This manual rate is an estimate',{type:'checkbox'});
+    const manualBasis = ['quantity','setup-plus-quantity'].includes(req.labor.method) ? 'Seconds per confirmed rate unit' : 'Seconds per batch or occurrence, according to the labor method';
+    manual.append(node('p',manualBasis));
+    function approve(body) {
+      needSaved();
+      return write('/versions/' + version.id + '/approve',{ revision:version.revision,requirementId:req.id,
+        reason:reason.value,acknowledged:acknowledged.checked,acknowledgment:acknowledgment.value,...body }).then(refresh);
+    }
+    section.append(grid,action('Load Historical Rate Candidates', async () => {
+      needSaved();
+      if (!req.timingTaskId) throw new Error('Select and save the historical timing task first.');
+      const dates = { from:from.value || null,to:to.value || null };
+      rates.replaceChildren(node('p','Loading candidate evidence…'));
+      try {
+        const result = await api('/items/' + version.item_id + '/rates/' + req.timingTaskId + '?' +
+          new URLSearchParams(Object.entries(dates).filter(([,value]) => value)));
+        rates.replaceChildren();
+        if (!result.length) rates.append(node('p','No usable candidate rates for this task and date range.'));
+        for (const rate of result) {
+          const card = node('article',null,'requirements-card');
+          card.append(node('h5',rate.name + ' · ' + number(rate.seconds) + ' seconds per recorded unit'),
+            sample(rate),action('Approve ' + rate.name,() => approve({source:rate.source,token:rate.token,...dates})));
+          rates.append(card);
+        }
+      } catch(error) { rates.replaceChildren(node('p',error.message)); }
+    }),rates,node('h5','Manual Estimate'),manual,
+    action('Approve Manual Estimate', () => approve({source:'manual',seconds:seconds.valueAsNumber,estimate:estimate.checked})));
+    return section;
+  }
+  function bulkPanel() {
+    const details = node('details');
+    details.append(node('summary','Bulk Configure Unconfirmed Task Bases'));
+    const candidates = version.requirements.filter(req => !req.taskBasis.confirmed && !req.approval);
+    const eligible = new Set();
+    if (!candidates.length) {
+      details.append(node('p','No requirements have an unconfirmed task basis eligible for a bulk change.'));
+      return details;
+    }
+    for (const row of candidates) field(details,row.name || 'New requirement',{type:'checkbox',
+      onChange:value => { if (value) eligible.add(row.id); else eligible.delete(row.id); }});
+    const basis = emptyBasis(), result = node('div');
+    basisFields(details,'Shared required task basis',basis);
+    details.append(action('Preview Bulk Change',() => {
+      if (!basis.unit || !basis.confirmed || !eligible.size) throw new Error('Select requirements and confirm the shared basis.');
+      const selected = candidates.filter(row => eligible.has(row.id));
+      const unit = basis.unit;
+      result.replaceChildren(node('p','Set required task basis to ' + unit + ' for:'),list(selected.map(req => req.name)),
+        action('Apply to Draft',() => {
+          for (const req of selected) if (!req.taskBasis.confirmed && !req.approval) req.taskBasis = {unit,confirmed:true};
+          rerenderVersion();
+          message('Bulk change applied to the editable draft. Save Draft to store it.');
+        }));
+    }),result);
+    return details;
+  }
+  function versionActions(draft) {
+    const section = node('section',null,'requirements-card');
+    if (version.published_at) section.append(batchForecast());
+    if (version.status !== 'archived') {
+      const reason = field(section,'Publication or archive reason',{type:'textarea'});
+      const controls = node('div',null,'readiness-controls');
+      if (draft) controls.append(action('Publish Profile',async () => {
+        needSaved();
+        if (version.review.errors.length) throw new Error('Resolve the publication review before publishing.');
+        const summary = version.review.forecastReady ? 'Publish this profile version?' : 'Publish this process with the displayed forecast gaps?';
+        if (!window.confirm(summary)) return;
+        await refresh(await write('/versions/' + version.id + '/publish',{revision:version.revision,reason:reason.value}));
+      }));
+      controls.append(action('Archive Version',async () => {
+        needSaved();
+        if (!window.confirm('Archive this profile version? Its history will remain available.')) return;
+        await refresh(await write('/versions/' + version.id + '/archive',{revision:version.revision,reason:reason.value}));
+      }));
+      section.append(controls);
+    }
+    const audit = node('details');
+    audit.append(node('summary','Publication and Approval History'));
+    audit.addEventListener('toggle', async () => {
+      if (!audit.open || audit.children.length > 1) return;
+      const content = status();
+      audit.append(content);
+      try {
+        const rows = await api('/versions/' + version.id + '/audit');
+        content.remove();
+        if (!rows.length) audit.append(node('p','No recorded changes.'));
+        for (const row of rows) {
+          const entry = node('article');
+          entry.append(node('p',row.action + ' · Revision ' + row.revision + ' · ' + row.recorded_at + ' · ' + row.actor +
+            (row.reason ? ' · ' + row.reason : '')));
+          if (row.evidence?.approved) entry.append(sample(row.evidence.approved));
+          audit.append(entry);
+        }
+      } catch (error) { content.textContent = error.message; }
+    });
+    section.append(audit);
+    return section;
+  }
+  async function open(itemId, taskId) {
+    try {
+      if (itemId && itemId !== item?.id && (!canLeave() || busy)) return;
+      message('Loading production requirements…');
+      await load();
+      if (itemId) {
+        const target = data.items.find(row => row.id === Number(itemId));
+        if (target) await selectProduct(target, null, taskId);
+      }
+      message('');
+    } catch(error) { message(error.message); }
+  }
+  return { open };
+})();

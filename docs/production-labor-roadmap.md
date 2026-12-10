@@ -14,6 +14,8 @@ The initial application audit traced production cards, scheduled cooks, generate
 | 4 | Permanent employee IDs with display-name aliases. Production Tracking records server-authoritative start, pause, resume, finish, and switch activity. Administrative reports show actual production time, open or unlinked work, and corrections. See [production tracking](production-tracking.md). |
 | 5 | Optional phase boundaries, opt-in Detailed Task Timer attribution and review, actual output with explicit quantity bases, and production card progress and correction history. See [production evidence](production-evidence.md). |
 | 6 | Admin-only, read-only Production Data Readiness diagnostics for requirement sources, exact and candidate timing coverage, quantity bases, and review flags. Includes search, filtering, a prioritized worklist, and CSV export. Verified on isolated fixtures. Live coverage and performance remain unverified. See [Production Data Readiness](production-data-readiness.md). |
+| 7 | Configurable versioned production profiles, independently confirmed quantity bases and conversions, and requirement-specific rate approvals. Drafts reuse Phase 6 evidence. Published versions retain approved numerical rate and evidence snapshots, and may explicitly have forecast gaps. See [Production Requirements](production-requirements.md). |
+| 8 | Added a unified, version-specific forecast calculator, phase totals, and an admin preview. Administrators can explicitly save original and revised estimates for permanent batches from the authoritative calendar. Counting and Bagging use individual pieces handled for labor, independently of finished output and packaging. See [Production labor forecast preview](production-forecast.md). |
 
 ## Data relationships
 
@@ -49,9 +51,9 @@ The initial application audit traced production cards, scheduled cooks, generate
 ## Remaining implementation sequence
 
 1. Historical Data Coverage and Production Data Readiness dashboard. Completed in Phase 6.
-2. Configurable and versioned production task requirements.
-3. Approved historical rates, quantity bases, and quantity conversions.
-4. Unified server-side labor estimation engine.
+2. Configurable and versioned production task requirements. Completed in Phase 7.
+3. Approved historical rates, quantity bases, and quantity conversions. Configuration and approval workflows completed in Phase 7. Live review and approval remain pending.
+4. Unified server-side labor estimation engine. Completed with version-specific previews, permanent calendar batch lookup, and immutable forecast snapshots. Production card display follows in the next phase.
 5. Production card labor requirement displays.
 6. Employee availability and labor capacity planning.
 7. Outstanding production and independent downstream scheduling.

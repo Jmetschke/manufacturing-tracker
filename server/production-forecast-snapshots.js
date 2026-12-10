@@ -1,0 +1,111 @@
+const { randomUUID, createHash } = require('node:crypto');
+const { uuid } = require('./production-identity');
+const { fail, text } = require('./production-requirement-config');
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function batchInput(batch) {
+  const raw = String(batch.units ?? '').trim();
+  const parsed = Number(raw);
+  const quantity = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) && Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12 ? parsed : null;
+  return { id: batch.id, itemId: batch.item_id, itemName: batch.item_name, label: batch.label,
+    date: batch.date, quantity, state: digest([batch.id,batch.item_id,quantity,quantity == null ? raw : null]) };
+}
+
+module.exports = function createForecastSnapshots({ allSql, getSql, runSql, withTransaction, labor, requirements, requireAdmin,
+  clock = () => new Date() }) {
+  async function initialize() {
+    await runSql(`CREATE TABLE IF NOT EXISTS production_forecast_snapshots (
+      id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, item_id INTEGER NOT NULL,
+      profile_version_id TEXT NOT NULL REFERENCES production_profile_versions(id),
+      previous_id TEXT UNIQUE REFERENCES production_forecast_snapshots(id),
+      revision INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL,
+      purpose TEXT NOT NULL, created_at TEXT NOT NULL, engine_version TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL, UNIQUE(batch_id, revision)
+    )`);
+    await runSql(`CREATE UNIQUE INDEX IF NOT EXISTS production_one_forecast_baseline
+      ON production_forecast_snapshots(batch_id) WHERE previous_id IS NULL`);
+    for (const operation of ['UPDATE','DELETE']) {
+      await runSql(`CREATE TRIGGER IF NOT EXISTS production_forecast_no_${operation.toLowerCase()}
+        BEFORE ${operation} ON production_forecast_snapshots BEGIN SELECT RAISE(ABORT,'Forecast snapshots are immutable'); END`);
+    }
+  }
+
+  async function batchById(id, tx) {
+    if (!uuid(id)) throw fail('Choose a permanent production batch ID.');
+    const result = (await labor.choices(tx, id, { strictProduct:true })).batches[0];
+    return result ? batchInput(result) : null;
+  }
+
+  async function batches(itemId) {
+    if (!Number.isSafeInteger(itemId) || itemId < 1) throw fail('Choose a production item.');
+    return (await labor.choices(undefined, undefined, { includeCompleted:true, strictProduct:true })).batches
+      .filter(batch => batch.item_id === itemId).map(batchInput);
+  }
+
+  function snapshot(row) {
+    const { snapshot_json, request_hash, request_id, ...metadata } = row;
+    return { ...metadata, ...JSON.parse(snapshot_json) };
+  }
+
+  async function history(id) {
+    const current = await batchById(id);
+    const rows = await allSql('SELECT * FROM production_forecast_snapshots WHERE batch_id = ? ORDER BY revision DESC',[id]);
+    return { batch: current, snapshots: rows.map(row => {
+      const entry = snapshot(row);
+      return { ...entry, reviewNeeded: !current || entry.batch.state !== current.state };
+    }) };
+  }
+
+  async function save(batchId, body) {
+    if (!uuid(batchId) || !uuid(body.requestId)) throw fail('Choose a batch and a valid request ID.');
+    const requestHash = digest([batchId,body]);
+    return withTransaction(async tx => {
+      const priorRequest = await getSql('SELECT * FROM production_forecast_snapshots WHERE request_id = ?', [body.requestId], tx);
+      if (priorRequest) {
+        if (priorRequest.request_hash !== requestHash) throw fail('This request ID already belongs to a different forecast.',409);
+        return snapshot(priorRequest);
+      }
+      const purpose = text(body.purpose,1000);
+      if (!purpose) throw fail('Enter a purpose for this forecast.');
+      if (!Object.hasOwn(body,'previousId')) throw fail('Explicitly choose an original or revised forecast.');
+      const latest = await getSql('SELECT id,revision FROM production_forecast_snapshots WHERE batch_id = ? ORDER BY revision DESC LIMIT 1',[batchId],tx);
+      if ((latest?.id ?? null) !== body.previousId) throw fail('The saved forecast has changed. Reload its history before saving.',409);
+      const batch = await batchById(batchId,tx);
+      if (!batch) throw fail('The permanent batch or its product mapping could not be resolved.',404);
+      if (batch.state !== body.batchState) throw fail('The scheduled quantity or batch product has changed. Reload before saving.',409);
+      const version = await requirements.find(body.versionId,tx);
+      if (version.status !== 'published' || version.item_id !== batch.itemId) throw fail('Select a published profile version for this batch product.');
+      const { batchBasis } = version.config;
+      if (!batchBasis.confirmed || body.basis !== batchBasis.unit) throw fail('Confirm that the calendar quantity uses the selected profile’s scheduled basis.');
+      const estimate = await requirements.calculateForecast(version,{ batchQuantity:batch.quantity, apply:body.apply, skip:body.skip,
+        occurrences:body.occurrences },tx);
+      const warnings = [...estimate.warnings];
+      if (version.effective_date > batch.date) warnings.push('The selected profile effective date follows the batch date.');
+      const values = { batch, scheduledBasis:batchBasis.unit, actor:'admin', estimate:{ ...estimate,warnings } };
+      const row = { id:randomUUID(), batch_id:batchId,item_id:batch.itemId,profile_version_id:version.id,previous_id:body.previousId,
+        revision:(latest?.revision || 0) + 1, purpose,created_at:clock().toISOString(),engine_version:estimate.engineVersion };
+      await runSql(`INSERT INTO production_forecast_snapshots
+        (id,batch_id,item_id,profile_version_id,previous_id,revision,request_id,request_hash,purpose,created_at,engine_version,snapshot_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [row.id,row.batch_id,row.item_id,row.profile_version_id,row.previous_id,row.revision,
+        body.requestId,requestHash,purpose,row.created_at,row.engine_version,JSON.stringify(values)],tx);
+      return { ...row,...values };
+    });
+  }
+
+  function register(app) {
+    const route = (method,path,handler) => app[method]('/admin/production-forecasts' + path,async (req,res) => {
+      if (!requireAdmin(req,res)) return;
+      res.set('Cache-Control','no-store');
+      try { res.json(await handler(req)); }
+      catch(error) {
+        if (!error.status) console.error('Production forecast snapshots:',error.message);
+        res.status(error.status || 500).json({ message:error.status ? error.message : 'Saved production forecasts could not be read or saved.' });
+      }
+    });
+    route('get','/items/:item/batches',req => batches(Number(req.params.item)));
+    route('get','/batches/:batch',req => history(req.params.batch));
+    route('post','/batches/:batch',req => save(req.params.batch,req.body || {}));
+  }
+
+  return { initialize, register, batchById, batches, history, save };
+};

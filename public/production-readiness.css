@@ -15,3 +15,24 @@
 #productionReadinessPanel td:first-child, #productionReadinessPanel th:first-child { min-width: 12rem; }
 #productionReadinessPanel th details { font-weight: normal; max-width: min(34rem, 82vw); }
 #productionReadinessPanel .readiness-table .readiness-table { max-width: min(34rem, 82vw); }
+
+#productionRequirementsPanel .requirements-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem;
+  align-items: start;
+}
+#productionRequirementsPanel .requirements-card,
+#productionRequirementsPanel .requirement-detail {
+  border: 1px solid #cbd5e1;
+  border-radius: .35rem;
+  padding: .8rem;
+  margin-block: .75rem;
+}
+#productionRequirementsPanel fieldset { min-width: 0; }
+#productionRequirementsPanel label { display: grid; min-width: 0; gap: .3rem; }
+#productionRequirementsPanel label[hidden] { display: none; }
+#productionRequirementsPanel select, #productionRequirementsPanel textarea, #productionRequirementsPanel input { max-width: 100%; }
+#productionRequirementsPanel .readiness-controls { display: flex; flex-wrap: wrap; gap: .75rem; margin-block: .75rem; }
+#productionRequirementsPanel details { margin-block: .6rem; }
+#productionRequirementsPanel summary { cursor: pointer; font-weight: 600; }

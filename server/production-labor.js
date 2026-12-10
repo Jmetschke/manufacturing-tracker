@@ -88,9 +88,9 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     return { session: session || null, now: clock().toISOString() };
   }
 
-  async function choices(tx, exactBatchId) {
+  async function choices(tx, exactBatchId, { includeCompleted = false, strictProduct = false } = {}) {
     const products = await readProducts(tx);
-    const days = await calendarRows(tx);
+    const days = await calendarRows(tx, exactBatchId);
     const today = centralDay(clock());
     const owners = new Map();
     for (const row of days) {
@@ -107,9 +107,10 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
       const [{ entry, date, tasks }] = matches;
       const { batch, name, index, type } = entry;
       const completed = KEYS.filter(key => batch.checklist?.[key]).length;
-      if (!exactBatchId && date < today && completed === KEYS.length) continue;
+      if (!exactBatchId && !includeCompleted && date < today && completed === KEYS.length) continue;
       const exact = products.filter(item => item.name === name);
-      const matchesByName = exact.length ? exact : products.filter(item => item.name === batchAliases[name]);
+      const aliases = products.filter(item => item.name === batchAliases[name]);
+      const matchesByName = strictProduct ? [...new Set([...exact,...aliases])] : exact.length ? exact : aliases;
       if (matchesByName.length !== 1) continue;
       linked.push({ id, item_id: matchesByName[0].id, item_name: matchesByName[0].name, label: name,
         date, units: batch.units || '', metrc: batch.metrc_number || '', number: index + 1, company: type,
