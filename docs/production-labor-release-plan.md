@@ -148,3 +148,7 @@ Application rollback is separate from database recovery. Check the Render rollba
 Next authorized step is a release-owner review of the active Render SHA and scope, then local rehearsal and separately authorized cutover. Employee availability and capacity planning proceed locally before deployment.
 
 Verify the Phase 11 cook rescheduling journal in primary and its receipts in the authoritative calendar. Preserve both tables in backups and rollback. Exercise Friday-to-Monday moves and a split-store retry on disposable data before release. See [Outstanding production and downstream scheduling](outstanding-production-scheduling.md).
+
+## Phase 12 release acceptance
+
+Verify the local Phase 11 checkpoint and review the uncommitted Phase 12 changes before preparing any release. Startup adds optional employee attribution to checklist observations. Keep that column, work review history, and calendar progress metadata when rolling back. No Phase 12 historical data backfill is required. Verify authoritative and primary receipt reconciliation again with two disposable databases. Test shared-code authorization, employee completion, corrections, optional progress, compact production cards, future allocation comparisons and completed performance reporting. Review eligible rate and output evidence before drawing conclusions from variance. Physical iOS and desktop native drag acceptance, real-volume performance, backups and restore rehearsal remain coordinated release gates. [Calculation and workflow details](production-progress-performance.md)

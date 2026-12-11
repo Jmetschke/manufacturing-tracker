@@ -23,8 +23,14 @@ window.ScheduledProductionWork=(()=>{
         for(const row of rows) {
           const line=node('div');
           line.append(node('p',row.product+' · '+row.requirement+' · '+(row.employee||'Open labor')+
-            ' · Cook '+row.cookDate+' · '+row.status.replaceAll('_',' ')));
-          if(target && row.itemId && !['closed','completed','not_applicable'].includes(row.status)) {
+            ' · Cook '+(row.cookDate||'schedule pending')+' · '+row.status.replaceAll('_',' ')));
+          if(row.planning) {
+            const info=row.planning, fmt=window.ProductionProgress;
+            line.append(node('p',(info.pending?'Schedule pending review · ':'')+'Original cook '+info.originalCookDate+
+              ' · Finalized batch labor '+fmt.hours(info.finalizedSeconds)+' · Expected '+fmt.pct(info.expectedFraction)+
+              ' · Requirement remaining '+fmt.hours(info.remainingSeconds)+(row.overdue?' · Overdue':'')+(info.warning?' · '+info.warning:'')));
+          }
+          if(target && row.itemId && row.cookDate && !['closed','completed','not_applicable'].includes(row.status)) {
             const choose=node('button','Select Original Batch');choose.type='button';
             choose.onclick=()=>{
               if(![...target.options].some(option=>option.value===row.batchId)) {

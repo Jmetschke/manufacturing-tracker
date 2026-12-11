@@ -18,6 +18,9 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
     const guest=await browser.newContext({baseURL});
     await guest.request.post('/access',{data:{code:'phase-user'}});
     assert.equal((await guest.request.get('/ADMIN/outstanding-production/batches/x')).status(),403);
+    const anonymous=await browser.newContext({baseURL});
+    assert.equal((await anonymous.request.get('/production-progress/'+randomUUID())).status(),401);
+    await anonymous.close();
     for(const viewport of [{viewport:{width:1440,height:900}},devices['iPhone 13']]) {
       const context=await browser.newContext({...viewport,baseURL});
       await context.request.post('/access',{data:{code:'phase-admin'}});
@@ -61,6 +64,38 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
         assert.ok(saved.ok(),await saved.text());
       }
       const mobile=viewport.viewport.width!==1440;
+      if(!mobile) {
+        const endpoint='/admin/outstanding-production/batches/'+batch.id;
+        const load=async()=> {
+          const response=await context.request.get(endpoint);
+          assert.ok(response.ok(),await response.text());
+          return response.json();
+        };
+        const model=await load();
+        const bagging=model.batch.requirements.find(row=>row.name==="Bagging (20's)");
+        const linked=await context.request.post(endpoint+'/review',{data:{
+          requestId:randomUUID(),revision:bagging.review?.revision||0,requirementId:bagging.id,status:'ready',
+          reason:'Verified fixture checklist relationship',checklistKey:'packaging'
+        }});
+        assert.ok(linked.ok(),await linked.text());
+        const checklist='/schedule/batch-checklist';
+        assert.equal((await guest.request.get(endpoint)).status(),403);
+        for(const completed of [true,false]) {
+          const [saved]=(await (await guest.request.get('/schedule?from='+date+'&to='+date)).json());
+          const response=await guest.request.put(checklist,{data:{
+            sourceDate:date,batch_id:batch.id,base_revision:saved.revision,key:'packaging',completed
+          }});
+          assert.ok(response.ok(),await response.text());
+          assert.equal((await response.json()).checklistEvidencePending,undefined);
+          const updated=await load();
+          const step=updated.batch.requirements.find(row=>row.id===bagging.id);
+          assert.equal(Boolean(step.completion),completed);
+          assert.equal(Boolean(step.completion?.completedAt),completed);
+          if(completed)assert.equal(step.completion.employeeId,null);
+          assert.equal(updated.progress.confirmed.count,completed?1:0);
+        }
+      }
+
       if(!mobile && !(await (await context.request.get('/admin/outstanding-production/schedule?date='+monday)).json()).some(row=>row.batchId===batch.id)) {
         const forecast=await (await context.request.get('/admin/production-forecasts/batches/'+batch.id)).json();
         const snapshot=forecast.snapshots[0];
@@ -69,6 +104,10 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
           batchId:batch.id,snapshotId:snapshot.id,requirementId:req.id,workDate:monday,hours:2,requestId:randomUUID()
         }});
         assert.ok(allocation.ok(),await allocation.text());
+      }
+      if(!mobile) {
+        const added=await context.request.post('/admin/employees',{data:{name:'Fixture Progress Employee'}});
+        assert.ok(added.ok(),await added.text());
       }
       const page=await context.newPage();
       page.on('pageerror',error=>console.warn('Page error',error.message));
@@ -106,8 +145,60 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
       assert.equal(history[0].option,mobile?'B':'A');
       const scheduled=await (await context.request.get('/admin/outstanding-production/schedule?date='+tuesday)).json();
       assert.equal(scheduled.find(row=>row.batchId===batch.id).cookDate,history[0].target);
+      const currentDay=page.locator('[data-schedule-date="'+history[0].target+'"]');
+      await activate(currentDay.locator('.admin-calendar-date'));
+      const card=page.locator('details').filter({has:page.locator('summary', {hasText:/^Manufacturing Progress$/})}).last();
+      await activate(card.locator('summary').first());
+      await card.getByText(/Confirmed 0 of 2 requirements/).waitFor();
+      await activate(page.getByRole('button',{name:'Close',exact:true}).filter({visible:true}).last());
+      await activate(page.getByRole('button',{name:'Production Performance',exact:true}));
+      const dashboard=page.locator('#productionPerformancePanel');
+      await dashboard.getByLabel('Cook date through').fill(history[0].target);
+      await activate(dashboard.getByRole('button',{name:'Apply Performance Filters'}));
+      await dashboard.getByText(/1 batches/).waitFor();
+      await activate(dashboard.locator('summary',{hasText:'Requirement Performance and Attribution Coverage'}));
+      await dashboard.getByText(/Completed comparable batches on this page/).waitFor();
+      await activate(page.getByRole('button',{name:'Daily Report',exact:true}));
+      const daily=page.locator('#dailyPanel');
+      await activate(daily.locator('summary',{hasText:'Independently Scheduled Manufacturing Work'}));
+      await daily.getByLabel('Manufacturing work date').fill(tuesday);
+      await daily.getByText(/Requirement remaining/).waitFor();
+      await activate(page.getByRole('button',{name:'Production Capacity',exact:true}));
+      const capacity=page.locator('#productionCapacityPanel');
+      await activate(capacity.locator('summary',{hasText:'Remaining Work and Future Allocations'}));
+      await capacity.getByText(/Future coverage uses|No remaining work/).waitFor();
+      if(mobile) {
+        const employeeContext=await browser.newContext({...viewport,baseURL});
+        await employeeContext.request.post('/access',{data:{code:'phase-user'}});
+        const denied=await employeeContext.request.get('/admin/production-performance?from='+friday+'&to='+wednesday);
+        assert.equal(denied.status(),403);
+        const employeePage=await employeeContext.newPage();
+        employeePage.setDefaultTimeout(10000);
+        await employeePage.goto('/index.html');
+        const panel=employeePage.locator('#productionTracking');
+        await panel.locator('[data-employee]').selectOption({label:'Fixture Progress Employee'});
+        await panel.locator('[data-target]').selectOption(batch.id);
+        await panel.locator('summary',{hasText:'Manufacturing Requirements'}).tap();
+        const count=panel.locator('details').filter({has:employeePage.locator('summary',{hasText:/^Packaging · Counting/})}).last();
+        await count.locator('summary').tap();
+        await count.getByLabel('Approximate progress').selectOption('25');
+        await count.getByRole('button',{name:'Save Approximate Progress'}).tap();
+        await panel.locator('summary',{hasText:/^Packaging · Counting.*partial/}).waitFor();
+        const bag=panel.locator('details').filter({has:employeePage.locator('summary',{hasText:/^Packaging · Bagging/})}).last();
+        await bag.locator('summary').tap();
+        await bag.getByRole('button',{name:'Confirm Requirement Complete'}).tap();
+        await panel.locator('summary',{hasText:/^Packaging · Bagging.*completed/}).waitFor();
+        const refreshed=(await (await context.request.get('/admin/outstanding-production/batches/'+batch.id)).json()).progress;
+        assert.equal(refreshed.confirmed.count,1);
+        assert.ok(refreshed.requirements.find(row=>row.name.startsWith('Bagging')).completion.employeeId);
+        await panel.locator('summary',{hasText:/^Packaging · Bagging.*completed/}).tap();
+        await panel.getByRole('button',{name:'Correct Checklist Completion'}).tap();
+        await panel.locator('summary',{hasText:/^Packaging · Bagging.*ready/}).waitFor();
+        assert.equal((await (await context.request.get('/admin/outstanding-production/batches/'+batch.id)).json()).progress.confirmed.count,0);
+        await employeeContext.close();
+      }
       await context.close();
     }
-    console.log('Passed desktop drag handlers with working-day offsets and emulated iPhone Move Cook with downstream dates retained.');
+    console.log('Passed desktop and emulated iPhone production card, performance, scheduling, plus direct-touch employee partial progress, completion and correction.');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

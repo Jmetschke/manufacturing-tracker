@@ -1,8 +1,11 @@
 const { randomUUID, createHash } = require('node:crypto');
-const { uuid,batches } = require('./production-identity');
+const { uuid,batches,generatedTasks } = require('./production-identity');
 const { date,fail,text } = require('./production-requirement-config');
 const { centralDay,centralMidnight,nextDay } = require('./production-labor');
 const { KEYS } = require('./batch-checklist');
+const { calculateManufacturingProgress,measurementScope } = require('./manufacturing-progress');
+const { aggregatePerformance,aggregateRequirementPerformance } = require('./production-performance');
+const { batchInput } = require('./production-forecast-snapshots');
 
 const states=['not_started','ready','scheduled','in_progress','partial','completed','blocked','not_applicable','cancelled','closed','unresolved'];
 const terminal=new Set(['completed','not_applicable','cancelled','closed']);
@@ -20,7 +23,7 @@ function measures(line, allocations, today) {
 }
 
 module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,capacity,snapshots,
-  evidence,labor,requirements:profiles,requireAdmin,rescheduleGuard=async()=>{},clock=()=>new Date()}) {
+  evidence,labor,requirements:profiles,requireAdmin,rescheduleGuard=async()=>{},scheduleHistory=async()=>new Map(),setChecklist,readChecklistRevision,clock=()=>new Date()}) {
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_work_reviews (
       id TEXT PRIMARY KEY,batch_id TEXT NOT NULL,requirement_id TEXT NOT NULL,
@@ -32,9 +35,14 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     await runSql(`CREATE TABLE IF NOT EXISTS production_checklist_observations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,batch_id TEXT NOT NULL,step TEXT NOT NULL,
       checked INTEGER NOT NULL,calendar_revision TEXT NOT NULL,recorded_at TEXT NOT NULL)`);
+    const columns=await allSql('PRAGMA table_info(production_checklist_observations)');
+    if(!columns.some(column=>column.name==='employee_id')) {
+      try {await runSql('ALTER TABLE production_checklist_observations ADD COLUMN employee_id INTEGER');}
+      catch(error) {if(!/duplicate column/i.test(error.message))throw error;}
+    }
     await runSql('CREATE INDEX IF NOT EXISTS production_checklist_history ON production_checklist_observations(batch_id,step,id)');
   }
-  async function observeChecklist(previous,saved) {
+  async function observeChecklist(previous,saved,actor) {
     const before=new Map(batches(parseCalendar(previous?.tasks) || {}).map(entry=>[entry.batch.batch_id,entry.batch.checklist || {}]));
     const changed=[];
     for(const entry of batches(parseCalendar(saved.tasks))) {
@@ -49,7 +57,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const now=clock().toISOString();
     await withTransaction(async tx=>{
       for(const row of changed) await runSql(`INSERT INTO production_checklist_observations
-        (batch_id,step,checked,calendar_revision,recorded_at) VALUES (?,?,?,?,?)`,[...row,now],tx);
+        (batch_id,step,checked,calendar_revision,recorded_at,employee_id) VALUES (?,?,?,?,?,?)`,[...row,now,actor?.batchId===row[0]&&actor?.step===row[1]?actor.employeeId:null],tx);
     });
   }
   async function checklistEvidence(batchId,tx) {
@@ -59,11 +67,11 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
   }
   function completion(audited,checklist,observations,id) {
     if(!audited) return null;
-    if(terminal.has(audited.status)) return {status:audited.status,source:'manual review',
+    if(terminal.has(audited.status)) return {status:audited.status,source:audited.progressSource==='employee_report'?'employee report':'manual review',
       completedAt:audited.status==='completed'?audited.completedAt || audited.recordedAt:null,employeeId:audited.employeeId??null};
     if(!audited.checklistKey || !checklist?.[audited.checklistKey]) return null;
     const observed=observations.get(scopeKey(id,audited.checklistKey));
-    return {status:'completed',source:'reviewed checklist link',completedAt:observed?.checked?observed.recorded_at:null,employeeId:null};
+    return {status:'completed',source:'reviewed checklist link',completedAt:observed?.checked?observed.recorded_at:null,employeeId:observed?.checked?observed.employee_id??null:null};
   }
   function review(row) {return row?{...JSON.parse(row.payload),revision:row.revision,recordedAt:row.recorded_at}:null;}
   async function reviews(batchId,tx) {
@@ -111,6 +119,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       const forecast=byId.get(id), record=reviewMap.get(scopeKey(id,batchKey));
       const active=byBatch.get(id)||[];
       const lines=new Map((forecast?.estimate?.rows||[]).map(line=>[line.id,line]));
+      const forecastLineIds=new Set(lines.keys());
       for(const row of active) if(!lines.has(row.requirement_id)) lines.set(row.requirement_id,{id:row.requirement_id,name:'Earlier forecast requirement',phase:'Unclassified'});
       for(const row of events) if(row.batch_id===id && row.requirement_id!==batchKey && !lines.has(row.requirement_id)) {
         const prior=review(row);
@@ -122,7 +131,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         const assigned=active.filter(row=>row.requirement_id===line.id);
         const measurement=measures(line,assigned,dateNow);
         const needsReconciliation=assigned.some(row=>row.snapshot_id!==forecast?.snapshotId);
-        return { ...measurement,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
+        return { ...measurement,measurementScope:forecastLineIds.has(line.id)?measurementScope(line):null,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
           (assigned.length?'scheduled':'ready'),review:audited,completion:confirmed,progress:confirmed?.status==='completed'?100:audited?.progress??null,
           allocations:assigned,
           futureOnComplete:confirmed?.status==='completed' && assigned.some(row=>row.work_date>=dateNow),
@@ -134,7 +143,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       const marked=Boolean(record || requirements.some(req=>req.review));
       const tracked=Boolean(forecast?.snapshotId || active.length || marked);
       const historical=!tracked && (row.schedule_date<dateNow || !permanent);
-      const closed=terminal.has(record?.status) || (requirements.length>0 && requirements.every(req=>terminal.has(req.status)) && !forecast?.estimate?.pending?.length);
+      const closed=terminal.has(record?.status) || (requirements.length>0 && requirements.every(req=>terminal.has(req.status)&&!(req.review?.reworkSeconds>0)) && !forecast?.estimate?.pending?.length);
       const priority=record?.priority ?? Number(entry.batch.priority || 2);
       items.set(id,{id,permanent,name:entry.name,itemId:forecast?.itemId ?? null,brand:entry.type,
         cookDate:row.schedule_date,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? null,
@@ -144,6 +153,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         status:record?.status || (historical?'unresolved':closed?'completed':'ready'),
         forecastStatus:!forecast?.estimate?'missing':forecast.stale?'stale':forecast.estimate.totalLaborSeconds==null?'incomplete':'complete',
         pending:forecast?.estimate?.pending || [],historical,closed,priority,target:record?.target || null,review:record,
+        generatedTaskIds:generatedTasks(parseCalendar(row.tasks)||{}).filter(({task})=>task.batch_id===id).map(({task})=>task.batch_task_id),
         checklist:{checked,total:KEYS.length,steps:entry.batch.checklist || {}},requirements,missingCalendar:Boolean(missingCalendar),
         warnings:[...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
           ...(!permanent?['This legacy batch needs a permanent calendar identity before it can be scheduled or reviewed here.']:[]),
@@ -155,6 +165,75 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       item.forecastStatus='unresolved';item.duplicate=true;
     }
     return [...items.values()];
+  }
+
+  function linkedQuantities(batch,output) {
+    const quantities={};
+    for(const req of batch.requirements) {
+      const link=req.review?.outputLink;
+      if(!link)continue;
+      const groups=(output?.groups||[]).filter(row=>row.batch_task_id===link.taskId&&row.basis===link.basis);
+      if(groups.length===1&&!groups[0].possibleDuplicates) quantities[req.id]={confirmed:true,basis:req.laborBasis,
+        completed:groups[0].accepted*link.factor,source:'linked_output',recordedAt:groups[0].recorded_at??null};
+    }
+    return quantities;
+  }
+
+  async function progressSummaries(rows) {
+    const batches=rows.filter(row=>row.permanent&&!row.duplicate);
+    const ids=batches.map(row=>row.id);
+    if(!ids.length)return new Map();
+    const [history,actual,journal,outputs]=await Promise.all([
+      snapshots.progressHistory?.(batches.map(row=>({id:row.id,state:row.missingCalendar?null:
+        batchInput({id:row.id,item_id:row.itemId,units:row.quantity}).state})))||
+        Promise.all(batches.map(async row=>[row.id,(await snapshots.history(row.id)).snapshots])).then(entries=>new Map(entries)),
+      labor.batchActuals?.(ids,batches)||Promise.all(batches.map(async row=>[row.id,await labor.batchActual(row.id,row.itemId)])).then(entries=>new Map(entries)),
+      scheduleHistory(ids),evidence.progressOutput?.(ids)||new Map()
+    ]);
+    return new Map(batches.map(batch=>[batch.id,calculateManufacturingProgress({batch,snapshots:history.get(batch.id),
+      actual:actual.get(batch.id),output:outputs.get(batch.id),reviewedQuantities:linkedQuantities(batch,outputs.get(batch.id)),
+      schedule:journal.get(batch.id),today:centralDay(clock())})]));
+  }
+
+  async function performance(query={}) {
+    const from=date(query.from,false),to=date(query.to,false);
+    if(from>to||Date.parse(to)-Date.parse(from)>366*86400000)throw fail('Choose a date range of up to one year.');
+    const page=Number(query.page||1);
+    if(!Number.isSafeInteger(page)||page<1)throw fail('Choose a valid page.');
+    const contains=(value,filter)=>String(value??'').toLowerCase().includes(String(filter??'').trim().toLowerCase());
+    const eligible=(await catalog()).filter(row=>row.permanent&&row.cookDate>=from&&row.cookDate<=to&&
+      contains(row.name,query.product)&&(!query.brand||row.brand===query.brand)&&contains(row.id,query.batch)&&
+      (!query.phase&&!query.requirement||row.requirements.some(req=>(!query.phase||req.phase===query.phase)&&contains(req.name,query.requirement))));
+    const rows=[...(await progressSummaries(eligible)).values()].filter(model=>
+      (!query.status||model.classification===query.status)&&(!query.version||String(model.currentForecast?.version)===String(query.version)))
+      .sort((a,b)=>b.schedule.observedCookDate.localeCompare(a.schedule.observedCookDate)||a.batchId.localeCompare(b.batchId));
+    return {total:rows.length,page,rows:rows.slice((page-1)*20,page*20),groups:aggregatePerformance(rows),
+      coverage:{eligible:rows.filter(row=>row.finalizedComplete).length,completed:rows.filter(row=>row.classification==='completed').length}};
+  }
+
+  async function requirementPerformance(query) {
+    const page=await performance(query);
+    const completed=page.rows.filter(row=>row.finalizedComplete);
+    const detailed=[];
+    for(let start=0;start<completed.length;start+=4) {
+      const slice=completed.slice(start,start+4);
+      const loaded=await Promise.all(slice.map(async model=>(await details(model.batchId)).progress));
+      detailed.push(...loaded);
+    }
+    return {page:page.page,eligibleBatches:completed.length,rows:aggregateRequirementPerformance(detailed,query.phase,query.requirement)};
+  }
+
+  async function planning(from,to) {
+    date(from,false); date(to,false);
+    if(from>to||Date.parse(to)-Date.parse(from)>42*86400000)throw fail('Choose up to six weeks.');
+    const rows=(await catalog()).filter(row=>!row.historical&&(!row.closed||row.requirements.some(req=>req.review?.reworkSeconds>0||
+      req.allocations.some(entry=>entry.work_date>=from&&entry.work_date<=to)))&&
+      (row.cookDate<=to||row.requirements.some(req=>req.allocations.some(entry=>entry.work_date>=from&&entry.work_date<=to))));
+    return [...(await progressSummaries(rows)).values()].map(model=>({batchId:model.batchId,product:model.product,
+      cookDate:model.schedule.cookDate,pending:model.schedule.pending,originalSeconds:model.originalForecast?.seconds??null,
+      forecastSeconds:model.currentForecast?.seconds??null,remaining:model.remaining,
+      requirements:model.requirements.map(({id,name,futureSeconds,coveredSeconds,gapSeconds,excessAllocationSeconds,remaining})=>
+        ({id,name,futureSeconds,coveredSeconds,gapSeconds,excessAllocationSeconds,remaining}))}));
   }
 
   async function board(query={}) {
@@ -181,7 +260,17 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     });
     match.sort((a,b)=>a.priority-b.priority || Number(b.requirements.some(r=>r.overdue))-Number(a.requirements.some(r=>r.overdue)) ||
       (a.target||'9999').localeCompare(b.target||'9999') || a.cookDate.localeCompare(b.cookDate));
-    return {total:match.length,page,pageSize:20,rows:match.slice((page-1)*20,page*20)};
+    const summary=await progressSummaries(query.progress?match:match.slice((page-1)*20,page*20));
+    const filtered=query.progress?match.filter(row=>{
+      const progress=summary.get(row.id);
+      if(!progress)return false;
+      return {overrun:progress.variance.actualOverApprovedSeconds>0||progress.variance.projectedVariance>0,
+        exceeded:progress.variance.actualOverApprovedSeconds>0,
+        confirmation:progress.expected.milestones.some(step=>step.needsConfirmation),
+        incomplete:!progress.remaining.complete,overdue:progress.schedule.overdueCook||progress.variance.overdueRequirementIds.length>0,
+        completed:progress.classification==='completed',closed:progress.classification==='administrative_or_unresolved_closure'}[query.progress];
+    }):match;
+    return {total:filtered.length,page,pageSize:20,rows:filtered.slice((page-1)*20,page*20).map(row=>({...row,progress:summary.get(row.id)}))};
   }
   async function rescheduleReviewVersion(id,tx) {
     return digest((await reviews(id,tx)).map(row=>[row.requirement_id,row.revision]).sort());
@@ -201,11 +290,13 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       currentPreview=await profiles.forecastPreview(latest.profile_version_id,{batchQuantity:history.batch.quantity,
         apply:latest.estimate.apply,skip:latest.estimate.skip,occurrences:latest.estimate.occurrences}).catch(()=>null);
     }
-    let actual=null,output=null, evidenceWarning=null;
+    let actual=null,output=null, attribution=null,evidenceWarning=null;
     if(batch.itemId) {
-      const data=await Promise.allSettled([labor.batchActual(id,batch.itemId),evidence.output(id)]);
+      const data=await Promise.allSettled([labor.batchActual(id,batch.itemId),evidence.output(id),evidence.attributedBatch?.(id,true),labor.batchPhaseActual?.(id)]);
       actual=data[0].status==='fulfilled'?data[0].value:null;
       output=data[1].status==='fulfilled'?data[1].value:null;
+      attribution=data[2].status==='fulfilled'?data[2].value:null;
+      if(data[3].status==='fulfilled'&&data[3].value)attribution={...attribution,phase:data[3].value};
       if(data.some(row=>row.status==='rejected')) evidenceWarning='Some actual labor or output evidence could not be retrieved.';
     }
     const original=history.snapshots.at(-1),latest=history.snapshots[0];
@@ -216,7 +307,10 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       return {id,name:b?.name||a.name,original:a?.laborSeconds??null,latest:b?.laborSeconds??null,
         change:!a?'added':!b?'removed':a.laborBasis!==b.laborBasis?'basis changed':a.laborSeconds!==b.laborSeconds?'estimate changed':'unchanged'};
     });
+    const [journal,grouped]=await Promise.all([scheduleHistory([id]),evidence.progressOutput?.([id])||new Map()]);
+    const schedule=journal.get(id)||[];
     return {batch,history:history.snapshots,currentPreview,actual,output,evidenceWarning,reconciliation,
+      progress:calculateManufacturingProgress({batch,snapshots:history.snapshots,actual,output,attribution,reviewedQuantities:linkedQuantities(batch,grouped.get(id)),schedule,today:centralDay(clock())}),
       reviews:(await allSql('SELECT * FROM production_work_reviews WHERE batch_id=? ORDER BY recorded_at DESC,revision DESC LIMIT 100',[id])).map(row=>({requirementId:row.requirement_id,...review(row)}))};
   }
 
@@ -272,6 +366,32 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     if(checklistKey && (requirement===batchKey || !KEYS.includes(checklistKey))) throw fail('Choose a checklist step for an individual requirement.');
     const progress=body.progress ?? null;
     if(progress!=null && (requirement===batchKey || ![0,25,50,75].includes(progress))) throw fail('Choose an approximate progress milestone. Confirm completion separately.');
+    const setupComplete=body.setupComplete??null, reworkSeconds=body.reworkSeconds??null;
+    const reviewedRemainingSeconds=body.reviewedRemainingSeconds??null;
+    if(reviewedRemainingSeconds!==null && (!line?.measurementScope||!text(body.evidence,1000)||
+      typeof reviewedRemainingSeconds!=='number'||!Number.isFinite(reviewedRemainingSeconds)||reviewedRemainingSeconds<0||
+      line.forecast==null||reviewedRemainingSeconds>line.forecast*3600||['not_started','completed'].includes(body.status)))
+      throw fail('Enter a reviewed remaining estimate within the requirement forecast and cite its progress evidence.');
+    if(setupComplete!==null && (requirement===batchKey||typeof setupComplete!=='boolean') ||
+       reworkSeconds!==null && (requirement===batchKey||typeof reworkSeconds!=='number'||!Number.isFinite(reworkSeconds)||reworkSeconds<0||reworkSeconds>360000000))
+      throw fail('Enter valid reviewed setup or additional labor.');
+    let quantityEvidence=null,outputLink=null;
+    if(body.quantityEvidence!=null || body.outputLink!=null) {
+      if(!line?.measurementScope||!text(body.evidence,1000)||body.quantityEvidence&&body.outputLink)
+        throw fail('Supply a current requirement and a review reference for one quantity evidence source.');
+      if(body.quantityEvidence) {
+        const {completed,basis}=body.quantityEvidence;
+        if(typeof completed!=='number'||!Number.isFinite(completed)||completed<0||completed>1e12||basis!==line.laborBasis||
+           basis==='occurrence'&&!Number.isSafeInteger(completed)) throw fail('Enter a compatible reviewed labor quantity.');
+        quantityEvidence={completed,basis,confirmed:true,source:'administrative_review'};
+      } else {
+        const {taskId,basis,factor}=body.outputLink;
+        if(!batch.generatedTaskIds.includes(taskId)||typeof basis!=='string'||!basis.trim()||basis.length>60||
+           typeof factor!=='number'||!Number.isFinite(factor)||factor<=0||factor>1e12||line.laborBasis==='occurrence'||basis.trim()===line.laborBasis&&factor!==1)
+          throw fail('Choose a linked generated task and compatible reviewed output conversion.');
+        outputLink={taskId,basis:basis.trim(),factor};
+      }
+    }
     const employeeId=body.employeeId ?? null;
     if(employeeId!=null && (body.status!=='completed'||!Number.isSafeInteger(employeeId)||employeeId<1)) throw fail('Choose a known employee for a completed requirement.');
     const completedAt=body.completedAt || null;
@@ -297,6 +417,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       if(checklistKey && [...current].some(([other,record])=>other!==requirement && record.checklistKey===checklistKey)) {
         throw fail('This checklist step is already explicitly assigned to another requirement.',409);
       }
+      if(outputLink && [...current].some(([other,record])=>other!==requirement&&record.outputLink?.taskId===outputLink.taskId&&record.outputLink.basis===outputLink.basis))
+        throw fail('That output evidence is already associated with another requirement.',409);
       if(employeeId!=null && !await getSql('SELECT id FROM employee_choices WHERE id=?',[employeeId],tx)) throw fail('The completion employee could not be found.');
       const revision=current.get(requirement)?.revision || 0;
       if(revision!==body.revision) throw fail('This review changed. Reload before saving.',409);
@@ -320,7 +442,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       }
       const value={status:body.status,reason,priority,target,dependencies,name:line?.name,phase:line?.phase,
         evidence:text(body.evidence,1000),disposition:body.disposition || null,affectedAllocations:closing?future.map(row=>row.allocation_id):[],
-        checklistKey,progress:body.status==='completed'?100:progress,employeeId,completedAt:body.status==='completed'?completedAt||now:null,
+        checklistKey,setupComplete,reworkSeconds,reviewedRemainingSeconds,quantityEvidence,outputLink,measurementScope:line?.measurementScope??null,
+        progressSource:'administrative_review',progress:body.status==='completed'?100:progress,employeeId,completedAt:body.status==='completed'?completedAt||now:null,
         batchMetadata:{name:batch.name,cookDate:batch.cookDate,brand:batch.brand,quantity:batch.quantity}};
       await runSql('INSERT INTO production_work_reviews VALUES (?,?,?,?,?,?,?,?)',
         [randomUUID(),id,requirement,revision+1,body.requestId,key,now,JSON.stringify(value)],tx);
@@ -361,6 +484,61 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return capacity.allocation(body);
   }
 
+  async function employeeProgress(id) {
+    const batch=await findBatch(id);
+    if(batch.duplicate||batch.missingCalendar||batch.forecastStatus==='stale')throw fail('This batch needs administrative review.',409);
+    return {id:batch.id,product:batch.name,cookDate:batch.cookDate,closed:batch.closed,calendarRevision:await readChecklistRevision?.(batch.cookDate),
+      rows:batch.requirements.map(row=>({id:row.id,name:row.name,phase:row.phase,status:row.status,progress:row.progress,
+        revision:row.review?.revision??0,checklistKey:row.review?.checklistKey??null,
+        editable:Boolean(row.measurementScope)&&(!batch.closed&&!terminal.has(row.status)||row.completion?.source==='reviewed checklist link')}))};
+  }
+
+  async function saveEmployeeProgress(id,body) {
+    if(!uuid(body.requestId)||!Number.isSafeInteger(body.employeeId)||body.employeeId<1||
+        ![0,25,50,75,100].includes(body.progress))throw fail('Select an employee and a progress milestone.');
+    if(!await getSql('SELECT id FROM employee_choices WHERE id=? AND active=1',[body.employeeId]))throw fail('Select an active employee.');
+    const key=digest([id,'employee',body]);
+    const replay=await getSql('SELECT * FROM production_work_reviews WHERE request_id=?',[body.requestId]);
+    if(replay) {
+      if(replay.digest!==key)throw fail('This request ID has already been used.',409);
+      return employeeProgress(id);
+    }
+    const batch=await findBatch(id), line=batch.requirements.find(row=>row.id===body.requirementId);
+    if(batch.duplicate||batch.missingCalendar||batch.forecastStatus==='stale'||terminal.has(batch.review?.status)||!line?.measurementScope)
+      throw fail('This batch or requirement needs administrative review.',409);
+    const previous=line.review;
+    if(previous?.measurementScope&&previous.measurementScope!==line.measurementScope)throw fail('This requirement changed. Ask an administrator to reconcile its progress.',409);
+    if(previous?.checklistKey && (body.progress===100 || body.reopen===true)) {
+      if(!setChecklist||body.revision!==(previous.revision||0)||batch.closed&&body.reopen!==true||
+          body.reopen===true&&line.completion?.source!=='reviewed checklist link' ||
+          terminal.has(previous.status))throw fail('Reload the current checklist relationship before editing.',409);
+      await rescheduleGuard(id);
+      const saved=await setChecklist(batch,previous.checklistKey,body.reopen!==true,body.employeeId,body.requestId,body.calendarRevision);
+      return {...await employeeProgress(id),checklistEvidencePending:saved.checklistEvidencePending===true};
+    }
+    if(batch.closed||terminal.has(line.status)||body.reopen===true)throw fail('An administrator must review reopening this requirement.',409);
+    await withTransaction(async tx=>{
+      const prior=await getSql('SELECT * FROM production_work_reviews WHERE request_id=?',[body.requestId],tx);
+      if(prior) {
+        if(prior.digest!==key)throw fail('This request ID has already been used.',409);
+        return;
+      }
+      await rescheduleGuard(id,tx);
+      const current=reviewedMap(await reviews(id,tx)).get(line.id);
+      const revision=current?.revision??0;
+      if(body.revision!==revision)throw fail('This progress changed. Reload before saving.',409);
+      const now=clock().toISOString();
+      const status=body.progress===100?'completed':body.progress===0?'not_started':'partial';
+      const value={...current,status,reason:'Employee production progress',name:line.name,phase:line.phase,
+        progress:body.progress,progressSource:'employee_report',measurementScope:line.measurementScope,
+        employeeId:body.employeeId,completedAt:status==='completed'?now:null,
+        batchMetadata:{name:batch.name,cookDate:batch.cookDate,brand:batch.brand,quantity:batch.quantity}};
+      await runSql('INSERT INTO production_work_reviews VALUES (?,?,?,?,?,?,?,?)',
+        [randomUUID(),id,line.id,revision+1,body.requestId,key,now,JSON.stringify(value)],tx);
+    });
+    return employeeProgress(id);
+  }
+
   async function schedule(rawDate,employeeId=null,employee=false) {
     const day=date(rawDate,false);
     const [rows,people]=await Promise.all([catalog(),allSql('SELECT id,name FROM employee_choices')]);
@@ -369,11 +547,21 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     for(const batch of rows) for(const req of batch.requirements) for(const allocation of req.allocations) {
       if(allocation.work_date!==day || (employee && allocation.employee_id!=null && allocation.employee_id!==employeeId)) continue;
       published.push({id:allocation.allocation_id,batchId:batch.id,itemId:batch.itemId,product:batch.name,cookDate:batch.cookDate,workDate:day,
-        requirement:req.name,phase:req.phase,status:batch.closed?'closed':req.status,hours:allocation.minutes/60,
+        requirementId:req.id,requirement:req.name,phase:req.phase,status:req.status,hours:allocation.minutes/60,
         employee:names.get(allocation.employee_id) || (allocation.employee_id?'Unresolved employee':null),
         warning:!employee && (req.needsReconciliation||batch.forecastStatus==='stale')?'Forecast reconciliation required':null});
     }
-    return published;
+    const selected=new Set(published.map(row=>row.batchId));
+    const summary=await progressSummaries(rows.filter(row=>selected.has(row.id)));
+    return published.map(row=>{
+      const model=summary.get(row.batchId);
+      const step=model?.requirements.find(record=>record.id===row.requirementId);
+      return {...row,cookDate:model?.schedule.pending?null:row.cookDate,overdue:step?.overdue??false,planning:!model?null:{
+        cookDate:model.schedule.cookDate,originalCookDate:model.schedule.originalCookDate,pending:model.schedule.pending,
+        finalizedSeconds:model.expected.actualSeconds,expectedFraction:model.expected.laborFraction,
+        remainingSeconds:step?.remaining.uncertain?null:step?.remaining.seconds??null,
+        warning:step?.remaining.uncertain||!model.currentForecast||model.scopeChanges?'Some forecast or progress information needs review.':null}};
+    });
   }
   async function overview(rawFrom,rawTo) {
     const from=date(rawFrom,false),to=date(rawTo,false);
@@ -410,6 +598,9 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     };
     const root='/admin/outstanding-production';
     app.get(root,wrap(true,req=>board(req.query)));
+    app.get('/admin/production-performance',wrap(true,req=>performance(req.query)));
+    app.get('/admin/production-performance/requirements',wrap(true,req=>requirementPerformance(req.query)));
+    app.get('/admin/production-performance/planning',wrap(true,req=>planning(req.query.from,req.query.to)));
     app.get(root+'/overview',wrap(true,req=>overview(req.query.from,req.query.to)));
     app.get(root+'/schedule',wrap(true,req=>schedule(req.query.date)));
     app.get(root+'/batches/:id',wrap(true,async req=>{
@@ -425,12 +616,14 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     app.post(root+'/batches/:id/review',wrap(true,req=>saveReview(req.params.id,req.body || {})));
     app.post(root+'/allocations/preview',wrap(true,req=>allocationPreview(req.body || {})));
     app.post(root+'/allocations',wrap(true,req=>saveAllocation(req.body || {})));
+    app.get('/production-progress/:id',wrap(false,req=>employeeProgress(req.params.id)));
+    app.post('/production-progress/:id',wrap(false,req=>saveEmployeeProgress(req.params.id,req.body||{})));
     app.get('/production-scheduled-work',wrap(false,req=>{
       const employee=Number(req.query.employee);
       if(req.query.employee && (!Number.isSafeInteger(employee)||employee<1)) throw fail('Choose an employee.');
       return schedule(req.query.date,employee || null,true);
     }));
   }
-  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,observeChecklist};
+  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress};
 };
 module.exports.measures=measures;

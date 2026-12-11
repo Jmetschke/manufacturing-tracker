@@ -68,6 +68,23 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     return records.map(snapshot);
   }
 
+  async function progressHistory(batches) {
+    const result=new Map();
+    for(let offset=0;offset<batches.length;offset+=150) {
+      const group=batches.slice(offset,offset+150);
+      const states=new Map(group.map(batch=>[batch.id,batch.state]));
+      const rows=await allSql(`SELECT * FROM production_forecast_snapshots WHERE batch_id IN
+        (${group.map(()=>'?').join(',')}) ORDER BY batch_id,revision DESC`,group.map(batch=>batch.id));
+      for(const row of rows) {
+        const record=snapshot(row);
+        record.reviewNeeded=!states.get(row.batch_id)||states.get(row.batch_id)!==record.batch.state;
+        if(!result.has(row.batch_id))result.set(row.batch_id,[]);
+        result.get(row.batch_id).push(record);
+      }
+    }
+    return result;
+  }
+
   async function save(batchId, body) {
     if (!uuid(batchId) || !uuid(body.requestId)) throw fail('Choose a batch and a valid request ID.');
     const requestHash = digest([batchId,body]);
@@ -119,6 +136,6 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     route('post','/batches/:batch',req => save(req.params.batch,req.body || {}));
   }
 
-  return { initialize, register, batchById, batches, history, latestFor, save };
+  return { initialize, register, batchById, batches, history, progressHistory, latestFor, save };
 };
 module.exports.batchInput = batchInput;

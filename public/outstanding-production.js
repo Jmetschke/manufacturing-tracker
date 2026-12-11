@@ -73,6 +73,20 @@ window.OutstandingProduction=(()=>{
     const employee=req?input(fields,'Completed by (optional)','select',[['','Unknown'],...people.map(person=>[person.id,person.name])],
       prior?.employeeId):null;
     const timestamp=req?input(fields,'Completion timestamp in UTC (optional)','text',null,prior?.completedAt):null;
+    const setup=req?input(fields,'Fixed setup status','select',[['','Unknown'],['yes','Confirmed complete'],['no','Confirmed unfinished']],
+      prior?.setupComplete==null?'':prior.setupComplete?'yes':'no'):null;
+    const rework=req?input(fields,'Reviewed additional or rework person-hours','number',null,prior?.reworkSeconds==null?'':prior.reworkSeconds/3600):null;
+    if(rework){rework.min=0;rework.step='any';}
+    const reviewedRemaining=req?input(fields,'Remaining person-hours supported by reviewed evidence','number',null,
+      prior?.reviewedRemainingSeconds==null?'':prior.reviewedRemainingSeconds/3600):null;
+    if(reviewedRemaining){reviewedRemaining.min=0;reviewedRemaining.step='any';}
+    const reviewedQuantity=req?.laborBasis?input(fields,'Reviewed completed '+req.laborBasis,'number',null,prior?.quantityEvidence?.completed):null;
+    if(reviewedQuantity){reviewedQuantity.min=0;reviewedQuantity.step='any';}
+    const linkedTask=req?.laborBasis&&batch.generatedTaskIds?.length?input(fields,'Reviewed output task link','select',
+      [['','No output link'],...batch.generatedTaskIds.map(id=>[id,id])],prior?.outputLink?.taskId):null;
+    const outputBasis=linkedTask?input(fields,'Output measurement basis','text',null,prior?.outputLink?.basis):null;
+    const factor=linkedTask?input(fields,'Approved labor units per output unit','number',null,prior?.outputLink?.factor):null;
+    if(factor)factor.step='any';
     if(req) wrap.append(node('p','Use a checklist link only when the step establishes completion of this exact requirement. Confirm 100% through the completion status. The optional timestamp uses YYYY-MM-DDTHH:mm:ss.sssZ.'));
     const priority=req?null:input(fields,'Operational priority','select',[[1,'1 · High'],[2,'2 · Normal'],[3,'3 · Low']],batch.priority);
     const target=req?null:input(fields,'Target completion date','date',null,batch.target);
@@ -92,6 +106,11 @@ window.OutstandingProduction=(()=>{
         status:state.value,reason:reason.value,evidence:evidence.value,priority:priority?Number(priority.value):null,
         target:target?.value||null,dependencies:prerequisites.filter(row=>row.selected.checked).map(row=>({id:row.candidate.id,waitHours:row.wait.valueAsNumber})),
         checklistKey:checklist?.value||null,progress:progress?.value ? Number(progress.value):null,
+        setupComplete:setup?.value?setup.value==='yes':null,
+        reworkSeconds:rework?.value?rework.valueAsNumber*3600:null,
+        reviewedRemainingSeconds:reviewedRemaining?.value?reviewedRemaining.valueAsNumber*3600:null,
+        quantityEvidence:reviewedQuantity?.value?{basis:req.laborBasis,completed:reviewedQuantity.valueAsNumber}:null,
+        outputLink:linkedTask?.value?{taskId:linkedTask.value,basis:outputBasis.value,factor:factor.valueAsNumber}:null,
         employeeId:state.value==='completed' && employee?.value ? Number(employee.value):null,
         completedAt:state.value==='completed' ? timestamp?.value.trim()||null : null,
         futureToken:future?.token,disposition:disposition?.value||null});
@@ -165,6 +184,10 @@ window.OutstandingProduction=(()=>{
     }
     if(model.output?.groups.length)container.append(list(model.output.groups.map(row=>'Output · '+(row.phase||row.batch_task_id||'Batch')+
       ' · '+row.accepted+' accepted / '+row.rejected+' rejected · '+row.basis)));
+    if(model.progress && globalThis.ProductionProgress) {
+      const section=details('Manufacturing Progress');
+      section.append(ProductionProgress.render(model.progress));container.append(section);
+    }
     const forecasts=details('Forecast and Review History');
     forecasts.append(list(model.history.map((row,index)=>'Revision '+row.revision+(index===model.history.length-1?' · Original':'')+' · '+
       hours(row.estimate.totalLaborSeconds==null?null:row.estimate.totalLaborSeconds/3600)+' · '+row.purpose)),
@@ -205,6 +228,9 @@ window.OutstandingProduction=(()=>{
       ['phase','Phase','select',[['','All phases'],...['Cooking','Processing','Packaging','Other or Unclassified'].map(value=>[value,value])]],
       ['status','Status','select',[['','All statuses'],...statuses.map(value=>[value,label(value)])]],
       ['allocation','Allocation review','select',[['','All'],['unallocated','Unallocated'],['partial','Partially allocated'],['overdue','Overdue'],['review','Needs reconciliation']]],
+      ['progress','Progress filter','select',[['','All'],['overrun','Potential labor overrun'],['exceeded','Forecast exceeded'],
+        ['confirmation','Progress confirmation required'],['incomplete','Remaining estimate incomplete'],['overdue','Currently overdue'],
+        ['completed','Confirmed completion'],['closed','Administrative closure']]],
       ['forecast','Forecast','select',[['','All'],['complete','Complete'],['incomplete','Incomplete'],['missing','Missing'],['stale','Stale']]],
       ['priority','Priority','select',[['','All'],[1,'High'],[2,'Normal'],[3,'Low']]],
       ['scope','Work scope','select',[['active','Active work'],['historical','Historical · completion unresolved'],['closed','Closed or completed'],['all','All']]]
@@ -225,6 +251,10 @@ window.OutstandingProduction=(()=>{
           const body=node('div');
           item.append(node('p','Priority '+batch.priority+' · '+batch.requirements.filter(row=>!['completed','closed','not_applicable'].includes(row.status)).length+
             ' open requirements · '+hours(batch.knownForecast)+' full forecast'),body);
+          if(batch.progress && globalThis.ProductionProgress)item.insertBefore(node('p',ProductionProgress.summary(batch.progress)+
+            ' · Full unfinished '+ProductionProgress.hours(batch.progress.remaining.fullUnfinishedSeconds)+' · Future '+
+            ProductionProgress.hours(batch.progress.requirements.reduce((sum,row)=>sum+row.futureSeconds,0))+' · Unallocated '+
+            hours(batch.requirements.some(row=>row.unallocated==null)?null:batch.requirements.reduce((sum,row)=>sum+row.unallocated,0))),body);
           if(!batch.permanent) body.append(list(batch.warnings));
           item.addEventListener('toggle',async()=>{
             if(!item.open||body.children.length)return;
@@ -284,8 +314,15 @@ window.OutstandingProduction=(()=>{
         const rows=await request(root+'/schedule?'+new URLSearchParams({date:selected.value}));
         if(id!==sequence)return;
         results.replaceChildren();
-        for(const row of rows)results.append(button(row.product+' · '+row.requirement,()=>original({id:row.batchId,cookDate:row.cookDate}),message),
-          node('p',row.phase+' · '+hours(row.hours)+' · '+(row.employee||'Open labor')+' · '+label(row.status)+(row.warning?' · '+row.warning:'')));
+        for(const row of rows) {
+          results.append(button(row.product+' · '+row.requirement,()=>{if(row.cookDate)return original({id:row.batchId,cookDate:row.cookDate});},message),
+            node('p',row.phase+' · '+hours(row.hours)+' · '+(row.employee||'Open labor')+' · '+label(row.status)+(row.warning?' · '+row.warning:'')));
+          const info=row.planning,format=globalThis.ProductionProgress;
+          if(info&&format)results.append(node('p','Original cook '+info.originalCookDate+
+            (info.pending?' · Schedule pending':' · Current cook '+info.cookDate)+' · Finalized batch labor '+format.hours(info.finalizedSeconds)+
+            ' · Expected '+format.pct(info.expectedFraction)+' · Requirement remaining '+format.hours(info.remainingSeconds)+
+            (row.overdue?' · Overdue':'')+(info.warning?' · '+info.warning:'')));
+        }
         if(!rows.length)results.append(node('p','No independent manufacturing allocations on this date.'));
       }catch(error){if(id===sequence)message.textContent=error.message;}
     };

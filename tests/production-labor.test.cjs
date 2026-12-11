@@ -169,3 +169,18 @@ test('optional phase boundaries persist and exclude paused time', async t => {
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM production_activity_events WHERE action = 'phase'").get().count, 3);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM production_labor_sessions').get().count, 1);
 });
+
+test('Phase 12 fixture A: simultaneous employees sum finalized person-hours and preserve provisional eligibility',async t=>{
+  const {db,service,batchA,command,setTime}=await fixture(t);
+  db.exec("INSERT INTO employee_choices VALUES(3,'Sam',1),(4,'Lee',1)");
+  const workers=await Promise.all([1,2,3].map(employee_id=>service.transition(command('start',null,{employee_id,item_id:1,batch_id:batchA,phase:'cooking'}))));
+  setTime('2026-12-09T17:00:00.000Z');
+  assert.equal((await service.batchActual(batchA,1)).provisional,6*3600000);
+  await Promise.all(workers.map(({session},index)=>service.transition(command('finish',session,{employee_id:index+1}))));
+  const result=await service.batchActual(batchA,1);
+  assert.equal(result.finalized,6*3600000);
+  assert.equal(result.provisional,null);
+  assert.equal((await service.batchPhaseActual(batchA)).cooking,6*3600000);
+  db.prepare("UPDATE production_labor_sessions SET review_status='pending' WHERE employee_id=3").run();
+  assert.equal((await service.batchActual(batchA,1)).finalized,4*3600000);
+});

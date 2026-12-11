@@ -285,6 +285,23 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
       return result;
     });
   }
+  async function historyFor(ids) {
+    const result=new Map();
+    for(let index=0;index<ids.length;index+=200) {
+      const chunk=ids.slice(index,index+200);
+      const rows=await allSql(`SELECT id,batch_id,status,payload,result,recorded_at FROM production_reschedules
+        WHERE batch_id IN (${chunk.map(()=>'?').join(',')}) ORDER BY recorded_at,rowid`,chunk);
+      for(const row of rows) {
+        const plan=JSON.parse(row.payload);
+        const outcomes=row.result?JSON.parse(row.result):null;
+        if(!result.has(row.batch_id))result.set(row.batch_id,[]);
+        result.get(row.batch_id).push({id:row.id,source:plan.source,target:plan.target,status:row.status,recordedAt:row.recorded_at,
+          changes:plan.actions.map(change=>({requirementId:change.row.requirement_id,from:change.row.work_date,to:outcomes?.reconciled?change.row.work_date:change.proposed,proposed:change.proposed})),
+          mirrorPending:outcomes?.mirrorPending===true,reconciled:outcomes?.reconciled===true});
+      }
+    }
+    return result;
+  }
   async function history(id) {
     if(!uuid(id))throw fail('Choose a production batch.');
     return (await allSql('SELECT id,status,payload,result,recorded_at FROM production_reschedules WHERE batch_id=? ORDER BY recorded_at DESC,rowid DESC',[id]))
@@ -307,6 +324,6 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
     route('post','/reconcile/:id',req=>reconcile(req.params.id,req.body||{}));
     route('get','/history/:id',req=>history(req.params.id));
   }
-  return {initialize,register,pendingGuard,makePlan,execute,retry,history};
+  return {initialize,register,pendingGuard,makePlan,execute,retry,history,historyFor};
 };
 module.exports.translatedDate=translatedDate;

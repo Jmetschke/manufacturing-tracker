@@ -247,6 +247,7 @@ window.ProductionCardForecasts = (() => {
     },output),output);
   }
   function append(parent,batch) {
+    globalThis.ProductionProgress?.card(parent,batch);
     const pane = disclosure('Labor Forecast');
     parent.append(pane);
     if (!batch.batch_id) {

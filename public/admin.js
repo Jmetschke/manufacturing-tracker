@@ -2551,6 +2551,8 @@ function showAdminTab(tabName, context) {
   if (tabName === "productionCapacity") ProductionCapacity.open(context?.date);
   document.getElementById("outstandingProductionPanel")?.classList.toggle("active", tabName === "outstandingProduction");
   if (tabName === "outstandingProduction") OutstandingProduction.open();
+  document.getElementById("productionPerformancePanel")?.classList.toggle("active",tabName === "productionPerformance");
+  if (tabName === "productionPerformance") ProductionProgress.performance();
   if (tabName === "productionRequirements") ProductionRequirements.open(context?.itemId, context?.taskId);
   clearAdminPrintModes();
 
@@ -2571,6 +2573,7 @@ function showAdminTab(tabName, context) {
       (tabName === "productionReadiness" && button.textContent === "Production Data Readiness") ||
       (tabName === "employeeAvailability" && button.textContent === "Employee Availability") ||
       (tabName === "productionCapacity" && button.textContent === "Production Capacity") ||
+      (tabName === "productionPerformance" && button.textContent === "Production Performance") ||
       (tabName === "outstandingProduction" && button.textContent === "Outstanding Production") ||
       (tabName === "productionRequirements" && button.textContent === "Production Requirements") ||
       (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
@@ -7035,6 +7038,7 @@ if (window.matchMedia) {
 }
 
 function getActiveAdminTabName() {
+  if (document.getElementById("productionPerformancePanel")?.classList.contains("active")) return "productionPerformance";
   if (document.getElementById("outstandingProductionPanel")?.classList.contains("active")) return "outstandingProduction";
   if (document.getElementById("employeeAvailabilityPanel")?.classList.contains("active")) return "employeeAvailability";
   if (document.getElementById("productionCapacityPanel")?.classList.contains("active")) return "productionCapacity";
@@ -7057,6 +7061,7 @@ async function loadActiveAdminTabData() {
   if (tabName === "employeeAvailability") return ProductionCapacity.availability();
   if (tabName === "productionCapacity") return ProductionCapacity.open();
   if (tabName === "outstandingProduction") return OutstandingProduction.open();
+  if (tabName === "productionPerformance") return ProductionProgress.performance();
   if (tabName === "productionRequirements") return ProductionRequirements.open();
   if (tabName === "productionReadiness") return ProductionReadiness.load();
 

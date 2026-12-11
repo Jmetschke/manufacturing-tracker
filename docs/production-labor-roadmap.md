@@ -60,7 +60,7 @@ The initial application audit traced production cards, scheduled cooks, generate
 5. Production card labor requirement displays. Completed in Phase 9, including calendar workload visibility.
 6. Employee availability and labor capacity planning. Implemented locally in Phase 10.
 7. Outstanding production and independent downstream scheduling. Implemented locally in Phase 11, including permanent-batch cook rescheduling, working-day offsets, capacity review, allocation history, and recoverable calendar and allocation saves.
-8. **Phase 12 — Labor-Based Expected Progress, Confirmed Manufacturing Milestones, Estimated Remaining Labor, and Performance Variance Reporting.** Compare recorded batch person-hours to approved milestones only when an operational sequence is confirmed. Track confirmed completion independently, with optional approximate progress and compatible quantity evidence. Keep calendar delay, potential labor overrun, and uncertainty distinct. Account for fixed setup, occurrences and rework before estimating remaining labor.
+8. **Phase 12 — Labor-Based Expected Progress, Confirmed Manufacturing Milestones, Estimated Remaining Labor, and Performance Variance Reporting.** Compare recorded batch person-hours to approved milestones only when an operational sequence is confirmed. Track confirmed completion independently, with optional approximate progress and compatible quantity evidence. Keep calendar delay, potential labor overrun, and uncertainty distinct. Account for fixed setup, occurrences and rework before estimating remaining labor. See [Production progress and performance](production-progress-performance.md) for the local calculation and workboard display.
 
 
 ## Release preparation

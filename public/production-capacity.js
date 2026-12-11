@@ -363,6 +363,7 @@ window.ProductionCapacity = (() => {
         }catch(error){message.textContent=error.message;}
       });
       comparison(result,output,message,allocationForm);
+      globalThis.ProductionProgress?.planning(output,from,to);
     }catch(error){if(version===capacityVersion)message.textContent=error.message;}
   }
 

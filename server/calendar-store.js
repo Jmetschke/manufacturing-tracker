@@ -20,7 +20,7 @@ function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved
     mirrors.set(date, pending);
     pending.then(() => { if (mirrors.get(date) === pending) mirrors.delete(date); });
   }
-  async function commit(date, tasks, previous) {
+  async function commit(date, tasks, previous, context) {
     const result = previous
       ? await runSql(`UPDATE schedule_days SET tasks = ?, updated_at = datetime('now')
           WHERE schedule_date = ? AND tasks IS ?`, [tasks, date, previous.tasks], database)
@@ -30,7 +30,7 @@ function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved
     if (mirrorDatabase) queueMirror(date, tasks);
     const saved = { schedule_date: date, tasks, revision: revision({ tasks }) };
     if (onSaved) {
-      try { await onSaved(previous,saved); }
+      try { await onSaved(previous,saved,context); }
       catch (error) {
         console.error('Calendar saved but checklist evidence could not be recorded:',error.message);
         saved.checklistEvidencePending = true;
@@ -38,13 +38,13 @@ function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved
     }
     return saved;
   }
-  async function save(date, expectedRevision, transform) {
+  async function save(date, expectedRevision, transform, context) {
     if (typeof expectedRevision !== 'string' || !expectedRevision) {
       throw Object.assign(new Error('Refresh the app before saving this calendar day.'), { status: 428 });
     }
     const previous = await read(date);
     if (revision(previous) !== expectedRevision) throw conflict();
-    return commit(date, await transform(previous), previous);
+    return commit(date, await transform(previous), previous, context);
   }
   async function update(date, transform) {
     for (let attempt = 0; attempt < 3; attempt++) {

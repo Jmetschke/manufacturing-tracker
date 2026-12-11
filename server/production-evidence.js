@@ -59,6 +59,24 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     if (!acceptedBases.includes(basis) && !/^other: [a-z0-9][a-z0-9 /._-]*$/.test(basis)) throw fail('Choose a measurement basis.');
     return basis;
   }
+  async function progressOutput(ids) {
+    const result=new Map();
+    for(let offset=0;offset<ids.length;offset+=200) {
+      const chunk=ids.slice(offset,offset+200);
+      const rows=await allSql(`SELECT p.batch_id,p.batch_task_id,p.phase,p.basis,MAX(p.recorded_at) AS recorded_at,
+        SUM(CASE WHEN p.kind='accepted' THEN p.quantity ELSE 0 END) AS accepted,
+        SUM(CASE WHEN p.kind='rejected' THEN p.quantity ELSE 0 END) AS rejected,
+        COUNT(*)-COUNT(DISTINCT p.kind || ':' || p.quantity || ':' || substr(p.effective_at,1,10)) AS possibleDuplicates
+        FROM production_output_events p WHERE p.batch_id IN (${chunk.map(()=>'?').join(',')}) AND p.kind IN ('accepted','rejected')
+        AND NOT EXISTS (SELECT 1 FROM production_output_events r WHERE r.supersedes_id=p.id)
+        GROUP BY p.batch_id,p.batch_task_id,p.phase,p.basis`,chunk);
+      for(const row of rows) {
+        if(!result.has(row.batch_id))result.set(row.batch_id,{groups:[]});
+        result.get(row.batch_id).groups.push(row);
+      }
+    }
+    return result;
+  }
   async function output(id) {
     const batch = await batchById(id);
     const history = await allSql('SELECT * FROM production_output_events WHERE batch_id = ? ORDER BY rowid DESC', [id]);
@@ -332,20 +350,23 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     return { entries, taskTotals: [...taskTotals], workdays: [...workdays], standalone };
   }
 
-  async function attributedBatch(batchId) {
+  async function attributedBatch(batchId, byTask=false) {
     const rows = await allSql(logSelect + ` WHERE l.end_time IS NOT NULL AND EXISTS (
       SELECT 1 FROM production_labor_sessions s WHERE s.batch_id = ? AND s.employee_id = p.employee_id
         AND s.status = 'finished' AND s.review_status <> 'pending'
         AND julianday(s.started_at) < julianday(l.end_time) AND julianday(s.finished_at) > julianday(l.start_time)
     )`,[batchId]);
     let milliseconds = 0;
+    const tasks = new Map();
     for (const row of rows) {
       const entry = await inspectLink(row);
       for (const allocation of entry.allocations) {
-        if (allocation.batch_id === batchId && allocation.status === 'finished') milliseconds += allocation.active_ms;
+        if (allocation.batch_id !== batchId || allocation.status !== 'finished' || allocation.review_status === 'pending') continue;
+        milliseconds += allocation.active_ms;
+        if (row.task_id != null) tasks.set(row.task_id,(tasks.get(row.task_id)||0)+allocation.active_ms);
       }
     }
-    return milliseconds;
+    return byTask ? { milliseconds, tasks:Object.fromEntries(tasks) } : milliseconds;
   }
 
   function register(app) {
@@ -365,5 +386,5 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     route('get', '/admin/production-task-links', req => details(req.query));
     route('post', '/admin/production-task-links/:id/review', req => reviewLink(Number(req.params.id), req.body || {}));
   }
-  return { initialize, register, output, recordOutput, startDetailed, reviewLink, details, attributedBatch };
+  return { initialize, register, output, recordOutput, startDetailed, reviewLink, details, attributedBatch, progressOutput };
 };

@@ -68,3 +68,10 @@
 #productionRescheduleDialog fieldset { min-width:0;margin-block:.6rem; }
 #productionRescheduleDialog label { margin-block:.35rem; }
 .move-production-cook { min-height:36px;font-size:.78rem; }
+
+.production-progress progress {
+  width: min(100%, 18rem);
+}
+.production-progress details {
+  margin-block: .35rem;
+}

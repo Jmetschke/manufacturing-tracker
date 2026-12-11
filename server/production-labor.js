@@ -360,17 +360,49 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     route('post', '/admin/production-labor/:id/correct', req => correct(req.params.id, req.body || {}));
   }
 
+  async function batchPhaseActual(batchId) {
+    const sessions=await allSql(`SELECT * FROM production_labor_sessions WHERE batch_id=? AND
+      status='finished' AND review_status<>'pending'`,[batchId]);
+    const totals={};
+    for(const session of sessions) {
+      const phases=await phaseLabor(session,session.started_at,session.finished_at);
+      for(const [phase,milliseconds] of Object.entries(phases))if(milliseconds>0)totals[phase]=(totals[phase]||0)+milliseconds;
+    }
+    return totals;
+  }
+  const batchActualColumns = `SUM(CASE WHEN status = 'finished' AND review_status <> 'pending' THEN active_ms END) AS finalized,
+    SUM(CASE WHEN review_status <> 'pending' AND status = 'running' THEN
+      MAX(0, ROUND((julianday(?) - julianday(started_at)) * 86400000) - paused_ms)
+      WHEN review_status <> 'pending' AND status = 'paused' THEN active_ms END) AS provisional,
+    COUNT(CASE WHEN status IN ('running','paused') THEN 1 END) AS open,
+    COUNT(CASE WHEN review_status = 'pending' THEN 1 END) AS pending`;
+
+  async function batchActuals(batchIds,batches=[]) {
+    const result = new Map();
+    for (let index = 0; index < batchIds.length; index += 200) {
+      const ids = batchIds.slice(index,index+200);
+      const rows = await allSql(`SELECT batch_id, ${batchActualColumns} FROM production_labor_sessions
+        WHERE batch_id IN (${ids.map(()=>'?').join(',')}) GROUP BY batch_id`,[clock().toISOString(),...ids]);
+      for (const row of rows) result.set(row.batch_id,row);
+    }
+    const products=[...new Set(batches.map(batch=>batch.itemId).filter(id=>id!=null))];
+    const unlinked=new Map();
+    for(let index=0;index<products.length;index+=200) {
+      const ids=products.slice(index,index+200);
+      const counts=await allSql(`SELECT item_id,COUNT(*) AS count FROM production_labor_sessions WHERE batch_id IS NULL
+        AND item_id IN (${ids.map(()=>'?').join(',')}) GROUP BY item_id`,ids);
+      for(const row of counts)unlinked.set(row.item_id,row.count);
+    }
+    for(const batch of batches)result.set(batch.id,{...result.get(batch.id),unlinked:unlinked.get(batch.itemId)||0});
+    return result;
+  }
   async function batchActual(batchId, itemId) {
-    return getSql(`SELECT
-      SUM(CASE WHEN batch_id = ? AND status = 'finished' AND review_status <> 'pending' THEN active_ms END) AS finalized,
-      COUNT(CASE WHEN batch_id = ? AND status IN ('running','paused') THEN 1 END) AS open,
-      COUNT(CASE WHEN batch_id = ? AND review_status = 'pending' THEN 1 END) AS pending,
-      COUNT(CASE WHEN batch_id IS NULL THEN 1 END) AS unlinked
-      FROM production_labor_sessions WHERE batch_id = ? OR (batch_id IS NULL AND item_id = ?)`,
-      [batchId,batchId,batchId,batchId,itemId]);
+    const [totals,unlinked] = await Promise.all([batchActuals([batchId]),
+      getSql('SELECT COUNT(*) AS count FROM production_labor_sessions WHERE batch_id IS NULL AND item_id = ?',[itemId])]);
+    return { finalized:null,provisional:null,open:0,pending:0,...totals.get(batchId),unlinked:unlinked.count };
   }
 
-  return { initialize, register, transition, report, correct, choices, pauses, batchActual };
+  return { initialize, register, transition, report, correct, choices, pauses, batchActual, batchActuals, batchPhaseActual };
 };
 
 module.exports.centralMidnight = centralMidnight;

@@ -4,6 +4,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { randomUUID } = require('node:crypto');
 const createWork = require('../server/outstanding-production');
 const createCapacity = require('../server/production-capacity');
+const { updateBatchChecklist } = require('../server/batch-checklist');
 const { estimateRequirement } = require('../server/production-forecast');
 const monday='2026-12-07', tuesday='2026-12-08', wednesday='2026-12-09', thursday='2026-12-10';
 const req=body=>({...body,requestId:randomUUID()});
@@ -33,7 +34,7 @@ async function fixture(t) {
   const row=(id,label,day,lines)=>({id:randomUUID(),batch_id:id,item_id:1,revision:1,batch:{id,date:day,state:'same',label,quantity:id===batch?5000:20},
     estimate:{version:1,knownLaborSeconds:lines.reduce((sum,line)=>sum+line.laborSeconds,0),
       totalLaborSeconds:lines.reduce((sum,line)=>sum+line.laborSeconds,0),rows:lines,pending:[]}});
-  const line=(id,name,phase,amount)=>({id,name,phase,laborSeconds:amount*3600});
+  const line=(id,name,phase,amount)=>({id,name,phase,laborSeconds:amount*3600,laborBasis:'piece',laborQuantity:5000});
   const main=row(batch,'Main',monday,[line(keys[0],'Cook','Cooking',5),line(keys[1],'Process','Processing',15),line(keys[2],'Pack','Packaging',20)]);
   const elder=row(old,'Older','2026-10-01',[line(randomUUID(),'Older step','Processing',10)]);
   const latest=[main,elder];
@@ -179,6 +180,14 @@ test('reviewed checklist links confirm only one requirement, preserve timestamps
   assert.equal(detail.batch.requirements[1].completion.employeeId,2);
   assert.ok(detail.reviews.some(row=>row.requirementId===keys[1] && row.progress===50));
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM production_checklist_observations').get().n,1);
+  const beforeCorrection=structuredClone(calendar[0].tasks);
+  updateBatchChecklist(calendar[0].tasks,{batch_id:batch,key:'cooking',completed:false});
+  await work.observeChecklist({tasks:beforeCorrection},{tasks:calendar[0].tasks,revision:'employee-correction'});
+  detail=await work.details(batch);
+  assert.equal(detail.batch.requirements[0].completion,null);
+  assert.equal(detail.batch.requirements[1].completion.employeeId,2);
+  assert.deepEqual(db.prepare('SELECT checked,calendar_revision FROM production_checklist_observations ORDER BY id')
+    .all().map(row=>[row.checked,row.calendar_revision]),[[1,'revised'],[0,'employee-correction']]);
 });
 
 test('hypothetical downstream dates change only the preview and workboard edits preserve the old date comparison',async t=>{
@@ -195,4 +204,20 @@ test('hypothetical downstream dates change only the preview and workboard edits 
   assert.equal(scenario.days[3].scheduled,4);
   assert.equal(scenario.days[1].scheduled,8);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM production_capacity_allocations').get().n,1);
+});
+
+test('employee approximate progress is permission-limited, revision checked and idempotent',async t=>{
+  const {work,batch,keys,db,review}=await fixture(t);
+  const request={requirementId:keys[1],requestId:randomUUID(),employeeId:1,revision:0,progress:25};
+  const [first,replay]=await Promise.all([work.saveEmployeeProgress(batch,request),work.saveEmployeeProgress(batch,request)]);
+  assert.equal(first.rows[1].progress,25);
+  assert.equal(replay.rows[1].revision,1);
+  await assert.rejects(work.saveEmployeeProgress(batch,{...request,progress:75}),/already been used/);
+  await assert.rejects(work.saveEmployeeProgress(batch,{...request,requestId:randomUUID(),progress:50}),/progress changed/);
+  const model=await work.details(batch);
+  assert.equal(model.batch.requirements[1].review.employeeId,1);
+  assert.equal(model.batch.requirements[1].review.progressSource,'employee_report');
+  await review(1,'closed',{revision:1});
+  await assert.rejects(work.saveEmployeeProgress(batch,{...request,requestId:randomUUID(),revision:2,progress:100}),/review reopening/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM production_work_reviews').get().count,2);
 });

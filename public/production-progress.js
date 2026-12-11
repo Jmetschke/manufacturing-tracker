@@ -1,0 +1,229 @@
+window.ProductionProgress=(()=>{
+  const el=(tag,text)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;return node;};
+  const words=value=>String(value??'Unknown').replaceAll('_',' ');
+  const hours=value=>value==null?'Unknown':(value/3600).toLocaleString(undefined,{maximumFractionDigits:2})+' h';
+  const pct=value=>value==null?'Unknown':(100*value).toLocaleString(undefined,{maximumFractionDigits:1})+'%';
+  function list(lines) {const node=el('ul');for(const line of lines)node.append(el('li',line));return node;}
+  function detail(title) {const node=el('details');node.append(el('summary',title));return node;}
+  function field(parent,title,type,values) {
+    const label=el('label',title+' '),input=el(values?'select':'input');
+    if(values)for(const [value,name] of values)input.add(new Option(name,value));
+    else input.type=type;
+    label.append(input);parent.append(label);return input;
+  }
+  function button(title,action,notice) {
+    const node=el('button',title);node.type='button';
+    node.onclick=async event=>{
+      event.stopPropagation();node.disabled=true;
+      try{await action();}catch(error){notice.textContent=error.message;}finally{node.disabled=false;}
+    };
+    return node;
+  }
+  async function json(url,body,admin=false) {
+    const response=await (admin?adminFetch:fetch)(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
+    const value=await response.json().catch(()=>null);
+    if(!response.ok||!value)throw new Error(value?.message||'Could not load manufacturing progress.');
+    return value;
+  }
+  function summary(model) {
+    return 'Finalized '+hours(model.expected.actualSeconds)+' · Expected '+pct(model.expected.laborFraction)+
+      ' · Confirmed '+pct(model.confirmed.laborFraction)+' · Remaining '+hours(model.remaining.seconds);
+  }
+  function render(model,{detailed=true}={}) {
+    const wrap=el('div');wrap.className='production-progress';
+    const bar=el('progress');bar.max=1;bar.setAttribute('aria-label','Labor consumed relative to approved forecast');
+    if(model.expected.laborFraction!=null){bar.value=Math.min(1,model.expected.laborFraction);wrap.append(bar);}
+    wrap.append(el('p',summary(model)),list([
+      'Original forecast '+hours(model.originalForecast?.seconds)+' · Latest applicable forecast '+hours(model.currentForecast?.seconds),
+      ...(model.currentForecast?.seconds==null&&model.currentForecast?.knownSeconds!=null?['Known forecast subtotal '+hours(model.currentForecast.knownSeconds)]:[]),
+      'Open-session provisional labor '+hours(model.expected.provisionalSeconds),
+      'Confirmed '+model.confirmed.count+' of '+model.confirmed.eligibleCount+' requirements',
+      'Full forecast of unfinished work '+hours(model.remaining.fullUnfinishedSeconds),
+      'Supported remaining subtotal '+hours(model.remaining.supportedSeconds),
+      ...(model.remaining.complete?[]:['Planning subtotal with uncertain work '+hours(model.remaining.knownSeconds)]),
+      'Projected labor at completion '+hours(model.variance.projection)+' · Projected variance '+hours(model.variance.projectedVariance),
+      'Finalized variance from original '+hours(model.variance.finalizedOriginalVariance)+' ('+pct(model.variance.finalizedOriginalFraction)+') · From latest '+hours(model.variance.finalizedRevisedVariance)+' ('+pct(model.variance.finalizedRevisedFraction)+')',
+      'Labor above forecast '+hours(model.variance.actualOverApprovedSeconds)+' · Labor beyond confirmed milestones '+hours(model.variance.beyondConfirmedSeconds),
+      (model.schedule.pending?'Schedule pending reconciliation':'Current cook '+(model.schedule.cookDate||'unknown'))+
+        ' · Original '+(model.schedule.originalCookDate||'unknown')+
+        ' · Overdue '+(model.variance.overdueRequirementIds.length+(model.schedule.overdueCook?1:0))+
+        ' · Recorded reschedules '+model.schedule.history.filter(row=>row.status==='done').length,
+      ...model.warnings
+    ]));
+    if(!detailed)return wrap;
+    if(model.schedule.history.length) {
+      const history=detail('Schedule Revisions');
+      history.append(list(model.schedule.history.flatMap(row=>[
+        row.source+' → '+row.target+' · '+row.status+' · '+row.recordedAt+(row.mirrorPending?' · Mirror reconciliation pending':'')+(row.reconciled?' · Allocations retained after review':''),
+        ...row.changes.map(allocation=>(model.requirements.find(req=>req.id===allocation.requirementId)?.name||allocation.requirementId)+
+          ' · '+allocation.from+' → '+(allocation.to||'Unscheduled'))
+      ])));
+      wrap.append(history);
+    }
+    const byId=new Map(model.expected.milestones.map(row=>[row.id,row]));
+    for(const row of model.requirements) {
+      const milestone=byId.get(row.id);
+      const item=detail(row.phase+' · '+row.name+' · '+words(row.status));
+      item.append(list([
+        'Approved '+hours(row.approvedSeconds)+' · Attributed actual '+hours(row.attributedSeconds)+
+          (row.attributedSeconds==null?'':' · Attributed variance '+hours(row.approvedSeconds==null?null:row.attributedSeconds-row.approvedSeconds))+
+          (row.phaseSeconds==null?'':' · Phase labor '+hours(row.phaseSeconds)),
+        'Expected '+words(milestone?.expectedState)+(milestone?.expectedAtSeconds!=null?' at '+hours(milestone.expectedAtSeconds):'')+
+          (milestone?.needsConfirmation?' · Verify progress':''),
+        'Reported progress '+(row.progress==null?'Unknown':row.progress+'%')+
+          (row.progressAt?' · '+row.progressAt:'')+(row.progressSource?' · '+words(row.progressSource):''),
+        ...(row.completion?['Completion evidence '+row.completion.source+' · '+(row.completion.completedAt||'Time unknown')+
+          (row.completion.employeeId?' · Employee '+row.completion.employeeId:'')]:[]),
+        'Remaining '+hours(row.remaining.seconds)+' · '+words(row.remaining.source)+(row.remaining.uncertain?' · uncertain':''),
+        ...(row.remaining.reworkSeconds?['Reviewed rework '+hours(row.remaining.reworkSeconds)]:[]),
+        ...(row.quantityEvidence?['Reviewed quantity '+row.quantityEvidence.completed+' '+row.quantityEvidence.basis+
+          (row.quantityEvidence.recordedAt?' · '+row.quantityEvidence.recordedAt:'')]:[]),
+        ...row.prerequisites.map(dep=>'Prerequisite '+dep.name+(dep.complete?' · confirmed':' · unfinished')+
+          (dep.waitHours?' · Waiting '+dep.waitHours+' elapsed hours'+(dep.readyAt?' · after '+dep.readyAt:' · completion time unknown'):'')),
+        ...(row.waitingSeconds?['Unattended waiting '+hours(row.waitingSeconds)+' elapsed']:[]),
+        'Compatible future allocations '+hours(row.futureSeconds)+' · Potential gap '+hours(row.gapSeconds)+' · Potential excess '+hours(row.excessAllocationSeconds),
+        ...row.issues,
+        ...row.allocations.map(entry=>entry.work_date+' · '+hours(entry.minutes*60))
+      ]));
+      wrap.append(item);
+    }
+    return wrap;
+  }
+  function card(parent,batch) {
+    if(!batch.batch_id)return;
+    const box=detail('Manufacturing Progress');parent.append(box);
+    box.addEventListener('toggle',async()=>{
+      if(!box.open||box.children.length>1)return;
+      const message=el('p','Loading manufacturing progress…');box.append(message);
+      try {
+        const model=(await json('/admin/outstanding-production/batches/'+batch.batch_id,null,true)).progress;
+        message.replaceWith(render(model));
+      }catch(error){message.textContent=error.message;}
+    });
+  }
+  function employee(parent,employee,target) {
+    const box=detail('Manufacturing Requirements'),content=el('div');
+    box.append(content);parent.append(box);
+    let sequence=0;
+    async function load() {
+      const token=++sequence,id=target.selectedOptions[0]?.dataset.batch;
+      if(!box.open)return;
+      content.textContent=id?'Loading manufacturing requirements…':'Choose a production batch.';
+      if(!id)return;
+      try {
+        const model=await json('/production-progress/'+id);
+        if(sequence!==token)return;
+        content.replaceChildren(el('p',model.product+' · '+model.cookDate));
+        if(!model.rows.length)content.append(el('p','No manufacturing requirements are available.'));
+        for(const step of model.rows) {
+          const row=detail(step.phase+' · '+step.name+' · '+words(step.status)),message=el('p');
+          row.append(message);content.append(row);
+          if(!step.editable||!employee.value)continue;
+          const persist=(progress,reopen=false)=>async()=>{
+            const data=await json('/production-progress/'+id,{employeeId:Number(employee.value),requirementId:step.id,
+              revision:step.revision,calendarRevision:model.calendarRevision,requestId:crypto.randomUUID(),progress,reopen});
+            await load();
+            if(data.checklistEvidencePending)content.prepend(el('p','Checklist saved. Its observation still needs administrative review.'));
+          };
+          if(step.status==='completed') {
+            if(step.checklistKey)row.append(button('Correct Checklist Completion',persist(0,true),message));
+            continue;
+          }
+          const progress=field(row,'Approximate progress','select',[[0,'Not started'],[25,'About 25%'],[50,'About 50%'],[75,'About 75%']]);
+          progress.value=step.progress??'0';
+          row.append(button('Save Approximate Progress',()=>persist(Number(progress.value))(),message),
+            button('Confirm Requirement Complete',persist(100),message));
+        }
+      }catch(error){if(sequence===token)content.textContent=error.message;}
+    }
+    box.addEventListener('toggle',load);employee.addEventListener('change',load);target.addEventListener('change',load);
+  }
+  function planning(parent,from,to) {
+    const box=detail('Remaining Work and Future Allocations');parent.append(box);
+    box.addEventListener('toggle',async()=>{
+      if(!box.open||box.children.length>1)return;
+      const message=el('p','Loading remaining work…');box.append(message);
+      try {
+        const result=await json('/admin/production-performance/planning?'+new URLSearchParams({from,to}),null,true);
+        message.textContent=result.length?'Future coverage uses compatible saved allocations across their scheduled dates.':'No remaining work in this planning cohort.';
+        for(const batch of result) {
+          const batchBox=detail(batch.product+' · Remaining '+hours(batch.remaining.seconds)+(batch.pending?' · Schedule pending':''));
+          batchBox.append(el('p','Original '+hours(batch.originalSeconds)+' · Latest '+hours(batch.forecastSeconds)+
+            ' · Known planning subtotal '+hours(batch.remaining.knownSeconds)),list(batch.requirements.map(row=>
+            row.name+' · Remaining '+hours(row.remaining.seconds)+(row.remaining.uncertain?' · uncertain':'')+' · Future '+
+            hours(row.futureSeconds)+' · Covered '+hours(row.coveredSeconds)+' · Gap '+hours(row.gapSeconds)+' · Excess '+hours(row.excessAllocationSeconds))));
+          box.append(batchBox);
+        }
+      }catch(error){message.textContent=error.message;}
+    });
+  }
+  async function performance() {
+    const panel=document.getElementById('productionPerformancePanel'),filters=el('div'),output=el('div'),notice=el('p');
+    filters.className='capacity-grid';notice.setAttribute('role','status');
+    panel.replaceChildren(el('h3','Production Performance'),filters,notice,output);
+    const today=new Date(),prev=new Date(today);prev.setDate(today.getDate()-30);
+    const date=day=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(day);
+    const fields={from:field(filters,'Cook date from','date'),to:field(filters,'Cook date through','date'),
+      product:field(filters,'Product','search'),brand:field(filters,'Brand',null,[['','All'],['hijnx','Hijnx'],['sb','Snackbar']]),
+      phase:field(filters,'Phase',null,[['','All'],...['Cooking','Processing','Packaging','Other or Unclassified'].map(v=>[v,v])]),
+      requirement:field(filters,'Requirement','search'),batch:field(filters,'Batch ID','search'),
+      version:field(filters,'Forecast version','number'),status:field(filters,'Completion status',null,
+        [['','All'],['active','Active'],['completed','Completed'],['administrative_or_unresolved_closure','Administrative or unresolved closure']])};
+    fields.from.value=date(prev);fields.to.value=date(today);
+    let sequence=0;
+    async function load(page=1) {
+      const token=++sequence;notice.textContent='Loading performance…';
+      try {
+        const query=new URLSearchParams({page});
+        for(const [key,input] of Object.entries(fields))if(input.value)query.set(key,input.value);
+        const model=await json('/admin/production-performance?'+query,null,true);
+        if(token!==sequence)return;
+        notice.textContent=model.total+' batches · '+model.coverage.eligible+' of '+model.coverage.completed+' confirmed completed batches eligible for aggregated comparisons.';
+        output.replaceChildren();
+        const groups=detail('Comparable Product Performance');
+        groups.append(list(model.groups.map(row=>row.product+' · Profile v'+row.version+' · '+row.batchCount+' batches · Forecast '+
+          hours(row.forecastSeconds)+' · Actual '+hours(row.actualSeconds)+' · Variance '+hours(row.varianceSeconds)+' ('+pct(row.fraction)+')'+
+          (row.limitedSample?' · Limited sample':'')+(row.batchCount>=3&&row.varianceSeconds!==0?' · Review historical rates or time studies':'')+
+          (row.basis?' · '+row.quantity+' '+row.basis+' per batch':''))));
+        groups.append(button('Production Data Readiness',()=>showAdminTab('productionReadiness'),notice),
+          button('Production Requirements',()=>showAdminTab('productionRequirements'),notice));output.append(groups);
+        const attributed=detail('Requirement Performance and Attribution Coverage');
+        output.append(attributed);
+        attributed.addEventListener('toggle',async()=>{
+          if(!attributed.open||attributed.children.length>1)return;
+          const status=el('p','Loading attributable labor for this page…');attributed.append(status);
+          try {
+            const evidence=await json('/admin/production-performance/requirements?'+query,null,true);
+            status.textContent='Completed comparable batches on this page · '+evidence.eligibleBatches+
+              '. Recorded task time can cover only part of a requirement.';
+            attributed.append(list(evidence.rows.map(row=>row.product+' · '+row.name+' · Profile v'+row.version+
+              ' · Attribution '+row.attributed+' / '+row.total+' · Approved '+hours(row.attributed?row.forecastSeconds:null)+
+              ' · Attributed '+hours(row.attributed?row.actualSeconds:null)+' · Variance '+hours(row.varianceSeconds)+
+              (row.attributed<3?' · Limited evidence':' · Review recorded scope and timing coverage before revising rates'))));
+          }catch(error){status.textContent=error.message;}
+        });
+        for(const classification of ['active','completed','administrative_or_unresolved_closure']) {
+          const section=el('section');section.append(el('h4',words(classification)));
+          for(const batch of model.rows.filter(row=>row.classification===classification)) {
+            const box=detail(batch.product+' · '+(batch.schedule.cookDate||'Schedule pending')+' · '+summary(batch));section.append(box);
+            const fallback=render(batch,{detailed:false});box.append(fallback);
+            box.addEventListener('toggle',async()=>{
+              if(!box.open||box.dataset.loaded)return;
+              box.dataset.loaded='true';
+              try {const detail=(await json('/admin/outstanding-production/batches/'+batch.batchId,null,true)).progress;
+                const view=render(detail), coverage=detail.requirements.filter(row=>row.attributedSeconds!==null).length;
+                view.prepend(el('p','Requirement attribution coverage '+coverage+' / '+detail.requirements.length+' · Final confirmation '+(detail.confirmed.completedAt||'Unknown')));
+                fallback.replaceWith(view);
+              }catch(error){box.append(el('p',error.message));delete box.dataset.loaded;}
+            });
+          }
+          output.append(section);
+        }
+        if(page>1)output.append(button('Previous Batches',()=>load(page-1),notice));
+        if(page*20<model.total)output.append(button('Next Batches',()=>load(page+1),notice));
+      }catch(error){if(token===sequence)notice.textContent=error.message;}
+    }
+    filters.append(button('Apply Performance Filters',()=>load(),notice));await load();
+  }
+  return {render,card,employee,planning,performance,summary,hours,pct};
+})();

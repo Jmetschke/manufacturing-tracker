@@ -9,3 +9,7 @@ Use **Production Tracking** to record your time working on a product or producti
 5. After refreshing or switching devices, select your name and check the active production session before starting another one. If you forgot to finish, the session appears wrong, or a detailed task crossed a batch switch, tell your lead the times and batches involved so they can review it.
 
 If several people worked on one batch, each records their own labor. Record accepted or rejected output once for the batch, using the designated production progress workflow.
+
+## Confirm a manufacturing requirement
+
+Choose your name and a production batch, then open **Manufacturing Requirements** in Production Tracking. Open the task and choose **Confirm Requirement Complete**, or save an approximate progress value if work is still underway. When the requirement uses a reviewed checklist link, the same checkbox updates in Daily Report and can be corrected through either view. Confirm that your selected name is correct. An administrator can review corrections for other completed requirements. These actions leave your production and task timers running or paused as before. [Progress workflow](production-progress-performance.md)

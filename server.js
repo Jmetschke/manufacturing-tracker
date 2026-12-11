@@ -17,7 +17,7 @@ const productionIdentity = require("./server/production-identity");
 const { completeBatch } = require("./server/complete-batch");
 const calendarStore = createCalendarStore({ database: calendarDb,
   mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql,
-  onSaved: (previous,saved) => outstandingProduction.observeChecklist(previous,saved) });
+  onSaved: (previous,saved,actor) => outstandingProduction.observeChecklist(previous,saved,actor) });
 const inventory = require("./server/equipment-inventory")({ runSql, allSql, getSql, addMissingColumn, withTransaction, getStock: () => storageStock });
 const currentPackages = require("./server/current-packages")({ runSql, allSql, getSql, withTransaction,
   readWorkbook: buffer => readXlsxFile(repairWorkbookDimensions(buffer)) });
@@ -1964,7 +1964,22 @@ const outstandingProduction = require("./server/outstanding-production")({
   allSql,getSql,runSql,withTransaction,calendarRows: () => getAllScheduleRows(calendarDb),parseCalendar: parseSchedulePayloadForCleanup,
   capacity:productionCapacity,snapshots:productionForecastSnapshots,evidence:productionEvidence,labor:productionLabor,
   requirements:productionRequirements,requireAdmin:requireAdminAccessRoute,
-  rescheduleGuard:(id,tx)=>productionRescheduling.pendingGuard(id,tx)
+  rescheduleGuard:(id,tx)=>productionRescheduling.pendingGuard(id,tx),
+  scheduleHistory:ids=>productionRescheduling.historyFor(ids),
+  readChecklistRevision:async day=>calendarRevision(await calendarStore.read(day)),
+  setChecklist:async (batch,step,completed,employeeId,requestId,expectedRevision)=>{
+    const read=await calendarStore.read(batch.cookDate);
+    const saveBatch={batch_id:batch.id,key:step,completed};
+    const find=payload=>productionIdentity.findBatch(payload,saveBatch).batch;
+    if(read && find(parseSchedulePayloadForCleanup(read.tasks)).progressChecklistRequests?.[step]===requestId) return {};
+    return calendarStore.save(batch.cookDate,expectedRevision,previous=>{
+      const payload=parseSchedulePayloadForCleanup(previous?.tasks);
+      require("./server/batch-checklist").updateBatchChecklist(payload,saveBatch);
+      const entry=find(payload);
+      entry.progressChecklistRequests={...entry.progressChecklistRequests,[step]:requestId};
+      return JSON.stringify(payload);
+    },{batchId:batch.id,step,employeeId});
+  }
 });
 outstandingProduction.register(app);
 
