@@ -2527,6 +2527,10 @@ function showAdminTab(tabName, context) {
   document.getElementById("productionReadinessPanel")?.classList.toggle("active", tabName === "productionReadiness");
   if (tabName === "productionReadiness") ProductionReadiness.open();
   document.getElementById("productionRequirementsPanel")?.classList.toggle("active", tabName === "productionRequirements");
+  document.getElementById("employeeAvailabilityPanel")?.classList.toggle("active", tabName === "employeeAvailability");
+  document.getElementById("productionCapacityPanel")?.classList.toggle("active", tabName === "productionCapacity");
+  if (tabName === "employeeAvailability") ProductionCapacity.availability(context?.date,context?.employeeId);
+  if (tabName === "productionCapacity") ProductionCapacity.open(context?.date);
   if (tabName === "productionRequirements") ProductionRequirements.open(context?.itemId, context?.taskId);
   clearAdminPrintModes();
 
@@ -2545,6 +2549,8 @@ function showAdminTab(tabName, context) {
       (tabName === "deliveryAssignments" && button.textContent === "Delivery Assignments") ||
       (tabName === "productionLabor" && button.textContent === "Production Labor") ||
       (tabName === "productionReadiness" && button.textContent === "Production Data Readiness") ||
+      (tabName === "employeeAvailability" && button.textContent === "Employee Availability") ||
+      (tabName === "productionCapacity" && button.textContent === "Production Capacity") ||
       (tabName === "productionRequirements" && button.textContent === "Production Requirements") ||
       (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
       (tabName === "storage" && button.textContent === "Received Items") ||
@@ -7007,6 +7013,8 @@ if (window.matchMedia) {
 }
 
 function getActiveAdminTabName() {
+  if (document.getElementById("employeeAvailabilityPanel")?.classList.contains("active")) return "employeeAvailability";
+  if (document.getElementById("productionCapacityPanel")?.classList.contains("active")) return "productionCapacity";
   if (document.getElementById("productionRequirementsPanel").classList.contains("active")) return "productionRequirements";
   if (document.getElementById("productionReadinessPanel").classList.contains("active")) return "productionReadiness";
   if (document.getElementById("productionLaborPanel").classList.contains("active")) return "productionLabor";
@@ -7023,6 +7031,8 @@ function getActiveAdminTabName() {
 
 async function loadActiveAdminTabData() {
   const tabName = getActiveAdminTabName();
+  if (tabName === "employeeAvailability") return ProductionCapacity.availability();
+  if (tabName === "productionCapacity") return ProductionCapacity.open();
   if (tabName === "productionRequirements") return ProductionRequirements.open();
   if (tabName === "productionReadiness") return ProductionReadiness.load();
 

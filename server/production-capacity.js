@@ -1,0 +1,430 @@
+const { randomUUID,createHash } = require('node:crypto');
+const { date,fail,text } = require('./production-requirement-config');
+const { uuid,batches,generatedTasks } = require('./production-identity');
+const { daysBetween,addDay,weekly,exception,sourcesFor,weekday } = require('./production-availability');
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const hours = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100000;
+const positiveId = value => Number.isSafeInteger(value) && value > 0;
+const json = value => JSON.parse(value.payload);
+const key = (employee,kind,day) => JSON.stringify([employee,kind,day]);
+function compare(available,known,completeAvailability,completeDemand) {
+  const complete = completeAvailability && completeDemand;
+  return {complete,shortage:completeAvailability && known > available ? known-available : complete ? 0 : null,
+    unused:complete ? Math.max(0,available-known) : null,balance:complete ? available-known : null};
+}
+
+function dayForOffset(start,offset) {
+  let day = start;
+  while (weekday(day) === 0 || weekday(day) === 6) day = addDay(day,1);
+  while (offset-- > 0) {
+    do { day = addDay(day,1); } while (weekday(day) === 0 || weekday(day) === 6);
+  }
+  return day;
+}
+function legacyAllocations(calendar,parse,from,to,resolve) {
+  const lines = [];
+  for (const row of calendar) {
+    const payload = parse(row.tasks);
+    const generated = new Set(generatedTasks(payload).map(entry=>entry.task));
+    for (const task of [...(payload.tasks || []),...(payload.processingTasks || [])]) {
+      if (!task?.text) continue;
+      const productionGenerated = generated.has(task);
+      const start = /^\d{4}-\d\d-\d\d$/.test(task.scheduleDate || '') && Number.isFinite(Date.parse(task.scheduleDate))
+        ? task.scheduleDate : row.schedule_date;
+      const planned = Math.max(0,Number(task.totalHours) || 0);
+      const span = Math.max(1,Math.min(366,Math.trunc(Number(task.days) || 1)));
+      const dated = new Map();
+      for (const assignment of Array.isArray(task.assignments) ? task.assignments : []) {
+        const offset = Number(assignment.dayIndex), amount = Number(assignment.hours);
+        if (!hours(amount) || !Number.isInteger(offset) || offset < 0 || offset >= span) continue;
+        const workDate = dayForOffset(start,offset);
+        if (!dated.has(workDate)) dated.set(workDate,[]);
+        dated.get(workDate).push({employeeId:resolve(assignment.employee),hours:amount,name:assignment.employee});
+      }
+      const assigned = [...dated.values()].flat().reduce((sum,a)=>sum+a.hours,0);
+      const remaining = Math.max(0,planned-assigned);
+      const explicit = !productionGenerated || Boolean(task.scheduleDate && task.generatedTaskPlanned);
+      const startDay = dayForOffset(start,0);
+      if (remaining && explicit && span === 1) {
+        if (!dated.has(startDay)) dated.set(startDay,[]);
+        dated.get(startDay).push({employeeId:null,hours:remaining});
+      }
+      const unresolved = Boolean((remaining && (!explicit || span !== 1)) || assigned > planned);
+      if (unresolved && !dated.has(startDay)) dated.set(startDay,[]);
+      for (const [day,assignments] of dated) if (day >= from && day <= to) lines.push({
+        date:day,name:task.text,taskId:task.batch_task_id ?? null,batchId:task.batch_id ?? null,
+        generated:productionGenerated,assignments,hours:assignments.reduce((sum,a)=>sum+a.hours,0),unresolved
+      });
+    }
+  }
+  return lines;
+}
+
+module.exports = function capacity({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,
+  snapshots,requirements,labor,requireAdmin,clock=()=>new Date()}) {
+  const currentAvailability = `SELECT a.* FROM production_availability_events a JOIN (
+    SELECT employee_id,kind,effective_date,MAX(revision) AS version FROM production_availability_events WHERE effective_date <= ?
+    GROUP BY employee_id,kind,effective_date) latest ON latest.employee_id=a.employee_id AND latest.kind=a.kind
+    AND latest.effective_date=a.effective_date AND latest.version=a.revision`;
+  const currentAllocations = `SELECT a.* FROM production_capacity_allocations a JOIN (
+    SELECT allocation_id,MAX(revision) AS version FROM production_capacity_allocations GROUP BY allocation_id
+  ) latest ON latest.allocation_id=a.allocation_id AND latest.version=a.revision WHERE a.cancelled=0`;
+
+  async function initialize() {
+    for (const sql of [
+      `CREATE TABLE IF NOT EXISTS production_capacity_requests (
+        id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL, recorded_at TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS production_availability_events (
+        employee_id INTEGER NOT NULL REFERENCES employee_choices(id),kind TEXT NOT NULL CHECK(kind IN ('weekly','exception')),
+        effective_date TEXT NOT NULL, revision INTEGER NOT NULL,payload TEXT NOT NULL,notes TEXT NOT NULL, recorded_at TEXT NOT NULL,
+        PRIMARY KEY(employee_id,kind,effective_date,revision))`,
+      `CREATE TABLE IF NOT EXISTS production_capacity_allocations (
+        allocation_id TEXT NOT NULL, revision INTEGER NOT NULL, batch_id TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL REFERENCES production_forecast_snapshots(id), requirement_id TEXT NOT NULL, work_date TEXT NOT NULL,
+        minutes REAL NOT NULL CHECK(minutes > 0), employee_id INTEGER REFERENCES employee_choices(id), legacy_task_id TEXT,
+        notes TEXT NOT NULL, cancelled INTEGER NOT NULL CHECK(cancelled IN (0,1)), recorded_at TEXT NOT NULL,
+        PRIMARY KEY(allocation_id,revision))`,
+      'CREATE INDEX IF NOT EXISTS production_availability_effective ON production_availability_events(effective_date)',
+      'CREATE INDEX IF NOT EXISTS production_capacity_work_date ON production_capacity_allocations(work_date)',
+      'CREATE INDEX IF NOT EXISTS production_capacity_batch ON production_capacity_allocations(batch_id,snapshot_id)'
+    ]) await runSql(sql);
+  }
+  const roster = tx => allSql('SELECT id,name,active FROM employee_choices ORDER BY active DESC,name',[],tx);
+  function views(events,employeeId,date,scenario) {
+    const history = events.filter(row=>row.employee_id===employeeId);
+    const schedule = day => {
+      const row = history.find(row=>row.kind==='weekly' && row.effective_date<=day);
+      return row ? json(row) : null;
+    };
+    const exceptions = day => {
+      const row = history.find(row=>row.kind==='exception' && row.effective_date===day);
+      const base = row ? json(row) : null;
+      if (!scenario || day!==date) return base;
+      if (base?.mode==='off') return base;
+      const combined = {mode:base?.mode==='replace' ? 'replace' : 'adjust'};
+      for (const kind of ['shifts','breaks','commitments','absences']) combined[kind]=[...(base?.[kind] || []),...(scenario[kind] || [])];
+      return combined;
+    };
+    return sourcesFor(date,schedule,exceptions);
+  }
+  const eventsThrough = (day,tx) => allSql(currentAvailability + ' ORDER BY a.effective_date DESC,a.employee_id,a.kind', [day],tx);
+
+  async function setup(body,tx) {
+    const employeeIds = body.employeeIds;
+    if (!Array.isArray(employeeIds) || !employeeIds.length || employeeIds.length > 150 ||
+      employeeIds.some(id=>!positiveId(id)) || new Set(employeeIds).size!==employeeIds.length) throw fail('Select distinct employees.');
+    const day = date(body.date,false), kind = body.kind;
+    if (!['weekly','exception'].includes(kind) || (kind==='exception' && employeeIds.length!==1)) throw fail('Choose a weekly schedule or one daily exception.');
+    const payload = kind === 'weekly' ? weekly(body.payload) : exception(body.payload);
+    const [people,events] = await Promise.all([roster(tx),eventsThrough(addDay(day,7),tx)]);
+    const selected = employeeIds.map(id=>people.find(person=>person.id===id && person.active));
+    if (selected.some(person=>!person)) throw fail('Select active employees.');
+    const edits = employeeIds.map(id => ({
+      employee_id:id,kind,effective_date:day,payload:JSON.stringify(payload),notes:text(body.notes,1000),
+      revision:(events.find(row=>row.employee_id===id && row.kind===kind && row.effective_date===day)?.revision || 0)+1
+    }));
+    const token = hash([edits,events.filter(row=>employeeIds.includes(row.employee_id))]);
+    const keys = new Set(edits.map(row=>key(row.employee_id,row.kind,row.effective_date)));
+    const next = [...events.filter(row=>!keys.has(key(row.employee_id,row.kind,row.effective_date))),...edits]
+      .sort((a,b)=>b.effective_date.localeCompare(a.effective_date));
+    const days = kind === 'weekly' ? daysBetween(day,addDay(day,6)) : [day];
+    return { token,edits,preview:selected.map(person=>{
+      const rows = days.map(date=>({date,...views(next,person.id,date)}));
+      return { ...person,days:rows,total:rows.every(row=>row.net!=null) ? rows.reduce((sum,row)=>sum+row.net,0) : null };
+    }) };
+  }
+  async function mutate(body,action,write) {
+    if (!uuid(body.requestId)) throw fail('A valid request ID is required.');
+    const digest = hash([action,body]);
+    return withTransaction(async tx=>{
+      const prior = await getSql('SELECT digest,result FROM production_capacity_requests WHERE id=?',[body.requestId],tx);
+      if (prior) {
+        if (prior.digest!==digest) throw fail('Request ID already used.',409);
+        return JSON.parse(prior.result);
+      }
+      const now = clock().toISOString();
+      const result = await write(tx,now);
+      await runSql('INSERT INTO production_capacity_requests VALUES (?,?,?,?)',[body.requestId,digest,JSON.stringify(result),now],tx);
+      return result;
+    });
+  }
+  async function saveAvailability(body) {
+    return mutate(body,'availability',async (tx,now)=>{
+      const value = await setup(body,tx);
+      if (body.token!==value.token) throw fail('Availability changed. Preview the current changes before saving.',409);
+      if (body.confirmed!==true) throw fail('Confirm the availability preview before saving.');
+      if (value.preview.some(person=>person.days.some(day=>day.warnings.some(message=>message.includes('Overlapping') || message.includes('nonexistent'))))) {
+        throw fail('Resolve overlapping shifts and invalid local times before saving.');
+      }
+      for (const row of value.edits) await runSql('INSERT INTO production_availability_events VALUES (?,?,?,?,?,?,?)',
+        [row.employee_id,row.kind,row.effective_date,row.revision,row.payload,row.notes,now],tx);
+      return { saved:value.edits.length,preview:value.preview };
+    });
+  }
+  async function availability(from,to,showRetired=false) {
+    const days = daysBetween(from,to);
+    const [people,events] = await Promise.all([roster(),eventsThrough(to)]);
+    return {people,events:events.map(row=>({...row,payload:json(row)})),
+      dates:days.map(date=>({date,employees:people.filter(person=>person.active || showRetired && events.some(row=>row.employee_id===person.id && row.effective_date<=date))
+        .map(person=>({...person,...views(events,person.id,date)}))}))};
+  }
+
+  async function allocation(body) {
+    return mutate(body,'allocation',async (tx,now)=>{
+      const existingId = body.allocationId;
+      if (existingId && !uuid(existingId)) throw fail('Choose an allocation.');
+      const prior = existingId ? await getSql('SELECT * FROM production_capacity_allocations WHERE allocation_id=? ORDER BY revision DESC LIMIT 1',[existingId],tx) : null;
+      if (existingId && (!prior || prior.revision!==body.revision || prior.cancelled)) throw fail('Allocation changed. Reload before editing.',409);
+      const cancelled = body.cancelled===true;
+      if (cancelled && !prior) throw fail('Select an existing allocation.');
+      let row;
+      if (cancelled) row = { ...prior,notes:text(body.notes,1000) || prior.notes };
+      else {
+        if (!uuid(body.batchId) || !uuid(body.snapshotId) || !uuid(body.requirementId) || !hours(body.hours)) throw fail('Choose a forecast requirement and positive person-hours.');
+        const workDate = date(body.workDate,false);
+        const calendarBatch = await snapshots.batchById(body.batchId,tx);
+        const saved = await getSql('SELECT * FROM production_forecast_snapshots WHERE batch_id=? ORDER BY revision DESC LIMIT 1',[body.batchId],tx);
+        if (!calendarBatch || !saved || saved.id!==body.snapshotId) throw fail('Select the latest saved forecast for the current permanent batch.',409);
+        const evidence = JSON.parse(saved.snapshot_json);
+        if (evidence.batch.state!==calendarBatch.state) throw fail('Revise the stale forecast before allocating labor.',409);
+        const line = evidence.estimate.rows.find(entry=>entry.id===body.requirementId);
+        if (!line) throw fail('The requirement is not part of the selected forecast.');
+        if (body.employeeId != null && (!positiveId(body.employeeId) || !(await roster(tx)).some(person=>person.id===body.employeeId && person.active))) {
+          throw fail('Select an active employee or leave the allocation open.');
+        }
+        const active = (await allSql(currentAllocations,[],tx)).filter(entry=>entry.allocation_id!==existingId);
+        if (active.some(entry=>entry.batch_id===body.batchId && entry.requirement_id===line.id && entry.work_date===workDate &&
+          entry.employee_id===(body.employeeId ?? null))) throw fail('This requirement already has an allocation for this employee or open pool on that date. Edit it.',409);
+        let legacyId = body.legacyTaskId || null;
+        if (legacyId) {
+          if (!uuid(legacyId)) throw fail('Choose a permanent legacy task ID.');
+          const matching = legacyAllocations(await calendarRows(),parseCalendar,workDate,workDate,()=>null)
+            .filter(entry=>entry.taskId===legacyId && entry.batchId===body.batchId && !entry.unresolved);
+          if (matching.length!==1 || Math.abs(matching[0].hours-body.hours)>1e-9 ||
+            active.some(entry=>entry.work_date===workDate && entry.legacy_task_id===legacyId)) {
+            throw fail('A legacy replacement needs a unique permanent task on this batch and work date with the same hours.');
+          }
+        }
+        row = {batch_id:body.batchId,snapshot_id:saved.id,requirement_id:line.id,work_date:workDate,
+          minutes:body.hours*60,employee_id:body.employeeId ?? null,legacy_task_id:legacyId,notes:text(body.notes,1000)};
+      }
+      const id = existingId || randomUUID(), revision = (prior?.revision || 0)+1;
+      await runSql('INSERT INTO production_capacity_allocations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        [id,revision,row.batch_id,row.snapshot_id,row.requirement_id,row.work_date,row.minutes,row.employee_id,
+          row.legacy_task_id,row.notes,cancelled ? 1 : 0,now],tx);
+      return {id,revision};
+    });
+  }
+
+  async function demandCatalog() {
+    const calendar = (await labor.choices(undefined,undefined,{includeCompleted:true,strictProduct:true})).batches;
+    const latest = await snapshots.latestFor(calendar.map(batch=>batch.id));
+    const byBatch = new Map(latest.map(row=>[row.batch_id,row]));
+    return calendar.map(batch=>{
+      const saved = byBatch.get(batch.id);
+      return { id:batch.id,itemId:batch.item_id,name:batch.label,date:batch.date,snapshotId:saved?.id ?? null,
+        stale:Boolean(saved && (Number(batch.units || 0)!==(saved.batch.quantity ?? 0) || batch.item_id!==saved.item_id)),
+        estimate:saved?.estimate ?? null };
+    });
+  }
+
+  async function dashboard(from,to,hypothetical) {
+    const dates = daysBetween(from,to);
+    const load = (request,label) => request.catch(error=>{
+      console.error(label,error.message);
+      throw fail(label,503);
+    });
+    const [staff,calendar,catalog,allocations,aliases] = await Promise.all([
+      load(availability(from,to),'Employee availability could not be retrieved.'),
+      load(calendarRows(),'Calendar demand could not be retrieved.'),
+      load(demandCatalog(),'Forecast demand could not be retrieved.'),
+      load(allSql(currentAllocations),'Forecast allocations could not be retrieved.'),
+      load(allSql('SELECT name,employee_id FROM employee_name_aliases'),'Assignment identities could not be retrieved.')
+    ]);
+    const byBatch = new Map(catalog.map(row=>[row.id,row]));
+    const lookup = new Map();
+    for (const {name,employee_id} of [...aliases,...staff.people.map(row=>({name:row.name,employee_id:row.id}))]) {
+      const k = String(name || '').trim().toLowerCase();
+      if (!lookup.has(k)) lookup.set(k,new Set());
+      lookup.get(k).add(employee_id);
+    }
+    const resolve = name => {
+      const entry = lookup.get(String(name || '').trim().toLowerCase());
+      return entry?.size===1 ? [...entry][0] : null;
+    };
+    const legacy = legacyAllocations(calendar,parseCalendar,from,to,resolve);
+    const allocationsByRequirement = new Map();
+    for (const entry of allocations) {
+      const id = key(entry.snapshot_id,entry.requirement_id,'');
+      allocationsByRequirement.set(id,(allocationsByRequirement.get(id)||0)+entry.minutes/60);
+    }
+
+    let scenario;
+    if (hypothetical) {
+      const day = date(hypothetical.date,false);
+      if (!dates.includes(day)) throw fail('Choose a hypothetical date in this view.');
+      const employeeId = hypothetical.employeeId;
+      if (employeeId != null && !staff.people.some(person=>person.active && person.id===employeeId)) throw fail('Choose a current employee.');
+      if (hypothetical.staffMode && !['add','replace','remove','adjust'].includes(hypothetical.staffMode)) throw fail('Choose a staffing change.');
+      if (['replace','remove','adjust'].includes(hypothetical.staffMode) && !employeeId) throw fail('Choose an employee to change.');
+      const intervals = hypothetical.staffMode && hypothetical.staffMode!=='remove' ? exception({mode:'replace',...hypothetical.intervals}) : null;
+      const change = hypothetical.plannedChange ?? 0, explicit = hypothetical.scheduledCookHours ?? 0;
+      if (typeof change !== 'number' || !Number.isFinite(change) || Math.abs(change)>100000 || (explicit!==0 && !hours(explicit))) {
+        throw fail('Enter valid hypothetical labor hours.');
+      }
+      let forecast = null;
+      if (hypothetical.cook?.versionId) forecast = await requirements.forecastPreview(hypothetical.cook.versionId,hypothetical.cook);
+      if (explicit && !forecast) throw fail('Choose a hypothetical cook forecast before allocating its labor.');
+      scenario = {day,employeeId,staffMode:hypothetical.staffMode,intervals,change,explicit,forecast,
+        events:hypothetical.staffMode==='adjust' ? await eventsThrough(day) : null};
+    }
+
+    const results = dates.map((day,index)=>{
+      const warnings = new Set(), workers = staff.dates[index].employees.map(person=>({...person,assigned:0}));
+      const whatIf = scenario?.day===day ? scenario : null;
+      if (whatIf?.staffMode) {
+        const existing = workers.findIndex(person=>person.id===whatIf.employeeId);
+        if (whatIf.staffMode==='remove') workers.splice(existing,1);
+        else if (whatIf.staffMode==='adjust') Object.assign(workers[existing],views(whatIf.events,whatIf.employeeId,day,whatIf.intervals));
+        else {
+          const computed = sourcesFor(day,()=>null,date=>date===day ? whatIf.intervals : null);
+          if (whatIf.staffMode==='replace') Object.assign(workers[existing],computed);
+          else workers.push({id:null,name:'Hypothetical employee',assigned:0,...computed});
+        }
+      }
+      const map = new Map(workers.map(person=>[person.id,person]));
+      const dayAllocations = allocations.filter(row=>row.work_date===day);
+      const dayLegacy = legacy.filter(row=>row.date===day);
+      const phases = {Cooking:0,Processing:0,Packaging:0,'Other or Unclassified':0};
+      let scheduledForecast=0, scheduledLegacy=0, scheduled=0, assigned=0, unassigned=0, unresolved=false;
+      const warn = message=>{warnings.add(message);unresolved=true;};
+      function credit(amount,employeeId,phase,hasAssignment=employeeId!=null) {
+        scheduled+=amount;
+        phases[Object.hasOwn(phases,phase) ? phase : 'Other or Unclassified']+=amount;
+        if (hasAssignment) {
+          assigned+=amount;
+          if (!employeeId || !map.has(employeeId)) warn('An assignment has no active or unambiguous employee identity.');
+          else map.get(employeeId).assigned+=amount;
+        } else unassigned+=amount;
+      }
+      const replacements = new Set();
+      for (const entry of dayAllocations) {
+        const planned = byBatch.get(entry.batch_id), amount = entry.minutes/60;
+        const line = planned?.estimate?.rows.find(row=>row.id===entry.requirement_id);
+        scheduledForecast+=amount;
+        const replacedByCurrent = planned?.snapshotId && planned.snapshotId!==entry.snapshot_id &&
+          dayAllocations.some(other=>other.batch_id===entry.batch_id && other.snapshot_id===planned.snapshotId);
+        if (replacedByCurrent) warn('Multiple forecast versions allocate this batch on the same date. Older allocations are shown separately pending reconciliation.');
+        else credit(amount,entry.employee_id,line?.phase);
+        if (!planned || planned.stale || planned.snapshotId!==entry.snapshot_id) warn('Scheduled allocation references an unavailable, stale, or superseded forecast.');
+        if (line?.laborSeconds == null) warn('An allocated requirement has incomplete forecast demand.');
+        else if (allocationsByRequirement.get(key(entry.snapshot_id,entry.requirement_id,''))>line.laborSeconds/3600+1e-9) {
+          warnings.add('Allocated hours exceed the approved forecast for ' + line.name + '.');
+        }
+        if (entry.legacy_task_id) {
+          const matched = dayLegacy.filter(row=>row.taskId===entry.legacy_task_id && row.batchId===entry.batch_id);
+          if (matched.length===1 && !matched[0].unresolved && Math.abs(matched[0].hours-amount)<1e-9) replacements.add(entry.legacy_task_id);
+          else warn('A reviewed legacy match changed and needs reconciliation.');
+        }
+      }
+      for (const entry of dayLegacy) {
+        scheduledLegacy+=entry.hours;
+        if (entry.unresolved) warn('Legacy planned hours lack an unambiguous allocation or exceed their plan.');
+        if (replacements.has(entry.taskId)) continue;
+        if (entry.generated) {
+          warn('Generated legacy work may duplicate forecast demand. Review its permanent task allocation.');
+          continue;
+        }
+        for (const item of entry.assignments) credit(item.hours,item.employeeId,null,Boolean(item.name));
+      }
+
+      const cooks = catalog.filter(row=>row.date===day);
+      const authoritative = calendar.filter(row=>row.schedule_date===day).flatMap(row=>batches(parseCalendar(row.tasks)));
+      if (authoritative.some(entry=>!byBatch.has(entry.batch.batch_id))) warn('A cook has an unresolved batch identity or product mapping.');
+      let generated=null, unallocated=null;
+      for (const cook of cooks) {
+        if (!cook.estimate) { warn('A scheduled cook has no saved forecast.'); continue; }
+        if (cook.stale) { warn('A scheduled cook has a stale saved forecast.'); continue; }
+        if (cook.estimate.knownLaborSeconds!=null) generated=(generated??0)+cook.estimate.knownLaborSeconds/3600;
+        if (cook.estimate.totalLaborSeconds==null) warn('A scheduled cook has an incomplete forecast.');
+        for (const row of cook.estimate.rows) if (row.laborSeconds!=null) {
+          const remainder=Math.max(0,row.laborSeconds/3600-(allocationsByRequirement.get(key(cook.snapshotId,row.id,''))||0));
+          unallocated=(unallocated??0)+remainder;
+        }
+      }
+      if (whatIf) {
+        if (whatIf.change + scheduled<0) throw fail('Hypothetical reduction exceeds known scheduled demand.');
+        scheduled+=whatIf.change;
+        credit(whatIf.explicit,null,null);
+        if (whatIf.change) {
+          if (whatIf.change>0) { phases['Other or Unclassified']+=whatIf.change; unassigned+=whatIf.change; }
+          else {
+            // A total-only reduction cannot identify whose assignment was removed.
+            warn('The hypothetical reduction is not tied to a specific employee or phase.');
+          }
+        }
+        if (whatIf.forecast) {
+          const forecast=whatIf.forecast;
+          if (forecast.knownLaborSeconds!=null) {
+            const total=forecast.knownLaborSeconds/3600;
+            generated=(generated??0)+total;
+            unallocated=(unallocated??0)+Math.max(0,total-whatIf.explicit);
+            if (whatIf.explicit>total) warnings.add('Hypothetical allocated hours exceed known forecast labor.');
+          }
+          if (forecast.totalLaborSeconds==null) warn('The hypothetical cook forecast is incomplete.');
+        }
+      }
+      if (unallocated>1e-9) warn('Some generated forecast labor has no work date.');
+      const known = workers.filter(person=>person.net!=null);
+      const available = known.length ? known.reduce((sum,person)=>sum+person.net,0) : workers.length ? null : 0;
+      if (known.length!==workers.length) warnings.add('Some employee availability is missing or conflicting.');
+      for (const person of workers) {
+        person.remaining=person.net==null ? null : person.net-person.assigned;
+        person.overAllocated=person.remaining!=null && person.remaining < -1e-9;
+      }
+      const total = property=>known.length || !workers.length ? known.reduce((sum,person)=>sum+person[property],0) : null;
+      const capacity = compare(available,scheduled,known.length===workers.length,!unresolved);
+      return {date:day,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
+        gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
+        available,scheduledForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
+        availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
+        scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,cooks:cooks.map(({estimate,...cook})=>cook)};
+    });
+    const complete=results.every(row=>row.capacity.complete);
+    const available=results.some(row=>row.available!=null) ? results.reduce((sum,row)=>sum+(row.available??0),0) : null;
+    const scheduled=results.reduce((sum,row)=>sum+row.scheduled,0);
+    return { hypothetical:Boolean(scenario),days:results,
+      weekly:{available,scheduled,complete,balance:complete ? available-scheduled : null,
+        unallocated:results.some(row=>row.unallocated!=null) ? results.reduce((sum,row)=>sum+(row.unallocated??0),0) : null} };
+  }
+  function register(app) {
+    const route = (method,path,handler)=>app[method]('/admin/production-capacity'+path,async (req,res)=>{
+      if (!requireAdmin(req,res)) return;
+      res.set('Cache-Control','no-store');
+      try { res.json(await handler(req)); }
+      catch(error) {
+        if (!error.status) console.error('Production capacity:',error.message);
+        res.status(error.status || 500).json({message:error.status ? error.message : 'Availability or scheduled demand could not be retrieved or saved.'});
+      }
+    });
+    route('get','/availability',req=>availability(req.query.from,req.query.to,true));
+    route('post','/availability/preview',req=>setup(req.body || {}));
+    route('post','/availability',req=>saveAvailability(req.body || {}));
+    route('get','/dashboard',req=>dashboard(req.query.from,req.query.to));
+    route('get','/calendar',async req=>{
+      const result=await dashboard(req.query.from,req.query.to);
+      return {days:result.days.map(({date,scheduled,available,capacity})=>({date,scheduled,available,capacity}))};
+    });
+    route('post','/preview',req=>dashboard(req.body?.from,req.body?.to,req.body?.scenario || {}));
+    route('get','/forecasts',demandCatalog);
+    route('get','/allocations/:id/history',req=>{
+      if (!uuid(req.params.id)) throw fail('Choose an allocation.');
+      return allSql('SELECT * FROM production_capacity_allocations WHERE allocation_id=? ORDER BY revision DESC',[req.params.id]);
+    });
+    route('post','/allocations',req=>allocation(req.body || {}));
+  }
+  return {initialize,register,availability,setup,saveAvailability,allocation,dashboard};
+};
+module.exports.compare=compare;
+module.exports.legacyAllocations=legacyAllocations;

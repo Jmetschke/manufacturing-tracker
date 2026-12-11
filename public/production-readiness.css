@@ -47,3 +47,16 @@
 .card-forecast select, .card-forecast input { max-width: 100%; }
 .card-forecast .forecast-message:empty, #calendarForecastRetry:empty { display: none; }
 .batch-row > .card-forecast { grid-column: 1 / -1; }
+
+.production-capacity .capacity-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.75rem;align-items:start; }
+.production-capacity label { display:grid;gap:.3rem;min-width:0; }
+.production-capacity select,.production-capacity textarea,.production-capacity input { max-width:100%; }
+.production-capacity input[type=checkbox] { justify-self:start; }
+.production-capacity details { margin:.65rem 0;border:1px solid #cbd5e1;border-radius:.35rem;padding:.65rem;overflow-wrap:anywhere; }
+.production-capacity summary { cursor:pointer;font-weight:600; }
+.production-capacity .capacity-day meter { display:block;width:min(100%,22rem);margin-bottom:.4rem; }
+.calendar-capacity-summary { border-top:1px solid #cbd5e1;font-size:.74em;overflow-wrap:anywhere;margin:.35rem 0;padding-top:.2rem; }
+.production-capacity meter::-webkit-meter-optimum-value,
+.production-capacity meter::-webkit-meter-suboptimum-value,
+.production-capacity meter::-webkit-meter-even-less-good-value { background:#447398; }
+.production-capacity meter::-moz-meter-bar { background:#447398; }

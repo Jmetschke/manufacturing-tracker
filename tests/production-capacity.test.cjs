@@ -1,0 +1,167 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const create = require('../server/production-capacity');
+const { compare,legacyAllocations } = create;
+const { sourcesFor,weekly,exception,instant } = require('../server/production-availability');
+const monday='2026-12-07';
+const period=(start,end)=>({start,end});
+const shift=()=>({shifts:[period('08:00','16:00')],breaks:[period('12:00','12:30')]});
+const pattern=value=>Array.from({length:7},(_,index)=>index===1?value:{});
+const request=body=>({...body,requestId:randomUUID()});
+
+test('examples A, B, C and E preserve full precision, overlapping deductions and unknown capacity',()=>{
+  const employees=Array.from({length:6},()=>sourcesFor(monday,()=>weekly(pattern({
+    ...shift(),commitments:[period('09:00','09:30')]
+  })),()=>null));
+  const sum=key=>employees.reduce((total,row)=>total+row[key],0);
+  assert.equal(sum('gross'),48);
+  assert.equal(sum('breaks'),3);
+  assert.equal(sum('net'),42);
+  assert.deepEqual(compare(42,51.5,true,true),{complete:true,shortage:9.5,unused:0,balance:-9.5});
+  assert.equal(compare(42,35,true,false).unused,null);
+  const overlapping=sourcesFor(monday,()=>weekly(pattern({...shift(),commitments:[period('11:30','13:30')]})),()=>null);
+  assert.equal(overlapping.net,6);
+  assert.equal(overlapping.breaks,.5);
+  assert.equal(overlapping.commitments,1.5);
+});
+
+test('effective availability handles overnight, DST, overlaps, daily adjustments, and explicit zero',()=>{
+  const spring=weekly(Array.from({length:7},(_,index)=>index===6?{shifts:[period('22:00','30:00')],breaks:[period('25:00','25:30')]}:{}));
+  const overnight=sourcesFor('2026-03-08',()=>spring,()=>null);
+  assert.equal(overnight.gross,5);
+  assert.equal(overnight.net,4.5);
+  assert.equal(instant('2026-11-01','02:00')-instant('2026-11-01','01:00'),7200000);
+  assert.throws(()=>instant('2026-03-08','02:30'),/nonexistent/);
+  assert.equal(sourcesFor(monday,()=>null,()=>null).net,null);
+  assert.equal(sourcesFor(monday,()=>weekly(pattern({})),()=>null).net,0);
+  assert.equal(sourcesFor(monday,()=>weekly(pattern(shift())),day=>day===monday?exception({mode:'off'}):null).net,0);
+  const adjusted=sourcesFor(monday,()=>weekly(pattern(shift())),day=>day===monday?exception({
+    mode:'adjust',shifts:[period('17:00','19:00')],absences:[period('14:00','16:00')]
+  }):null);
+  assert.equal(adjusted.net,7.5);
+  const overlap=sourcesFor(monday,()=>weekly(pattern(shift())),day=>day===monday?exception({
+    mode:'adjust',shifts:[period('15:00','19:00')]
+  }):null);
+  assert.equal(overlap.net,null);
+  assert.match(overlap.warnings.join(),/Overlapping/);
+});
+
+async function fixture(t) {
+  const db=new DatabaseSync(':memory:'); t.after(()=>db.close());
+  db.exec(`CREATE TABLE employee_choices(id INTEGER PRIMARY KEY,name TEXT,active INTEGER);
+    INSERT INTO employee_choices VALUES(1,'Alex',1),(2,'Sam',1);
+    CREATE TABLE employee_name_aliases(name TEXT,employee_id INTEGER);
+    INSERT INTO employee_name_aliases VALUES('Old Alex',1);
+    CREATE TABLE production_forecast_snapshots(id TEXT PRIMARY KEY,batch_id TEXT,revision INTEGER,snapshot_json TEXT);
+    CREATE TABLE time_logs(id INTEGER,quantity INTEGER); INSERT INTO time_logs VALUES(1,5000);`);
+  const batch=randomUUID(), requirement=randomUUID(), snapshot=randomUUID(), task=randomUUID();
+  const estimate={knownLaborSeconds:144000,totalLaborSeconds:144000,rows:[{id:requirement,name:'Cook',phase:'Cooking',laborSeconds:144000}]};
+  const saved={id:snapshot,batch_id:batch,item_id:1,batch:{state:'same',quantity:5000},estimate};
+  db.prepare('INSERT INTO production_forecast_snapshots VALUES(?,?,?,?)').run(snapshot,batch,1,JSON.stringify(saved));
+  const scheduled={id:batch,item_id:1,label:'Pilot',date:monday,units:'5000'};
+  const calendar=[{schedule_date:monday,tasks:{batchHijnx:[{batch_id:batch,item:'Pilot'}],tasks:[],processingTasks:[]}}];
+  let pending=Promise.resolve();
+  const service=create({
+    allSql:async(sql,args=[])=>db.prepare(sql).all(...args),getSql:async(sql,args=[])=>db.prepare(sql).get(...args),
+    runSql:async(sql,args=[])=>db.prepare(sql).run(...args),
+    withTransaction(fn) {
+      const operation=pending.then(async()=>{
+        db.exec('BEGIN IMMEDIATE');
+        try{const result=await fn(db);db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}
+      });pending=operation.catch(()=>{});return operation;
+    },
+    calendarRows:async()=>calendar,parseCalendar:value=>value,
+    snapshots:{batchById:async id=>id===batch?{state:'same'}:null,latestFor:async()=>[saved]},
+    labor:{choices:async()=>({batches:[scheduled]})},
+    requirements:{forecastPreview:async()=>estimate},requireAdmin:(req,res)=>req.admin || (res.status(403).json({}),false)
+  });
+  await service.initialize();
+  return {service,db,batch,requirement,snapshot,task,calendar,scheduled};
+}
+async function set(service,body) {
+  const preview=await service.setup(body);
+  return service.saveAvailability(request({...body,token:preview.token,confirmed:true}));
+}
+
+test('versioned schedules, bulk confirmation, individual changes, rename, retirement and stale retries',async t=>{
+  const {service,db}=await fixture(t);
+  const first={employeeIds:[1,2],kind:'weekly',date:monday,payload:pattern(shift())};
+  const reviewed=await service.setup(first);
+  const save=request({...first,confirmed:true,token:reviewed.token});
+  assert.deepEqual(await service.saveAvailability(save),await service.saveAvailability(save));
+  await assert.rejects(service.saveAvailability(request({...save})),{status:409});
+  await set(service,{employeeIds:[1],kind:'weekly',date:'2026-12-14',payload:pattern({shifts:[period('08:00','14:00')]})});
+  await set(service,{employeeIds:[2],kind:'exception',date:monday,payload:{mode:'off'}});
+  db.prepare("UPDATE employee_choices SET name='Alex Renamed',active=0 WHERE id=1").run();
+  const result=await service.availability(monday,'2026-12-14',true);
+  assert.equal(result.dates[0].employees.find(row=>row.id===1).net,7.5);
+  assert.equal(result.dates[0].employees.find(row=>row.id===2).net,0);
+  assert.equal(result.dates[7].employees.find(row=>row.id===1).net,6);
+  assert.equal(result.dates[7].employees.find(row=>row.id===1).name,'Alex Renamed');
+  assert.equal(result.dates[7].employees.find(row=>row.id===2).net,7.5);
+});
+
+test('example D, multiple work dates, legacy reconciliation, actual records untouched and hypothetical read-only',async t=>{
+  const {service,db,batch,requirement,snapshot,task,calendar,scheduled}=await fixture(t);
+  await set(service,{employeeIds:[1,2],kind:'weekly',date:monday,payload:pattern(shift())});
+  const work={batchId:batch,requirementId:requirement,snapshotId:snapshot,workDate:monday,hours:5};
+  const first=request(work);
+  const [original,replay]=await Promise.all([service.allocation(first),service.allocation(first)]);
+  assert.deepEqual(original,replay);
+  let report=await service.dashboard(monday,'2026-12-08');
+  assert.equal(report.days[0].scheduled,5);
+  assert.equal(report.days[0].generated,40);
+  assert.equal(report.days[0].unallocated,35);
+  assert.equal(report.days[0].capacity.unused,null);
+  assert.equal(report.days[0].unassigned,5);
+  assert.equal(report.weekly.unallocated,35);
+  await assert.rejects(service.allocation(request(work)),{status:409});
+  calendar[0].tasks.processingTasks.push({text:'Explicit task',autoGenerated:true,generatedTaskPlanned:true,taskId:task,batch_task_id:task,batch_id:batch,
+    scheduleDate:monday,days:1,totalHours:5,assignments:[{dayIndex:0,employee:'Old Alex',hours:5}]});
+  report=await service.dashboard(monday,monday);
+  assert.equal(report.days[0].scheduledLegacy,5);
+  assert.equal(report.days[0].scheduled,5);
+  assert.match(report.days[0].warnings.join(),/duplicate/);
+  const edit=request({...work,allocationId:original.id,revision:1,employeeId:1,legacyTaskId:task});
+  await service.allocation(edit);
+  await assert.rejects(service.allocation(request({...edit})),{status:409});
+  await service.allocation(request({...work,workDate:'2026-12-08',hours:35}));
+  await service.allocation(request({...work,workDate:'2026-12-08',hours:2,employeeId:2}));
+  report=await service.dashboard(monday,'2026-12-08');
+  assert.equal(report.days[0].scheduled,5);
+  assert.equal(report.days[0].unallocated,0);
+  assert.equal(report.days[1].scheduled,37);
+  assert.equal(report.days[1].workers.find(row=>row.id===2).overAllocated,true);
+  assert.match(report.days[1].warnings.join(),/exceed/);
+  const count=db.prepare('SELECT COUNT(*) AS n FROM production_capacity_requests').get().n;
+  const hypothetical=await service.dashboard(monday,monday,{date:monday,staffMode:'adjust',employeeId:1,
+    intervals:{commitments:[period('09:00','10:00')]},cook:{versionId:'fixture'},scheduledCookHours:3});
+  assert.equal(hypothetical.days[0].available,14);
+  assert.equal(hypothetical.days[0].generated,80);
+  assert.equal(hypothetical.days[0].scheduled,8);
+  assert.equal(hypothetical.days[0].unallocated,37);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM production_capacity_requests').get().n,count);
+  assert.equal(db.prepare('SELECT quantity FROM time_logs').get().quantity,5000);
+  scheduled.units='5600';
+  assert.match((await service.dashboard(monday,monday)).days[0].warnings.join(),/stale/);
+  const routes=[];
+  service.register({get:(path,fn)=>routes.push(fn),post:(path,fn)=>routes.push(fn)});
+  for(const route of routes) {
+    const response={status(code){this.code=code;return this;},json(){}};
+    await route({admin:false},response);
+    assert.equal(response.code,403);
+  }
+});
+
+test('standalone legacy work keeps its dates and leaves undated multi-day hours unresolved',()=>{
+  const rows=[{schedule_date:monday,tasks:{tasks:[
+    {text:'Standalone',totalHours:3,days:1,assignments:[{dayIndex:0,employee:'Unique',hours:2}]},
+    {text:'Multi-day',totalHours:4,days:2}
+  ]}}];
+  const result=legacyAllocations(rows,value=>value,monday,'2026-12-08',name=>name==='Unique'?1:null);
+  assert.equal(result[0].hours,3);
+  assert.equal(result[0].assignments[0].employeeId,1);
+  assert.equal(result[1].unresolved,true);
+});

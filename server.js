@@ -1948,6 +1948,13 @@ require("./server/production-card-forecasts")({
   requirements: productionRequirements, labor: productionLabor, evidence: productionEvidence, requireAdmin: requireAdminAccessRoute
 }).register(app);
 
+const productionCapacity = require("./server/production-capacity")({
+  allSql, getSql, runSql, withTransaction, calendarRows: () => getAllScheduleRows(calendarDb),
+  parseCalendar: parseSchedulePayloadForCleanup, snapshots: productionForecastSnapshots, requirements: productionRequirements,
+  labor: productionLabor, requireAdmin: requireAdminAccessRoute
+});
+productionCapacity.register(app);
+
 async function initializeDatabase() {
   await deliveryAssignments.initialize(runSql);
 
@@ -2296,6 +2303,7 @@ async function initializeDatabase() {
   await productionEvidence.initialize();
   await productionRequirements.initialize();
   await productionForecastSnapshots.initialize();
+  await productionCapacity.initialize();
   await seedInitialItems();
   await seedItemProductionCompanies();
   await removeNames("items", ["Item A", "Item B"]);

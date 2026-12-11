@@ -1,0 +1,371 @@
+window.ProductionCapacity = (() => {
+  const path='/admin/production-capacity', weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const groups={shifts:'Working shifts',breaks:'Breaks',commitments:'Non-production commitments',absences:'Absences'};
+  const node=(tag,value)=>{const el=document.createElement(tag); if(value!=null) el.textContent=value; return el;};
+  const fmt=value=>value==null?'Unknown':Number(value).toLocaleString(undefined,{maximumFractionDigits:2})+' h';
+  const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const shift=(date,days)=>new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
+  const sunday=date=>shift(date,-new Date(date).getUTCDay());
+  const first=panel=>document.getElementById(panel);
+  const id=()=>crypto.randomUUID();
+  const retained=new Map();
+  async function api(url,body) {
+    const response=await adminFetch(path+url,body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(25000)}
+      : {cache:'no-store',signal:AbortSignal.timeout(25000)});
+    const value=await response.json().catch(()=>null);
+    if(!response.ok || !value) throw new Error(value?.message || 'Availability or demand request failed.');
+    return value;
+  }
+  async function write(url,body) {
+    const fingerprint=JSON.stringify([url,body]);
+    if(!retained.has(fingerprint)) retained.set(fingerprint,id());
+    const result=await api(url,{...body,requestId:retained.get(fingerprint)});
+    retained.delete(fingerprint);
+    return result;
+  }
+  const range=(from,to)=>'?'+new URLSearchParams({from,to});
+  function button(label,run,status) {
+    const element=node('button',label); element.type='button';
+    element.onclick=async event=>{
+      event.stopPropagation();
+      element.disabled=true;
+      try{await run();}catch(error){status.textContent=error.message;}finally{element.disabled=false;}
+    };
+    return element;
+  }
+  function field(parent,label,type,values,initial) {
+    const wrap=node('label',label), input=node(values?'select':type==='textarea'?'textarea':'input');
+    input.setAttribute('aria-label',label);
+    if(values) for(const [value,name] of values) input.add(new Option(name,value));
+    else if(type!=='textarea') input.type=type;
+    if(type==='number') input.step='any';
+    if(type==='checkbox') input.checked=Boolean(initial);
+    else if(initial!=null || !values) input.value=initial??'';
+    wrap.append(input); parent.append(wrap); return input;
+  }
+  function detail(title) {
+    const element=node('details'); element.append(node('summary',title)); return element;
+  }
+  function list(values) {
+    const el=node('ul'); for(const value of values) el.append(node('li',value)); return el;
+  }
+  function grid() { const el=node('div');el.className='capacity-grid';return el; }
+  function status() { const el=node('p');el.setAttribute('role','status');return el; }
+  function intervals(parent,value={}) {
+    const block=grid(), fields={};
+    for(const [kind,name] of Object.entries(groups)) fields[kind]=field(block,name,'textarea',null,
+      (value[kind]||[]).map(interval=>interval.start+'-'+interval.end).join('\n'));
+    parent.append(block);
+    return ()=>Object.fromEntries(Object.entries(fields).map(([kind,input])=>[kind,input.value.split('\n').filter(line=>line.trim()).map(raw=>{
+      const parts=raw.trim().match(/^(\d\d:\d\d)\s*[-–]\s*(\d\d:\d\d)$/);
+      if(!parts) throw new Error('Enter intervals as HH:MM-HH:MM, one per line.');
+      return {start:parts[1],end:parts[2]};
+    })]));
+  }
+  const help='Enter one HH:MM-HH:MM interval per line in Central Time. Use 26:00 for 2 a.m. the following day. Example: 08:00-16:30, with a separate 12:00-12:30 break.';
+  function availabilityRow(employee) {
+    return employee.name+(employee.active?'':' · Retired')+' · '+fmt(employee.net)+(employee.warnings.length?' · '+employee.warnings.join(' '):'');
+  }
+  let staffDate, staffVersion=0;
+  async function availability(date=staffDate||today(),selectedEmployee) {
+    staffDate=date;
+    const version=++staffVersion, panel=first('employeeAvailabilityPanel');
+    const message=status(), toolbar=grid(), body=node('div');
+    panel.replaceChildren(node('h3','Employee Availability'),toolbar,message,body);
+    const input=field(toolbar,'Availability week containing','date',null,date);
+    input.onchange=()=>availability(input.value,selectedEmployee);
+    toolbar.append(button('Previous Week',()=>availability(shift(input.value,-7),selectedEmployee),message),
+      button('Next Week',()=>availability(shift(input.value,7),selectedEmployee),message));
+    const start=sunday(date);
+    message.textContent='Loading availability…';
+    try {
+      const result=await api('/availability'+range(start,shift(start,6)));
+      if(version!==staffVersion) return;
+      message.textContent='';
+      const weeklyTotals=grid();
+      for(const row of result.dates) {
+        const configured=row.employees.filter(employee=>employee.active && employee.net!=null);
+        const display=detail(row.date+' · '+fmt(configured.length ? configured.reduce((sum,employee)=>sum+employee.net,0):null)+' known');
+        display.append(list(row.employees.map(availabilityRow)));
+        weeklyTotals.append(display);
+      }
+      const activeDays=result.dates.flatMap(row=>row.employees.filter(person=>person.active));
+      const known=activeDays.filter(person=>person.net!=null);
+      body.append(node('p','Weekly known availability · '+fmt(known.length?known.reduce((sum,person)=>sum+person.net,0):null)+
+        (known.length!==activeDays.length?' · Some schedules unresolved':'')),weeklyTotals);
+      const form=detail('Configure Weekly Schedules and Date Exceptions'), selectors=grid(), editor=node('div'), preview=node('div');
+      form.open=true;
+      body.append(form);form.append(selectors,node('p',help),editor,preview);
+      const active=result.people.filter(employee=>employee.active);
+      const employee=field(selectors,'Copy or edit employee schedule','select',[['','Choose employee'],...active.map(row=>[row.id,row.name])],selectedEmployee);
+      const kind=field(selectors,'Availability record','select',[['weekly','Weekly recurring schedule'],['exception','Single date exception']]);
+      const effective=field(selectors,'Effective or exception date','date',null,date);
+      const notes=field(selectors,'Administrator notes','text');
+      const targets=detail('Choose employees for a bulk schedule');
+      const checks=active.map(person=>[person.id,field(targets,person.name,'checkbox')]);
+      form.append(targets);
+      let getPayload;
+      function draw() {
+        editor.replaceChildren();preview.replaceChildren();
+        const chosen=result.events.find(row=>row.employee_id===Number(employee.value) && row.kind===kind.value &&
+          (kind.value==='weekly' ? row.effective_date<=effective.value : row.effective_date===effective.value));
+        notes.value=chosen?.notes || '';
+        if(kind.value==='weekly') {
+          const fields=weekdays.map((name,index)=>{
+            const row=detail(name);editor.append(row);return intervals(row,chosen?.payload[index]);
+          });
+          getPayload=()=>fields.map(read=>read());
+        } else {
+          const modes=[['adjust','Add shifts, commitments or absences'],['replace','Replace day shifts and commitments'],
+            ['off','Full-day absence'],['inherit','Use recurring schedule']];
+          const mode=field(editor,'Exception type','select',modes,chosen?.payload.mode || 'adjust');
+          const read=intervals(editor,chosen?.payload);
+          getPayload=()=>({mode:mode.value,...read()});
+        }
+        targets.hidden=kind.value!=='weekly';
+      }
+      employee.onchange=kind.onchange=effective.onchange=draw;draw();
+      form.append(button('Preview Availability Change',async()=>{
+        const bulk=checks.filter(([,input])=>input.checked).map(([employee])=>employee);
+        const employeeIds=kind.value==='weekly' && bulk.length ? bulk : [Number(employee.value)];
+        const payload={employeeIds,kind:kind.value,date:effective.value,notes:notes.value,payload:getPayload()};
+        const plan=await api('/availability/preview',payload);
+        preview.replaceChildren(list(plan.preview.map(person=>person.name+' · '+fmt(person.total)+': '+person.days.map(row=>
+          row.date+' '+fmt(row.net)+(row.warnings.length?' '+row.warnings.join(' '):'')).join(' | '))));
+        const reviewed=field(preview,'Confirm these employee availability changes','checkbox');
+        preview.append(button('Save Reviewed Availability',async()=>{
+          if(!reviewed.checked) throw new Error('Confirm the preview first.');
+          await write('/availability',{...payload,token:plan.token,confirmed:true});
+          await availability(effective.value,employee.value);
+        },message));
+      },message));
+    }catch(error){if(version===staffVersion) message.textContent=error.message;}
+  }
+
+  function balance(row) {
+    if(row.capacity.shortage>0) return (row.capacity.complete?'Shortage · ':'Minimum known shortage · ')+fmt(row.capacity.shortage);
+    if(row.capacity.complete) return 'Unused capacity · '+fmt(row.capacity.unused);
+    return 'Provisional · Capacity or demand unresolved';
+  }
+  function openCook(cook) {
+    adminCalendarStartDate=startOfWeek(new Date(cook.date+'T12:00:00'));
+    showAdminTab('calendar');
+    return adminFetch('/schedule'+range(cook.date,cook.date)).then(async response=>{
+      if(!response.ok) throw new Error('Could not reopen the production card.');
+      const rows=await response.json();
+      renderAdminFocusedScheduleDay(cook.date,parseSchedulePayload(rows[0]?.tasks||''),[]);
+      const forecast=document.querySelector('[data-detail-forecast="'+cook.id+'"]');
+      if(forecast) forecast.open=true;
+    });
+  }
+  function comparison(result,parent,message,allocationEditor) {
+    parent.replaceChildren();
+    const headline=grid(); parent.append(headline);
+    headline.append(node('p',(result.hypothetical?'Hypothetical · ':'')+'Known capacity in this view · '+fmt(result.weekly.available)),
+      node('p','Known scheduled demand · '+fmt(result.weekly.scheduled)),node('p','Net balance in this view · '+fmt(result.weekly.balance)),
+      node('p','Unallocated cook forecast labor · '+fmt(result.weekly.unallocated)));
+    for(const row of result.days) {
+      const details=detail(row.date+' · '+fmt(row.available)+' available / '+fmt(row.scheduled)+' scheduled · '+balance(row));
+      details.className='capacity-day';
+      const scale=Math.max(row.available||0,row.scheduled,1);
+      for(const [label,value] of [['Known availability',row.available],['Known scheduled',row.scheduled]]) {
+        if(value==null) continue;
+        const meter=node('meter');meter.max=scale;meter.value=value;meter.setAttribute('aria-label',label);
+        details.append(node('span',label+' '+fmt(value)),meter);
+      }
+      details.append(list([
+        'Scheduled employees · '+row.employeeCount+' | Unconfigured employees · '+row.unconfigured,
+        'Gross '+fmt(row.gross)+' · Breaks '+fmt(row.breaks)+' · Commitments '+fmt(row.commitments)+' · Absences '+fmt(row.absences),
+        'Forecast allocated '+fmt(row.scheduledForecast)+' · Legacy planned '+fmt(row.scheduledLegacy),
+        'Assigned '+fmt(row.assigned)+' · Open '+fmt(row.unassigned),
+        'Labor generated by cooks '+fmt(row.generated)+' · Unallocated '+fmt(row.unallocated),
+        ...Object.entries(row.phases).map(([phase,value])=>phase+' scheduled · '+fmt(value)+(row.demandComplete?'':' known')),
+        ...(row.scenarioChange ? ['Hypothetical total-only labor adjustment · '+fmt(row.scenarioChange)] : []),
+        ...row.warnings
+      ]));
+      const employeeDetails=detail('Employee assignments and availability');
+      for(const person of row.workers) {
+        const entry=node('div');
+        entry.append(node('p',availabilityRow(person)+' · Gross '+fmt(person.gross)+' · Breaks '+fmt(person.breaks)+
+          ' · Non-production '+fmt(person.commitments)+' · Assigned '+fmt(person.assigned)+' · Remaining '+fmt(person.remaining)+
+          (person.overAllocated?' · Over-allocated by total hours':'')));
+        if(person.id) entry.append(button('Review '+person.name+' schedule',()=>{showAdminTab('employeeAvailability',{date:row.date,employeeId:person.id});},message));
+        employeeDetails.append(entry);
+      }
+      details.append(employeeDetails);
+      const allocationDetails=detail('Scheduled work and reconciliation');
+      for(const item of row.legacy) allocationDetails.append(node('p',item.name+' · Legacy '+fmt(item.hours)+
+        (item.taskId?' · Task ID '+item.taskId:'')+(item.unresolved?' · Allocation unresolved':'')));
+      for(const item of row.allocations) {
+        allocationDetails.append(node('p','Forecast allocation · '+fmt(item.minutes/60)+' · '+(item.employee_id?'Employee ID '+item.employee_id:'Open')+
+          ' · '+item.notes));
+        if(allocationEditor) allocationDetails.append(button('Edit Forecast Allocation',()=>allocationEditor(item,row.date),message));
+      }
+      details.append(allocationDetails);
+      for(const cook of row.cooks) details.append(button('Open '+cook.name+' production card',()=>openCook(cook),message));
+      if(!result.hypothetical) details.append(button('Review availability for '+row.date,()=>showAdminTab('employeeAvailability',{date:row.date}),message));
+      parent.append(details);
+    }
+  }
+
+  let capacityDate, mode='weekly', capacityVersion=0, calendarData;
+  async function open(date=capacityDate||today()) {
+    capacityDate=date;
+    const version=++capacityVersion;
+    const panel=first('productionCapacityPanel'), toolbar=grid(), message=status(), output=node('div');
+    panel.replaceChildren(node('h3','Production Capacity'), toolbar,message,output);
+    const input=field(toolbar,'Capacity date','date',null,date);
+    input.onchange=()=>open(input.value);
+    const view=field(toolbar,'Capacity view','select',[['weekly','Weekly'],['daily','Daily']],mode);
+    view.onchange=()=>{mode=view.value;open(input.value);};
+    toolbar.append(button('Previous Period',()=>open(shift(input.value,mode==='daily'?-1:-7)),message),
+      button('Next Period',()=>open(shift(input.value,mode==='daily'?1:7)),message));
+    const from=mode==='daily'?date:sunday(date), to=mode==='daily'?date:shift(from,6);
+    message.textContent='Loading scheduled labor and employee availability…';
+    try {
+      const result=await api('/dashboard'+range(from,to));
+      if(version!==capacityVersion) return;
+      message.textContent='';
+      const allocations=detail('Allocate Forecast Labor to a Work Date'), allocationBody=node('div');
+      const scenario=detail('Hypothetical Capacity Planning'), scenarioBody=node('div');
+      panel.append(allocations,scenario);
+      allocations.append(allocationBody);scenario.append(scenarioBody);
+      let catalogPromise;
+      const getCatalog=()=>catalogPromise || (catalogPromise=Promise.all([api('/forecasts'),api('/availability'+range(date,date))])
+        .catch(error=>{catalogPromise=null;throw error;}));
+      async function allocationForm(existing,workDate=date) {
+        allocations.open=true;
+        const [cooks,staff]=await getCatalog();
+        if(version!==capacityVersion) return;
+        const form=grid();
+        allocationBody.replaceChildren(form);
+        const cook=field(form,'Production batch forecast','select',[['','Choose a current saved forecast'],
+          ...cooks.filter(row=>row.snapshotId && !row.stale).map(row=>[row.id,row.date+' · '+row.name+' · '+row.id.slice(0,8)])],existing?.batch_id);
+        const work=field(form,'Work date','date',null,workDate);
+        const requirement=field(form,'Forecast requirement','select',[['','Choose requirement']]);
+        const employee=field(form,'Assigned employee','select',[['','Open labor'],...staff.people.filter(row=>row.active)
+          .map(row=>[row.id,row.name])],existing?.employee_id);
+        const amount=field(form,'Allocated person-hours','number',null,existing ? existing.minutes/60 : '');
+        const legacy=field(form,'Reviewed legacy task ID to replace (optional)','text',null,existing?.legacy_task_id);
+        const notes=field(form,'Allocation notes','text',null,existing?.notes);
+        const allocationMessage=status();
+        function options() {
+          const batch=cooks.find(row=>row.id===cook.value);
+          requirement.replaceChildren(new Option('Choose requirement',''),...(batch?.estimate?.rows || []).map(row=>new Option(
+            row.name+' · '+row.phase+' · Approved '+fmt(row.laborSeconds==null?null:row.laborSeconds/3600),row.id)));
+          requirement.value=existing?.requirement_id || '';
+          if(!requirement.value) requirement.value='';
+        }
+        cook.onchange=options;options();
+        allocationBody.append(node('p','Assign only the work intended for this date. A reviewed legacy replacement uses the permanent task ID and must have the same hours.'),
+          button(existing?'Save Allocation Revision':'Save Forecast Allocation',async()=>{
+            const batch=cooks.find(row=>row.id===cook.value);
+            if(!batch) throw new Error('Choose a current saved forecast.');
+            const result=await write('/allocations',{allocationId:existing?.allocation_id,revision:existing?.revision,
+              batchId:batch.id,snapshotId:batch.snapshotId,requirementId:requirement.value,
+              workDate:work.value,hours:amount.valueAsNumber,employeeId:Number(employee.value)||null,legacyTaskId:legacy.value.trim()||null,notes:notes.value});
+            if(result.id) {calendarData=null;await open(work.value);}
+          },allocationMessage),allocationMessage);
+        if(existing) allocationBody.append(button('Cancel This Allocation',async()=>{
+          if (!window.confirm('Cancel this allocation and preserve its history?')) return;
+          await write('/allocations',{allocationId:existing.allocation_id,revision:existing.revision,cancelled:true,notes:notes.value});
+          calendarData=null;await open(workDate);
+        },allocationMessage),button('View Revision History',async()=>{
+          const history=await api('/allocations/'+existing.allocation_id+'/history');
+          allocationBody.append(list(history.map(row=>'Revision '+row.revision+' · '+row.work_date+' · '+fmt(row.minutes/60)+
+            (row.cancelled?' · Cancelled':'')+' · '+row.recorded_at+' · '+row.notes)));
+        },allocationMessage));
+      }
+      allocations.addEventListener('toggle',async()=>{
+        if(allocations.open && !allocationBody.children.length) {
+          try { await allocationForm(null,date); } catch(error){message.textContent=error.message;}
+        }
+      });
+      scenario.addEventListener('toggle',async()=>{
+        if(!scenario.open || scenarioBody.children.length) return;
+        try {
+          const [staffResponse,profiles]=await Promise.all([api('/availability'+range(date,date)),adminFetch('/admin/production-requirements')]);
+          if(!profiles.ok) throw new Error('Could not load published profile choices.');
+          const items=(await profiles.json()).items.filter(item=>item.profile?.status==='published');
+          const inputs=grid();
+          const work=field(inputs,'Scenario work date','date',null,date);
+          const staffing=field(inputs,'Staffing change','select',[['','No staffing change'],['add','Add a hypothetical employee'],
+            ['adjust','Add a non-production commitment to an existing schedule'],
+            ['replace','Change an existing employee shift'],['remove','Remove employee from pool']]);
+          const person=field(inputs,'Employee for shift change','select',[['','Select employee'],...staffResponse.people.filter(row=>row.active)
+            .map(row=>[row.id,row.name])]);
+          const planned=field(inputs,'Change in scheduled labor hours','number',null,0);
+          const product=field(inputs,'Hypothetical cook product','select',[['','No hypothetical cook'],...items.map(row=>[row.id,row.name])]);
+          const versionSelector=field(inputs,'Hypothetical published profile','select',[['','Choose a published profile']]);
+          const quantity=field(inputs,'Hypothetical cook quantity','number');
+          const scheduled=field(inputs,'Hypothetical cook hours explicitly allocated on scenario date','number',null,0);
+          const requirements=node('div');
+          let choices=[], counts=[];
+          product.onchange=async()=>{
+            try {
+              const selected=product.value;
+              versionSelector.replaceChildren(new Option('Choose a published profile',''));
+              choices=[];counts=[];requirements.replaceChildren();
+              if(!selected) return;
+              const response=await adminFetch('/admin/production-requirements/items/'+selected+'/versions');
+              if(!response.ok) throw new Error('Could not load versions.');
+              for(const row of (await response.json()).filter(row=>row.status==='published' && !row.archived)) {
+                if(product.value!==selected) return;
+                versionSelector.add(new Option('Version '+row.version+' · '+row.effective_date,row.id));
+              }
+            } catch(error){message.textContent=error.message;}
+          };
+          versionSelector.onchange=async()=>{
+            try {
+              const selected=versionSelector.value;
+              choices=[];counts=[];requirements.replaceChildren();
+              if(!selected) return;
+              const response=await adminFetch('/admin/production-requirements/versions/'+selected);
+              if(!response.ok) throw new Error('Could not load requirements.');
+              const model=await response.json();
+              if(versionSelector.value!==selected) return;
+              quantity.value=model.config.batchQuantity??'';
+              requirements.append(node('p','Scheduled basis · '+model.config.batchBasis.unit));
+              for(const row of model.requirements.filter(row=>row.disposition==='included')) {
+                if(row.designation!=='required') choices.push([row.id,field(requirements,row.name,'select',
+                  [['','Undecided'],['include','Include'],['skip','Exclude']])]);
+                if(row.labor.method==='fixed-occurrence') counts.push([row.id,field(requirements,'Occurrences · '+row.name,'number')]);
+              }
+            } catch(error){message.textContent=error.message;}
+          };
+          scenarioBody.append(inputs,requirements,node('p',help));
+          const read=intervals(scenarioBody);
+          scenarioBody.append(button('Compare Hypothetical Capacity',async()=>{
+            const cook=versionSelector.value?{versionId:versionSelector.value,batchQuantity:quantity.valueAsNumber,
+              apply:choices.filter(([,input])=>input.value==='include').map(([id])=>id),
+              skip:choices.filter(([,input])=>input.value==='skip').map(([id])=>id),
+              occurrences:Object.fromEntries(counts.filter(([,input])=>input.value!=='').map(([id,input])=>[id,input.valueAsNumber]))}:null;
+            const next=await api('/preview',{from,to,scenario:{date:work.value,employeeId:Number(person.value)||null,staffMode:staffing.value,
+              intervals:read(),plannedChange:planned.valueAsNumber,scheduledCookHours:scheduled.valueAsNumber,cook}});
+            if(version===capacityVersion) comparison(next,output,message);
+          },message),button('Discard Scenario',()=>open(date),message));
+        }catch(error){message.textContent=error.message;}
+      });
+      comparison(result,output,message,allocationForm);
+    }catch(error){if(version===capacityVersion)message.textContent=error.message;}
+  }
+
+  function calendar(container,from,sequence) {
+    const key=from+':'+sequence;
+    if(calendarData?.key!==key) calendarData={key,promise:api('/calendar'+range(from,shift(from,41)))};
+    const entry=calendarData;
+    entry.promise.then(result=>{
+      if(calendarData!==entry) return;
+      for(const row of result.days) {
+        const cell=container.querySelector('[data-schedule-date="'+row.date+'"] [data-capacity-calendar]');
+        if(!cell) continue;
+        cell.replaceChildren(node('strong','Scheduled Labor versus Available Capacity'),node('div',fmt(row.scheduled)+' scheduled / '+fmt(row.available)+' available'),
+          node('div',balance(row)));
+      }
+    }).catch(()=>{
+      if(calendarData!==entry) return;
+      for(const cell of container.querySelectorAll('[data-capacity-calendar]')) cell.textContent='Scheduled capacity unavailable.';
+    });
+  }
+  return {availability,open,calendar};
+})();

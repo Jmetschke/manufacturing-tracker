@@ -140,6 +140,13 @@ function renderAdminCalendar(gridStart, options = {}) {
       }
     });
 
+    if (globalThis.ProductionCapacity) {
+      const capacity = document.createElement("div");
+      capacity.className = "calendar-capacity-summary";
+      capacity.dataset.capacityCalendar = "";
+      capacity.textContent = "Loading scheduled capacity…";
+      cell.appendChild(capacity);
+    }
     const editButton = document.createElement("button");
     editButton.type = "button";
     editButton.textContent = "Edit";
@@ -152,6 +159,7 @@ function renderAdminCalendar(gridStart, options = {}) {
     calendar.appendChild(cell);
   }
   globalThis.ProductionCardForecasts?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
+  globalThis.ProductionCapacity?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
 }
 
 let calendarDraggedEvent = null;
