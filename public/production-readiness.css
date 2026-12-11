@@ -60,3 +60,11 @@
 .production-capacity meter::-webkit-meter-suboptimum-value,
 .production-capacity meter::-webkit-meter-even-less-good-value { background:#447398; }
 .production-capacity meter::-moz-meter-bar { background:#447398; }
+
+.production-capacity .outstanding-details { min-width:0;overflow-wrap:anywhere; }
+[data-outstanding-work-date] details { font-size:.83em;overflow-wrap:anywhere; }
+[data-outstanding-work-date] button { max-width:100%;white-space:normal; }
+#productionRescheduleDialog { width:min(48rem,92vw);max-height:88dvh;overflow:auto; }
+#productionRescheduleDialog fieldset { min-width:0;margin-block:.6rem; }
+#productionRescheduleDialog label { margin-block:.35rem; }
+.move-production-cook { min-height:36px;font-size:.78rem; }

@@ -62,7 +62,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
 }
 
 module.exports = function capacity({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,
-  snapshots,requirements,labor,requireAdmin,clock=()=>new Date()}) {
+  snapshots,requirements,labor,requireAdmin,allocationGuard=async()=>{},rescheduleGuard=async()=>{},clock=()=>new Date()}) {
   const currentAvailability = `SELECT a.* FROM production_availability_events a JOIN (
     SELECT employee_id,kind,effective_date,MAX(revision) AS version FROM production_availability_events WHERE effective_date <= ?
     GROUP BY employee_id,kind,effective_date) latest ON latest.employee_id=a.employee_id AND latest.kind=a.kind
@@ -178,10 +178,12 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       if (existingId && (!prior || prior.revision!==body.revision || prior.cancelled)) throw fail('Allocation changed. Reload before editing.',409);
       const cancelled = body.cancelled===true;
       if (cancelled && !prior) throw fail('Select an existing allocation.');
+      await rescheduleGuard(prior?.batch_id || body.batchId,tx);
       let row;
       if (cancelled) row = { ...prior,notes:text(body.notes,1000) || prior.notes };
       else {
         if (!uuid(body.batchId) || !uuid(body.snapshotId) || !uuid(body.requirementId) || !hours(body.hours)) throw fail('Choose a forecast requirement and positive person-hours.');
+        if (prior && prior.batch_id!==body.batchId) throw fail('An existing allocation cannot change production batches.');
         const workDate = date(body.workDate,false);
         const calendarBatch = await snapshots.batchById(body.batchId,tx);
         const saved = await getSql('SELECT * FROM production_forecast_snapshots WHERE batch_id=? ORDER BY revision DESC LIMIT 1',[body.batchId],tx);
@@ -206,8 +208,11 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
             throw fail('A legacy replacement needs a unique permanent task on this batch and work date with the same hours.');
           }
         }
+        await allocationGuard({body,prior,line,tx});
+        const override=text(body.override,1000);
         row = {batch_id:body.batchId,snapshot_id:saved.id,requirement_id:line.id,work_date:workDate,
-          minutes:body.hours*60,employee_id:body.employeeId ?? null,legacy_task_id:legacyId,notes:text(body.notes,1000)};
+          minutes:body.hours*60,employee_id:body.employeeId ?? null,legacy_task_id:legacyId,
+          notes:[text(body.notes,1000),override && 'Reviewed override: '+override].filter(Boolean).join(' · ')};
       }
       const id = existingId || randomUUID(), revision = (prior?.revision || 0)+1;
       await runSql('INSERT INTO production_capacity_allocations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -217,9 +222,9 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     });
   }
 
-  async function demandCatalog() {
+  async function demandCatalog(savedRows) {
     const calendar = (await labor.choices(undefined,undefined,{includeCompleted:true,strictProduct:true})).batches;
-    const latest = await snapshots.latestFor(calendar.map(batch=>batch.id));
+    const latest = savedRows || await snapshots.latestFor(calendar.map(batch=>batch.id));
     const byBatch = new Map(latest.map(row=>[row.batch_id,row]));
     return calendar.map(batch=>{
       const saved = byBatch.get(batch.id);
@@ -229,7 +234,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     });
   }
 
-  async function dashboard(from,to,hypothetical) {
+  async function dashboard(from,to,hypothetical,projection,calendarProjection) {
     const dates = daysBetween(from,to);
     const load = (request,label) => request.catch(error=>{
       console.error(label,error.message);
@@ -243,6 +248,11 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       load(allSql('SELECT name,employee_id FROM employee_name_aliases'),'Assignment identities could not be retrieved.')
     ]);
     const byBatch = new Map(catalog.map(row=>[row.id,row]));
+    for (const proposed of projection ? Array.isArray(projection) ? projection : [projection] : []) {
+      const index = allocations.findIndex(row=>row.allocation_id===proposed.allocation_id);
+      if (index!==-1) allocations.splice(index,1);
+      if (proposed.minutes>0) allocations.push(proposed);
+    }
     const lookup = new Map();
     for (const {name,employee_id} of [...aliases,...staff.people.map(row=>({name:row.name,employee_id:row.id}))]) {
       const k = String(name || '').trim().toLowerCase();
@@ -253,7 +263,14 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const entry = lookup.get(String(name || '').trim().toLowerCase());
       return entry?.size===1 ? [...entry][0] : null;
     };
-    const legacy = legacyAllocations(calendar,parseCalendar,from,to,resolve);
+    const effectiveCalendar = calendarProjection ? [...calendar.filter(row=>!calendarProjection.has(row.schedule_date)), ...calendarProjection.values()] : calendar;
+    const projectedCookDates = new Map();
+    if(calendarProjection) {
+      for(const row of calendarProjection.values()) for(const {batch} of batches(parseCalendar(row.tasks))) {
+        projectedCookDates.set(batch.batch_id,row.schedule_date);
+      }
+    }
+    const legacy = legacyAllocations(effectiveCalendar,parseCalendar,from,to,resolve);
     const allocationsByRequirement = new Map();
     for (const entry of allocations) {
       const id = key(entry.snapshot_id,entry.requirement_id,'');
@@ -276,7 +293,11 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       let forecast = null;
       if (hypothetical.cook?.versionId) forecast = await requirements.forecastPreview(hypothetical.cook.versionId,hypothetical.cook);
       if (explicit && !forecast) throw fail('Choose a hypothetical cook forecast before allocating its labor.');
-      scenario = {day,employeeId,staffMode:hypothetical.staffMode,intervals,change,explicit,forecast,
+      const downstream=hypothetical.downstream ?? [];
+      if(!Array.isArray(downstream)||downstream.length>50||downstream.some(row=>!row || !dates.includes(row.date)||
+        !hours(row.hours)||!forecast?.rows.some(requirement=>requirement.id===row.requirementId))) throw fail('Choose valid downstream work dates, requirements and hours.');
+      if(downstream.length && explicit) throw fail('Choose detailed downstream allocations or a single total for the cook.');
+      scenario = {day,employeeId,staffMode:hypothetical.staffMode,intervals,change,explicit,forecast,downstream,
         events:hypothetical.staffMode==='adjust' ? await eventsThrough(day) : null};
     }
 
@@ -339,8 +360,8 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         for (const item of entry.assignments) credit(item.hours,item.employeeId,null,Boolean(item.name));
       }
 
-      const cooks = catalog.filter(row=>row.date===day);
-      const authoritative = calendar.filter(row=>row.schedule_date===day).flatMap(row=>batches(parseCalendar(row.tasks)));
+      const cooks = catalog.filter(row=>(projectedCookDates.get(row.id)||row.date)===day);
+      const authoritative = effectiveCalendar.filter(row=>row.schedule_date===day).flatMap(row=>batches(parseCalendar(row.tasks)));
       if (authoritative.some(entry=>!byBatch.has(entry.batch.batch_id))) warn('A cook has an unresolved batch identity or product mapping.');
       let generated=null, unallocated=null;
       for (const cook of cooks) {
@@ -351,6 +372,14 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         for (const row of cook.estimate.rows) if (row.laborSeconds!=null) {
           const remainder=Math.max(0,row.laborSeconds/3600-(allocationsByRequirement.get(key(cook.snapshotId,row.id,''))||0));
           unallocated=(unallocated??0)+remainder;
+        }
+      }
+      for(const row of scenario?.downstream.filter(entry=>entry.date===day)||[]) {
+        const line=scenario.forecast.rows.find(req=>req.id===row.requirementId);
+        credit(row.hours,null,line.phase);
+        if(line.laborSeconds==null) warn('This hypothetical downstream requirement has unknown forecast labor.');
+        else if(scenario.downstream.filter(entry=>entry.requirementId===line.id).reduce((sum,entry)=>sum+entry.hours,0)>line.laborSeconds/3600) {
+          warnings.add('Hypothetical downstream allocation exceeds the forecast for '+line.name+'.');
         }
       }
       if (whatIf) {
@@ -369,7 +398,10 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
           if (forecast.knownLaborSeconds!=null) {
             const total=forecast.knownLaborSeconds/3600;
             generated=(generated??0)+total;
-            unallocated=(unallocated??0)+Math.max(0,total-whatIf.explicit);
+            const remainder=whatIf.downstream.length ? forecast.rows.filter(row=>row.laborSeconds!=null).reduce((sum,row)=>
+              sum+Math.max(0,row.laborSeconds/3600-whatIf.downstream.filter(entry=>entry.requirementId===row.id).reduce((value,entry)=>value+entry.hours,0)),0)
+              : Math.max(0,total-whatIf.explicit);
+            unallocated=(unallocated??0)+remainder;
             if (whatIf.explicit>total) warnings.add('Hypothetical allocated hours exceed known forecast labor.');
           }
           if (forecast.totalLaborSeconds==null) warn('The hypothetical cook forecast is incomplete.');
@@ -424,7 +456,21 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     });
     route('post','/allocations',req=>allocation(req.body || {}));
   }
-  return {initialize,register,availability,setup,saveAvailability,allocation,dashboard};
+  async function cancelReviewed(rows,reason,now,tx) {
+    for (const row of rows) {
+      await rescheduleGuard(row.batch_id,tx);
+      await appendReschedule(row,null,reason,now,tx);
+    }
+  }
+  async function appendReschedule(row,day,reason,now,tx) {
+    await runSql(`INSERT INTO production_capacity_allocations
+      (allocation_id,revision,batch_id,snapshot_id,requirement_id,work_date,minutes,employee_id,legacy_task_id,notes,cancelled,recorded_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [row.allocation_id,row.revision+1,row.batch_id,row.snapshot_id,row.requirement_id,day||row.work_date,row.minutes,row.employee_id,
+        row.legacy_task_id,[row.notes,reason].filter(Boolean).join(' · '),day?0:1,now],tx);
+  }
+  return {initialize,register,availability,setup,saveAvailability,allocation,dashboard,demandCatalog,
+    allocationRows:tx=>allSql(currentAllocations,[],tx),cancelReviewed,appendReschedule};
 };
 module.exports.compare=compare;
 module.exports.legacyAllocations=legacyAllocations;

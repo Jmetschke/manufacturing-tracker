@@ -2,7 +2,7 @@
 
 ## Objectives
 
-Estimate labor for each scheduled production batch, with separate cooking, processing, and packaging requirements. Use eligible historical timing data and identify missing inputs. Compare required labor with available employee man-hours. Schedule downstream work independently, identify outstanding production, and eventually estimate remaining labor from actual output. Compare estimated labor with recorded production labor.
+Estimate labor for each scheduled production batch, with separate cooking, processing, and packaging requirements. Use eligible historical timing data and identify missing inputs. Compare required labor with available employee man-hours. Schedule downstream work independently, identify outstanding production, and eventually estimate remaining labor from confirmed manufacturing milestones, reported progress, and compatible output evidence. Compare estimated labor with recorded production labor.
 
 ## Completed investigations and implementation
 
@@ -18,6 +18,7 @@ The initial application audit traced production cards, scheduled cooks, generate
 | 8 | Added a unified, version-specific forecast calculator, phase totals, and an admin preview. Administrators can explicitly save original and revised estimates for permanent batches from the authoritative calendar. Counting and Bagging use individual pieces handled for labor, independently of finished output and packaging. See [Production labor forecast preview](production-forecast.md). |
 | 9 | Integrated saved and current forecasts into the admin calendar, focused production cards, and Daily Report. Scheduling can explicitly save an initial forecast after the calendar save. Daily and weekly generated workload aggregates and separate actual labor are available. See [Production card forecasts](production-card-forecasts.md). |
 | 10 | Added effective-dated employee availability, date exceptions, shared-pool daily and weekly capacity, explicit forecast work-date allocations, and read-only scenarios. See [Production capacity planning](production-capacity-planning.md). |
+| 11 | Added the outstanding-work board, independent capacity-aware downstream allocation, reviewed prerequisite and completion evidence, and employee-facing scheduled work. See [Outstanding production and scheduling](outstanding-production-scheduling.md). |
 
 ## Data relationships
 
@@ -58,9 +59,8 @@ The initial application audit traced production cards, scheduled cooks, generate
 4. Unified server-side labor estimation engine. Completed with version-specific previews, permanent calendar batch lookup, and immutable forecast snapshots. Production card display follows in the next phase.
 5. Production card labor requirement displays. Completed in Phase 9, including calendar workload visibility.
 6. Employee availability and labor capacity planning. Implemented locally in Phase 10.
-7. Outstanding production and independent downstream scheduling.
-8. Estimated remaining labor based on actual production progress.
-9. Estimated versus actual production labor reporting.
+7. Outstanding production and independent downstream scheduling. Implemented locally in Phase 11, including permanent-batch cook rescheduling, working-day offsets, capacity review, allocation history, and recoverable calendar and allocation saves.
+8. **Phase 12 — Labor-Based Expected Progress, Confirmed Manufacturing Milestones, Estimated Remaining Labor, and Performance Variance Reporting.** Compare recorded batch person-hours to approved milestones only when an operational sequence is confirmed. Track confirmed completion independently, with optional approximate progress and compatible quantity evidence. Keep calendar delay, potential labor overrun, and uncertainty distinct. Account for fixed setup, occurrences and rework before estimating remaining labor.
 
 
 ## Release preparation

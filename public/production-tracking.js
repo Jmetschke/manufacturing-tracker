@@ -185,6 +185,7 @@ const ProductionTracking = (() => {
   window.addEventListener('online', refresh);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.setInterval(tick, 1000);
+  window.ScheduledProductionWork?.attach(panel,employee,target);
   render();
   refresh();
   return { showMode, refresh };

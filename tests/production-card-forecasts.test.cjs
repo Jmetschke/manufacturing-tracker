@@ -127,5 +127,5 @@ test('day editor confirms the calendar first and reports a separate forecast fai
   await context.saveScheduleDay();
   assert.deepEqual(order,['calendar','forecast','close']);
   assert.equal(context.adminScheduleRevisions.get('2026-12-07'),'new');
-  assert.match(statuses[0],/Calendar day saved, but .* forecast saves could not be confirmed/);
+  assert.match(statuses[0],/Calendar day saved. .* forecast saves could not be confirmed/);
 });

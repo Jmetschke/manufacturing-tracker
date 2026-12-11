@@ -89,6 +89,12 @@ function renderAdminCalendar(gridStart, options = {}) {
     return;
   }
 
+  if (globalThis.OutstandingProduction) {
+    const summary = document.createElement("div");
+    summary.className = "forecast-week";
+    summary.dataset.outstandingOverview = "";
+    calendar.appendChild(summary);
+  }
   for (let index = 0; index < 42; index += 1) {
     const date = addDays(gridStart, index);
     const isoDate = toIsoDate(date);
@@ -147,6 +153,12 @@ function renderAdminCalendar(gridStart, options = {}) {
       capacity.textContent = "Loading scheduled capacity…";
       cell.appendChild(capacity);
     }
+    if (globalThis.OutstandingProduction) {
+      const allocation = document.createElement("div");
+      allocation.dataset.outstandingWorkDate = isoDate;
+      allocation.addEventListener("click", event => event.stopPropagation());
+      cell.appendChild(allocation);
+    }
     const editButton = document.createElement("button");
     editButton.type = "button";
     editButton.textContent = "Edit";
@@ -160,6 +172,7 @@ function renderAdminCalendar(gridStart, options = {}) {
   }
   globalThis.ProductionCardForecasts?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
   globalThis.ProductionCapacity?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
+  globalThis.OutstandingProduction?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
 }
 
 let calendarDraggedEvent = null;
@@ -183,7 +196,7 @@ function setupCalendarEventDrag(item, event) {
     if (key.key === "Enter" || key.key === " ") { key.preventDefault(); select(); }
   });
   item.tabIndex = 0;
-  item.title = event.kind === "batch" ? "Select and drag this production batch to another weekday." : "Select and drag this event to another day. The drop date becomes the new start date.";
+  item.title = event.kind === "batch" ? "Select and drag this production batch to another date." : "Select and drag this event to another day. The drop date becomes the new start date.";
   item.addEventListener("dragstart", drag => {
     if (calendarEventMovePending || scheduleDaySavePending) { drag.preventDefault(); return; }
     select();
@@ -226,6 +239,13 @@ async function moveAdminCalendarEvent(event, targetDate) {
   const editor = document.getElementById("scheduleEditor");
   if (scheduleDaySavePending || editor.classList.contains("active")) {
     showMessage("Save or cancel the open day editor before moving an event.", "error");
+    return;
+  }
+  if (event.kind === "batch" && event.batch_id && globalThis.ProductionRescheduling) {
+    calendarEventMovePending = true;
+    try { await globalThis.ProductionRescheduling.drop(event,targetDate); }
+    catch (error) { showMessage(error.message,"error"); }
+    finally { calendarEventMovePending = false; }
     return;
   }
   calendarEventMovePending = true;

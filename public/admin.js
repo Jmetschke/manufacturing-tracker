@@ -1003,6 +1003,22 @@ function appendBatchList(container, payload, sourceDate = "") {
       : `${label}: ${batch.item} - ${getBatchProgress(batch).percent}%`;
     globalThis.ProductionCardForecasts?.chip(item,batch);
     batchList.appendChild(item);
+    if (sourceDate && batch.batch_id && globalThis.ProductionRescheduling) {
+      const move = document.createElement("button");
+      move.type = "button";
+      move.textContent = "Move Cook";
+      move.className = "move-production-cook";
+      move.addEventListener("click", event => {
+        event.stopPropagation();
+        if (scheduleDaySavePending || document.getElementById("scheduleEditor").classList.contains("active")) {
+          showMessage("Save or cancel the open day editor before moving a cook.", "error");
+          return;
+        }
+        globalThis.ProductionRescheduling.mobile({sourceDate,batch_id:batch.batch_id});
+      });
+      batchList.appendChild(move);
+    }
+
   });
 
   container.appendChild(batchList);
@@ -2311,7 +2327,9 @@ async function toggleScheduleTaskCompletion(task, completed, checkbox) {
     });
 
     if (!res.ok) throw new Error(await res.text());
+    const saved = await res.json();
     await loadAdminCalendar();
+    if (saved.checklistEvidencePending) showMessage("Task completion saved. Checklist evidence needs administrator review.", "error");
   } catch (err) {
     checkbox.checked = previous;
     checkbox.closest(".calendar-focus-item")?.classList.toggle("task-completed", previous);
@@ -2531,6 +2549,8 @@ function showAdminTab(tabName, context) {
   document.getElementById("productionCapacityPanel")?.classList.toggle("active", tabName === "productionCapacity");
   if (tabName === "employeeAvailability") ProductionCapacity.availability(context?.date,context?.employeeId);
   if (tabName === "productionCapacity") ProductionCapacity.open(context?.date);
+  document.getElementById("outstandingProductionPanel")?.classList.toggle("active", tabName === "outstandingProduction");
+  if (tabName === "outstandingProduction") OutstandingProduction.open();
   if (tabName === "productionRequirements") ProductionRequirements.open(context?.itemId, context?.taskId);
   clearAdminPrintModes();
 
@@ -2551,6 +2571,7 @@ function showAdminTab(tabName, context) {
       (tabName === "productionReadiness" && button.textContent === "Production Data Readiness") ||
       (tabName === "employeeAvailability" && button.textContent === "Employee Availability") ||
       (tabName === "productionCapacity" && button.textContent === "Production Capacity") ||
+      (tabName === "outstandingProduction" && button.textContent === "Outstanding Production") ||
       (tabName === "productionRequirements" && button.textContent === "Production Requirements") ||
       (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
       (tabName === "storage" && button.textContent === "Received Items") ||
@@ -5021,6 +5042,7 @@ async function loadDailyReport() {
 
   const grid = document.getElementById("dailyReportGrid");
   grid.innerHTML = "";
+  globalThis.OutstandingProduction?.daily(grid,today);
 
   const cards = [
     createDailyReportCard({
@@ -7013,6 +7035,7 @@ if (window.matchMedia) {
 }
 
 function getActiveAdminTabName() {
+  if (document.getElementById("outstandingProductionPanel")?.classList.contains("active")) return "outstandingProduction";
   if (document.getElementById("employeeAvailabilityPanel")?.classList.contains("active")) return "employeeAvailability";
   if (document.getElementById("productionCapacityPanel")?.classList.contains("active")) return "productionCapacity";
   if (document.getElementById("productionRequirementsPanel").classList.contains("active")) return "productionRequirements";
@@ -7033,6 +7056,7 @@ async function loadActiveAdminTabData() {
   const tabName = getActiveAdminTabName();
   if (tabName === "employeeAvailability") return ProductionCapacity.availability();
   if (tabName === "productionCapacity") return ProductionCapacity.open();
+  if (tabName === "outstandingProduction") return OutstandingProduction.open();
   if (tabName === "productionRequirements") return ProductionRequirements.open();
   if (tabName === "productionReadiness") return ProductionReadiness.load();
 

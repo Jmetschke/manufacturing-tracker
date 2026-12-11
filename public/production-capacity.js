@@ -226,6 +226,9 @@ window.ProductionCapacity = (() => {
       const result=await api('/dashboard'+range(from,to));
       if(version!==capacityVersion) return;
       message.textContent='';
+      const outstanding=node('div');
+      panel.insertBefore(outstanding,output);
+      globalThis.OutstandingProduction?.capacitySummary(outstanding,from,to);
       const allocations=detail('Allocate Forecast Labor to a Work Date'), allocationBody=node('div');
       const scenario=detail('Hypothetical Capacity Planning'), scenarioBody=node('div');
       panel.append(allocations,scenario);
@@ -248,6 +251,7 @@ window.ProductionCapacity = (() => {
         const amount=field(form,'Allocated person-hours','number',null,existing ? existing.minutes/60 : '');
         const legacy=field(form,'Reviewed legacy task ID to replace (optional)','text',null,existing?.legacy_task_id);
         const notes=field(form,'Allocation notes','text',null,existing?.notes);
+        const override=field(form,'Reviewed prerequisite override (if needed)','text');
         const allocationMessage=status();
         function options() {
           const batch=cooks.find(row=>row.id===cook.value);
@@ -263,7 +267,7 @@ window.ProductionCapacity = (() => {
             if(!batch) throw new Error('Choose a current saved forecast.');
             const result=await write('/allocations',{allocationId:existing?.allocation_id,revision:existing?.revision,
               batchId:batch.id,snapshotId:batch.snapshotId,requirementId:requirement.value,
-              workDate:work.value,hours:amount.valueAsNumber,employeeId:Number(employee.value)||null,legacyTaskId:legacy.value.trim()||null,notes:notes.value});
+              workDate:work.value,hours:amount.valueAsNumber,employeeId:Number(employee.value)||null,legacyTaskId:legacy.value.trim()||null,notes:notes.value,override:override.value});
             if(result.id) {calendarData=null;await open(work.value);}
           },allocationMessage),allocationMessage);
         if(existing) allocationBody.append(button('Cancel This Allocation',async()=>{
@@ -299,13 +303,13 @@ window.ProductionCapacity = (() => {
           const versionSelector=field(inputs,'Hypothetical published profile','select',[['','Choose a published profile']]);
           const quantity=field(inputs,'Hypothetical cook quantity','number');
           const scheduled=field(inputs,'Hypothetical cook hours explicitly allocated on scenario date','number',null,0);
-          const requirements=node('div');
-          let choices=[], counts=[];
+          const requirements=node('div'), downstreamBlock=node('div');
+          let choices=[], counts=[], downstream=[], forecastRows=[];
           product.onchange=async()=>{
             try {
               const selected=product.value;
               versionSelector.replaceChildren(new Option('Choose a published profile',''));
-              choices=[];counts=[];requirements.replaceChildren();
+              choices=[];counts=[];downstream=[];forecastRows=[];requirements.replaceChildren();downstreamBlock.replaceChildren();
               if(!selected) return;
               const response=await adminFetch('/admin/production-requirements/items/'+selected+'/versions');
               if(!response.ok) throw new Error('Could not load versions.');
@@ -318,12 +322,13 @@ window.ProductionCapacity = (() => {
           versionSelector.onchange=async()=>{
             try {
               const selected=versionSelector.value;
-              choices=[];counts=[];requirements.replaceChildren();
+              choices=[];counts=[];downstream=[];forecastRows=[];requirements.replaceChildren();downstreamBlock.replaceChildren();
               if(!selected) return;
               const response=await adminFetch('/admin/production-requirements/versions/'+selected);
               if(!response.ok) throw new Error('Could not load requirements.');
               const model=await response.json();
               if(versionSelector.value!==selected) return;
+              forecastRows=model.requirements.filter(row=>row.disposition==='included');
               quantity.value=model.config.batchQuantity??'';
               requirements.append(node('p','Scheduled basis · '+model.config.batchBasis.unit));
               for(const row of model.requirements.filter(row=>row.disposition==='included')) {
@@ -333,7 +338,17 @@ window.ProductionCapacity = (() => {
               }
             } catch(error){message.textContent=error.message;}
           };
-          scenarioBody.append(inputs,requirements,node('p',help));
+          scenarioBody.append(inputs,requirements,downstreamBlock,button('Add Hypothetical Downstream Allocation',()=>{
+            if(!forecastRows.length) throw new Error('Choose a published forecast profile first.');
+            const row=grid();
+            const requirement=field(row,'Hypothetical downstream requirement','select',[['','Choose requirement'],...forecastRows.map(row=>[row.id,row.name])]);
+            const date=field(row,'Hypothetical downstream work date','date');
+            const hours=field(row,'Hypothetical downstream person-hours','number');
+            downstream.push({requirement,date,hours});downstreamBlock.append(row);
+            row.append(button('Remove Hypothetical Allocation',()=>{
+              downstream=downstream.filter(entry=>entry.requirement!==requirement);row.remove();
+            },message));
+          },message),node('p',help));
           const read=intervals(scenarioBody);
           scenarioBody.append(button('Compare Hypothetical Capacity',async()=>{
             const cook=versionSelector.value?{versionId:versionSelector.value,batchQuantity:quantity.valueAsNumber,
@@ -341,7 +356,8 @@ window.ProductionCapacity = (() => {
               skip:choices.filter(([,input])=>input.value==='skip').map(([id])=>id),
               occurrences:Object.fromEntries(counts.filter(([,input])=>input.value!=='').map(([id,input])=>[id,input.valueAsNumber]))}:null;
             const next=await api('/preview',{from,to,scenario:{date:work.value,employeeId:Number(person.value)||null,staffMode:staffing.value,
-              intervals:read(),plannedChange:planned.valueAsNumber,scheduledCookHours:scheduled.valueAsNumber,cook}});
+              intervals:read(),plannedChange:planned.valueAsNumber,scheduledCookHours:scheduled.valueAsNumber,cook,
+              downstream:downstream.map(row=>({requirementId:row.requirement.value,date:row.date.value,hours:row.hours.valueAsNumber}))}});
             if(version===capacityVersion) comparison(next,output,message);
           },message),button('Discard Scenario',()=>open(date),message));
         }catch(error){message.textContent=error.message;}

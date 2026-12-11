@@ -7,7 +7,7 @@ function revision(row) {
 function conflict() {
   return Object.assign(new Error('This calendar day changed after you opened it. Reload the saved day before editing again.'), { status: 409 });
 }
-function createCalendarStore({ database, mirrorDatabase, getSql, runSql }) {
+function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved }) {
   const read = date => getSql('SELECT schedule_date, tasks, updated_at FROM schedule_days WHERE schedule_date = ?', [date], database);
   const mirrors = new Map();
   function queueMirror(date, tasks) {
@@ -28,7 +28,15 @@ function createCalendarStore({ database, mirrorDatabase, getSql, runSql }) {
           ON CONFLICT(schedule_date) DO NOTHING`, [date, tasks], database);
     if (!result.changes) throw conflict();
     if (mirrorDatabase) queueMirror(date, tasks);
-    return { schedule_date: date, tasks, revision: revision({ tasks }) };
+    const saved = { schedule_date: date, tasks, revision: revision({ tasks }) };
+    if (onSaved) {
+      try { await onSaved(previous,saved); }
+      catch (error) {
+        console.error('Calendar saved but checklist evidence could not be recorded:',error.message);
+        saved.checklistEvidencePending = true;
+      }
+    }
+    return saved;
   }
   async function save(date, expectedRevision, transform) {
     if (typeof expectedRevision !== 'string' || !expectedRevision) {

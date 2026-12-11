@@ -991,7 +991,9 @@ async function toggleScheduleTaskCompletion(task, completed, checkbox) {
     });
 
     if (!res.ok) throw new Error(await res.text());
+    const saved = await res.json();
     await loadSchedule();
+    if (saved.checklistEvidencePending) alert("Task completion saved. Ask an administrator to review its checklist evidence.");
   } catch (err) {
     checkbox.checked = previous;
     checkbox.closest(".calendar-focus-item")?.classList.toggle("task-completed", previous);
@@ -1413,6 +1415,7 @@ async function saveDailyBatchStep(batch, key, input, status) {
     const saved = await res.json();
     dailyReportBatchRows = dailyReportBatchRows.map(row => row.schedule_date === saved.schedule_date ? saved : row);
     renderDailyWorkingBatches(getBatchesFromScheduleRows(dailyReportBatchRows));
+    if (saved.checklistEvidencePending) alert("The checklist saved. Ask an administrator to review its completion evidence.");
 
   } catch (err) {
     input.checked = previous;
@@ -1457,6 +1460,7 @@ async function loadDailyReport() {
 
   const grid = document.getElementById("dailyReportGrid");
   grid.innerHTML = "";
+  globalThis.ScheduledProductionWork?.attach(grid,document.querySelector("#productionTracking [data-employee]"));
 
   const cards = [
     createDailyReportCard({

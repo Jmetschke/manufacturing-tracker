@@ -16,7 +16,8 @@ const { createCalendarStore, revision: calendarRevision } = require("./server/ca
 const productionIdentity = require("./server/production-identity");
 const { completeBatch } = require("./server/complete-batch");
 const calendarStore = createCalendarStore({ database: calendarDb,
-  mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql });
+  mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql,
+  onSaved: (previous,saved) => outstandingProduction.observeChecklist(previous,saved) });
 const inventory = require("./server/equipment-inventory")({ runSql, allSql, getSql, addMissingColumn, withTransaction, getStock: () => storageStock });
 const currentPackages = require("./server/current-packages")({ runSql, allSql, getSql, withTransaction,
   readWorkbook: buffer => readXlsxFile(repairWorkbookDimensions(buffer)) });
@@ -1710,7 +1711,7 @@ async function ensureCalendarEventIds() {
 
 function removeScheduleTasks(rawValue) {
   const payload = parseSchedulePayloadForCleanup(rawValue);
-  payload.tasks = [];
+  payload.tasks = payload.tasks.filter(task => productionIdentity.uuid(task?.batch_id));
   return JSON.stringify(payload);
 }
 
@@ -1833,7 +1834,9 @@ async function clearWeekendScheduleTasks() {
     const payload = parseSchedulePayloadForCleanup(row.tasks);
     if (!payload.tasks.length) continue;
 
-    payload.tasks = [];
+    const retained = payload.tasks.filter(task => productionIdentity.uuid(task?.batch_id));
+    if (retained.length === payload.tasks.length) continue;
+    payload.tasks = retained;
     await writeScheduleDayToDatabases(row.schedule_date, JSON.stringify(payload));
 
     console.log(`Removed weekend calendar tasks from ${row.schedule_date}`);
@@ -1951,9 +1954,26 @@ require("./server/production-card-forecasts")({
 const productionCapacity = require("./server/production-capacity")({
   allSql, getSql, runSql, withTransaction, calendarRows: () => getAllScheduleRows(calendarDb),
   parseCalendar: parseSchedulePayloadForCleanup, snapshots: productionForecastSnapshots, requirements: productionRequirements,
-  labor: productionLabor, requireAdmin: requireAdminAccessRoute
+  labor: productionLabor, requireAdmin: requireAdminAccessRoute,
+  allocationGuard: context => outstandingProduction.guard(context),
+  rescheduleGuard: (batch,tx) => productionRescheduling.pendingGuard(batch,tx)
 });
 productionCapacity.register(app);
+
+const outstandingProduction = require("./server/outstanding-production")({
+  allSql,getSql,runSql,withTransaction,calendarRows: () => getAllScheduleRows(calendarDb),parseCalendar: parseSchedulePayloadForCleanup,
+  capacity:productionCapacity,snapshots:productionForecastSnapshots,evidence:productionEvidence,labor:productionLabor,
+  requirements:productionRequirements,requireAdmin:requireAdminAccessRoute,
+  rescheduleGuard:(id,tx)=>productionRescheduling.pendingGuard(id,tx)
+});
+outstandingProduction.register(app);
+
+const productionRescheduling = require("./server/production-rescheduling")({
+  allSql,getSql,runSql,withTransaction,calendarDb,primaryDb:db,split:hasSeparateCalendarDb,
+  parseCalendar:parseSchedulePayloadForCleanup,capacity:productionCapacity,outstanding:outstandingProduction,
+  labor:productionLabor,requireAdmin:requireAdminAccessRoute
+});
+productionRescheduling.register(app);
 
 async function initializeDatabase() {
   await deliveryAssignments.initialize(runSql);
@@ -2304,6 +2324,8 @@ async function initializeDatabase() {
   await productionRequirements.initialize();
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
+  await outstandingProduction.initialize();
+  await productionRescheduling.initialize();
   await seedInitialItems();
   await seedItemProductionCompanies();
   await removeNames("items", ["Item A", "Item B"]);
@@ -3499,6 +3521,10 @@ app.get("/schedule", async (req, res) => {
 });
 
 app.post("/admin/calendar/move-event", async (req, res) => {
+  if (!requireAdminAccessRoute(req,res)) return;
+  if (req.body.kind === "batch" && req.body.batch_id) {
+    return res.status(409).send("Use the production batch reschedule preview before moving a permanent batch.");
+  }
   try {
     const rows = await require("./server/move-calendar-event")(req.body, {
       database: calendarDb, mirrorDatabase: hasSeparateCalendarDb ? db : null,
@@ -3630,7 +3656,7 @@ app.put("/schedule/task-completion", async (req, res) => {
 
   try {
     let originalTaskStructure;
-    await calendarStore.update(sourceDate, previous => {
+    const saved = await calendarStore.update(sourceDate, previous => {
       if (!previous) throw Object.assign(new Error("Schedule day not found"), { status: 404 });
       // Do not retry an index-based operation against reordered or replaced tasks.
       const taskList = parseSchedulePayloadForCleanup(previous.tasks)[taskType];
@@ -3647,7 +3673,8 @@ app.put("/schedule/task-completion", async (req, res) => {
       if (!updatedTasks) throw Object.assign(new Error("Task not found"), { status: 404 });
       return updatedTasks;
     });
-    res.json({ message: "Task completion updated", sourceDate, activeDate, taskType, taskIndex, completed });
+    res.json({ message: "Task completion updated", sourceDate, activeDate, taskType, taskIndex, completed,
+      ...(saved?.checklistEvidencePending ? { checklistEvidencePending:true } : {}) });
   } catch (err) {
     res.status(err.status || 500).send(err.message);
   }

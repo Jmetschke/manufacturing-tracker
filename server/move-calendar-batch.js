@@ -10,7 +10,9 @@ module.exports = function moveBatch(source, target, input) {
   }
   if (sourceDate === targetDate) return;
   const day = new Date(targetDate + 'T00:00:00Z').getUTCDay();
-  if (day === 0 || day === 6) throw Object.assign(new Error('Production tasks are scheduled on weekdays. Drop this batch on Monday through Friday.'), { status: 400 });
+  if ((day === 0 || day === 6) && !input.reviewedOperatingDate) {
+    throw Object.assign(new Error('Confirm the weekend operating date before moving this cook.'), { status: 400 });
+  }
   const destination = target[field] || [];
   const newIndex = destination.length;
   const offset = Date.parse(targetDate) - Date.parse(sourceDate);
@@ -28,7 +30,9 @@ module.exports = function moveBatch(source, target, input) {
         const updated = rekey(task, newIndex);
         updated.sourceBatchLabel = `${batchType === 'hijnx' ? 'Hijnx' : 'SB'} batch ${newIndex + 1}: ${batch.item}`;
         const planned = /^\d{4}-\d{2}-\d{2}$/.test(task.scheduleDate || '') ? task.scheduleDate : sourceDate;
-        updated.scheduleDate = new Date(Date.parse(planned) + offset).toISOString().slice(0, 10);
+        if (input.reviewedTaskDates) {
+          updated.scheduleDate = input.reviewedTaskDates[task.batch_task_id] || planned;
+        } else updated.scheduleDate = new Date(Date.parse(planned) + offset).toISOString().slice(0, 10);
         moved.push(updated);
       } else if (index > batchIndex) {
         const updated = rekey(task, index - 1);

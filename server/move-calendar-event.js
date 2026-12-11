@@ -4,11 +4,14 @@ function validDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 }
-module.exports = async function moveCalendarEvent(input, { database, mirrorDatabase, withTransaction, getSql, runSql }) {
+module.exports = async function moveCalendarEvent(input, { database, mirrorDatabase, withTransaction, getSql, runSql,
+  readReceipt, writeReceipt, mirrorFailure }) {
   const { sourceDate, targetDate, eventId, sourceRevision, targetRevision } = input;
   if (!validDate(sourceDate) || !validDate(targetDate) || (input.kind !== 'batch' && typeof eventId !== 'string')) throw fail('Choose a valid event and destination date.');
   if (!sourceRevision || !targetRevision) throw fail('Refresh the calendar before moving an event.', 428);
   const saved = await withTransaction(async transaction => {
+    const existing = readReceipt && await readReceipt(transaction);
+    if (existing) return existing;
     const read = date => getSql('SELECT schedule_date, tasks FROM schedule_days WHERE schedule_date = ?', [date], transaction);
     const source = await read(sourceDate);
     const target = sourceDate === targetDate ? source : await read(targetDate);
@@ -43,6 +46,7 @@ module.exports = async function moveCalendarEvent(input, { database, mirrorDatab
         ON CONFLICT(schedule_date) DO UPDATE SET tasks = excluded.tasks, updated_at = excluded.updated_at`, [date, tasks], transaction);
       result.push({ schedule_date: date, tasks, revision: revision({ tasks }) });
     }
+    if (writeReceipt) await writeReceipt(transaction,result);
     return result;
   }, database);
   if (mirrorDatabase) {
@@ -51,7 +55,10 @@ module.exports = async function moveCalendarEvent(input, { database, mirrorDatab
         for (const row of saved) await runSql(`INSERT INTO schedule_days (schedule_date, tasks, updated_at) VALUES (?, ?, datetime('now'))
           ON CONFLICT(schedule_date) DO UPDATE SET tasks = excluded.tasks, updated_at = excluded.updated_at`, [row.schedule_date, row.tasks], transaction);
       }, mirrorDatabase);
-    } catch (err) { console.error('Could not mirror moved calendar event:', err.message); }
+    } catch (err) {
+      console.error('Could not mirror moved calendar event:', err.message);
+      if (mirrorFailure) mirrorFailure();
+    }
   }
   return saved;
 };
