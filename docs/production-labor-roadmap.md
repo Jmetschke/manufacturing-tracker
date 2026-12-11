@@ -60,3 +60,10 @@ The initial application audit traced production cards, scheduled cooks, generate
 7. Outstanding production and independent downstream scheduling.
 8. Estimated remaining labor based on actual production progress.
 9. Estimated versus actual production labor reporting.
+
+
+## Release preparation
+
+Phase 9 is checkpointed at `b6ee62d542b991a2d811697d215a41325f3f9ac4`. Local review reproduced 109 of 110 tests passing. The known equipment fixture failed because its isolated VM omits the importer's `require`. A real isolated local import and receiving check remains required. The active Render SHA, live data coverage, backup recoverability, and physical-device acceptance remain unverified.
+
+Follow the [production labor release plan](production-labor-release-plan.md) and use the [employee quick start](production-tracking-quick-start.md) during acceptance. Remaining phases proceed locally before an authorized deployment to the existing Render service and Turso databases. Employees form a shared labor pool with individual assignments and no skill restrictions.
