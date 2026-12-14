@@ -18,8 +18,12 @@ async function main() {
     throw new Error('Configure the primary connection and both calendar variables when using a separate calendar.');
   }
   const primary = createClient({ url: primaryUrl, authToken: primaryToken });
-  const calendar = calendarUrl && calendarUrl !== primaryUrl ? createClient({ url: calendarUrl, authToken: calendarToken }) : primary;
+  let calendar = primary;
   try {
+    const markerTable=await primary.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='shared_schedule_authority'");
+    const primaryAuthority=markerTable.rows.length && (await primary.execute('SELECT id FROM shared_schedule_authority WHERE id=1')).rows.length;
+    if(primaryAuthority && mode==='apply')throw new Error('After calendar authority cutover, legacy identity apply is disabled. Use a reviewed primary operation that records shared publication.');
+    if(!primaryAuthority&&calendarUrl&&calendarUrl!==primaryUrl)calendar=createClient({url:calendarUrl,authToken:calendarToken});
     if (mode !== 'apply') {
       const rows = (await (mode === 'backup-primary' ? primary : calendar).execute(select)).rows;
       console.log(JSON.stringify(mode === 'preview' ? review(rows) : rows, null, 2));

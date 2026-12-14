@@ -10,13 +10,26 @@ const readXlsxFile = require("read-excel-file/node");
 const { strFromU8, strToU8, unzipSync, zipSync } = require("fflate");
 const db = require("./db");
 const entryAlertThresholds = require("./entry-alert-thresholds.json");
-const calendarDb = db.calendar || db;
+const sharedScheduleMode = process.env.CALENDAR_AUTHORITY === "primary";
+if (process.env.CALENDAR_AUTHORITY && !["primary","legacy"].includes(process.env.CALENDAR_AUTHORITY)) {
+  throw new Error("Set CALENDAR_AUTHORITY to primary or legacy.");
+}
+if (sharedScheduleMode && db.calendar === db) throw new Error("Primary shared-schedule mode requires a separate shared calendar database.");
+const calendarDb = sharedScheduleMode ? db : (db.calendar || db);
 const hasSeparateCalendarDb = calendarDb !== db;
 const { createCalendarStore, revision: calendarRevision } = require("./server/calendar-store");
 const productionIdentity = require("./server/production-identity");
 const { completeBatch } = require("./server/complete-batch");
+const sharedSchedule=sharedScheduleMode ? require("./server/shared-calendar").createSharedCalendar({
+  primary:db,shared:db.calendar,url:process.env.TURSO_CALENDAR_URL,withTransaction,allSql,getSql,runSql
+}) : null;
 const calendarStore = createCalendarStore({ database: calendarDb,
   mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql,
+  withTransaction: hasSeparateCalendarDb ? null : withTransaction,
+  onCommit: async (previous,saved,actor,tx)=>{
+    await outstandingProduction.observeChecklist(previous,saved,actor,tx);
+    await sharedSchedule?.enqueue(previous,saved,tx);
+  },
   onSaved: (previous,saved,actor) => outstandingProduction.observeChecklist(previous,saved,actor) });
 const inventory = require("./server/equipment-inventory")({ runSql, allSql, getSql, addMissingColumn, withTransaction, getStock: () => storageStock });
 const currentPackages = require("./server/current-packages")({ runSql, allSql, getSql, withTransaction,
@@ -1689,6 +1702,7 @@ async function ensureCalendarEventIds() {
           [tasks, row.schedule_date],
           transaction
         );
+        await sharedSchedule?.enqueue(row,{schedule_date:row.schedule_date,tasks},transaction);
         changes.push({ scheduleDate: row.schedule_date, tasks });
       }
     }
@@ -1844,6 +1858,7 @@ async function clearWeekendScheduleTasks() {
 }
 
 async function writeScheduleDayToDatabases(scheduleDate, tasks) {
+  if(sharedSchedule)return calendarStore.update(scheduleDate,()=>tasks);
   const sql = `
     INSERT INTO schedule_days (schedule_date, tasks, updated_at)
     VALUES (?, ?, datetime('now'))
@@ -1986,11 +2001,15 @@ outstandingProduction.register(app);
 const productionRescheduling = require("./server/production-rescheduling")({
   allSql,getSql,runSql,withTransaction,calendarDb,primaryDb:db,split:hasSeparateCalendarDb,
   parseCalendar:parseSchedulePayloadForCleanup,capacity:productionCapacity,outstanding:outstandingProduction,
-  labor:productionLabor,requireAdmin:requireAdminAccessRoute
+  labor:productionLabor,requireAdmin:requireAdminAccessRoute,onScheduleChange:sharedSchedule?.enqueue
 });
 productionRescheduling.register(app);
 
 async function initializeDatabase() {
+  const cutover=await getSql("SELECT name FROM sqlite_master WHERE type='table' AND name='shared_schedule_authority'");
+  const authority=cutover && await getSql("SELECT id FROM shared_schedule_authority WHERE id=1");
+  if(authority && !sharedSchedule)throw new Error("This primary database has a reviewed calendar cutover. Keep CALENDAR_AUTHORITY=primary.");
+  if(sharedSchedule)await sharedSchedule.initialize();
   await deliveryAssignments.initialize(runSql);
 
   await employees.initialize();
@@ -3543,7 +3562,7 @@ app.post("/admin/calendar/move-event", async (req, res) => {
   try {
     const rows = await require("./server/move-calendar-event")(req.body, {
       database: calendarDb, mirrorDatabase: hasSeparateCalendarDb ? db : null,
-      withTransaction, getSql, runSql
+      withTransaction, getSql, runSql,onScheduleChange:sharedSchedule?.enqueue
     });
     res.json({ rows });
   } catch (err) { res.status(err.status || 500).send(err.message); }
@@ -5986,6 +6005,12 @@ app.post("/storage-locations/:id/delete", async (req, res) => {
   } catch (err) { res.status(err.status || 500).json({ message: err.status ? err.message : "Unable to delete location" }); }
 });
 
+app.get("/admin/shared-schedule",async (req,res)=>{
+  if(!requireAdminAccessRoute(req,res))return;
+  try {res.set("Cache-Control","no-store").json(sharedSchedule?await sharedSchedule.status():{enabled:false});}
+  catch {res.status(503).json({message:"Shared schedule status unavailable"});}
+});
+
 /* ---------- START SERVER ---------- */
 initializeDatabase()
   .then(() => {
@@ -5998,6 +6023,11 @@ initializeDatabase()
         try { await activityAlerts.check(); }
         catch (err) { console.warn("Could not check activity alerts:", err.message); }
         finally { running = false; }
+      }
+      if(sharedSchedule) {
+        const publish=()=>sharedSchedule.flush().catch(error=>console.warn("Shared schedule remains pending:",error.code||"publication failed"));
+        publish();
+        setInterval(publish,2500).unref();
       }
       checkActivityAlerts();
       setInterval(checkActivityAlerts, 60_000).unref();

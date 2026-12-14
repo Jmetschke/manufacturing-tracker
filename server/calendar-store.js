@@ -7,7 +7,7 @@ function revision(row) {
 function conflict() {
   return Object.assign(new Error('This calendar day changed after you opened it. Reload the saved day before editing again.'), { status: 409 });
 }
-function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved }) {
+function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved, withTransaction, onCommit }) {
   const read = date => getSql('SELECT schedule_date, tasks, updated_at FROM schedule_days WHERE schedule_date = ?', [date], database);
   const mirrors = new Map();
   function queueMirror(date, tasks) {
@@ -20,15 +20,23 @@ function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved
     mirrors.set(date, pending);
     pending.then(() => { if (mirrors.get(date) === pending) mirrors.delete(date); });
   }
-  async function commit(date, tasks, previous, context) {
+  async function write(date, tasks, previous, tx=database) {
     const result = previous
       ? await runSql(`UPDATE schedule_days SET tasks = ?, updated_at = datetime('now')
-          WHERE schedule_date = ? AND tasks IS ?`, [tasks, date, previous.tasks], database)
+          WHERE schedule_date = ? AND tasks IS ?`, [tasks, date, previous.tasks], tx)
       : await runSql(`INSERT INTO schedule_days (schedule_date, tasks, updated_at) VALUES (?, ?, datetime('now'))
-          ON CONFLICT(schedule_date) DO NOTHING`, [date, tasks], database);
+          ON CONFLICT(schedule_date) DO NOTHING`, [date, tasks], tx);
     if (!result.changes) throw conflict();
+    return { schedule_date: date, tasks, revision: revision({ tasks }) };
+  }
+  async function commit(date, tasks, previous, context) {
+    if(withTransaction && onCommit) return withTransaction(async tx=>{
+      const saved=await write(date,tasks,previous,tx);
+      await onCommit(previous,saved,context,tx);
+      return saved;
+    },database);
+    const saved=await write(date,tasks,previous);
     if (mirrorDatabase) queueMirror(date, tasks);
-    const saved = { schedule_date: date, tasks, revision: revision({ tasks }) };
     if (onSaved) {
       try { await onSaved(previous,saved,context); }
       catch (error) {

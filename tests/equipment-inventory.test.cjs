@@ -33,7 +33,8 @@ async function setup() {
   const app = Object.fromEntries(['get','post','put','delete'].map(method => [method, (path, fn) => { routes[`${method} ${path}`] = fn; }]));
   inventory.register(app);
   const source = fs.readFileSync('server.js','utf8');
-  const context = { app, inventory, storageOrganization, storageStock, runSql, allSql, getSql, withTransaction, Buffer, console,
+  const context = { require:require("node:module").createRequire(require("node:path").resolve("server.js")),
+    extractPdfTextLines:()=>["Synthetic Amazon order supplied by the parser fixture"], parseAmazonDate:()=>"2026-09-24", app, inventory, storageOrganization, storageStock, runSql, allSql, getSql, withTransaction, Buffer, console,
     isIsoDate: value => /^\d{4}-\d{2}-\d{2}$/.test(value), normalizeRequiredText: value => String(value || '').trim(), normalizeOptionalText: value => String(value || '').trim(), normalizeOrderedItemImages: () => [null,null],
     parseAmazonOrderPdf: () => ({ date_ordered:'2026-09-24', item_company:'Invoice 123', items:[{item_name:'ULINE H-1045BL  WIRE SHELVING UNIT',item_supplier:'ULINE',package_qty:5,expected_delivery_date:'2026-09-25',import_needs_delivery_date:0}] }),
     createDeliveryAddedAlert: async()=>{}, createDeliveryScheduledAlert:async()=>{},

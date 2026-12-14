@@ -42,7 +42,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     }
     await runSql('CREATE INDEX IF NOT EXISTS production_checklist_history ON production_checklist_observations(batch_id,step,id)');
   }
-  async function observeChecklist(previous,saved,actor) {
+  async function observeChecklist(previous,saved,actor,transaction) {
     const before=new Map(batches(parseCalendar(previous?.tasks) || {}).map(entry=>[entry.batch.batch_id,entry.batch.checklist || {}]));
     const changed=[];
     for(const entry of batches(parseCalendar(saved.tasks))) {
@@ -55,10 +55,11 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     }
     if(!changed.length) return;
     const now=clock().toISOString();
-    await withTransaction(async tx=>{
+    const record=async tx=>{
       for(const row of changed) await runSql(`INSERT INTO production_checklist_observations
         (batch_id,step,checked,calendar_revision,recorded_at,employee_id) VALUES (?,?,?,?,?,?)`,[...row,now,actor?.batchId===row[0]&&actor?.step===row[1]?actor.employeeId:null],tx);
-    });
+    };
+    if(transaction)await record(transaction);else await withTransaction(record);
   }
   async function checklistEvidence(batchId,tx) {
     const rows=await allSql(`SELECT * FROM production_checklist_observations a WHERE ${batchId?'a.batch_id=? AND ':''}

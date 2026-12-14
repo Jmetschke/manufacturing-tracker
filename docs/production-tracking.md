@@ -88,9 +88,7 @@ to a batch. It supplies no labor forecasting or capacity calculations.
 
 ## Limitations and decisions
 
-Phase classification is optional in the API. The employee interface does not
-ask for it. A future phase change should use an interval boundary rather than
-rewrite a whole session. The admin correction UI accepts explicit UTC ISO
+Phase classification is optional in the employee interface and API. Phase changes record an interval boundary and retain earlier session history. The admin correction UI accepts explicit UTC ISO
 timestamps and only edits finished sessions. It preserves exact recorded pause
 intervals. Open sessions require the employee to finish them; there is no
 assumed shift length or automatic closure. Finished records awaiting review
@@ -99,6 +97,4 @@ remain out of finalized totals.
 Decide who may make or approve corrections, whether personal authentication is
 required on shared devices, how duplicate or historical employee names should
 be resolved, who can close abandoned sessions, and what happens to a detailed
-timer when its production session switches. The next phase can add reviewed
-detail attribution and batch output/progress, before using the combined data
-for estimated-versus-actual work and labor capacity.
+timer when its production session switches. Reviewed detail attribution, output evidence, and manufacturing confirmation now support the [production progress and performance views](production-progress-performance.md).

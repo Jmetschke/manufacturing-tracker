@@ -25,4 +25,4 @@ The application uses its existing shared access codes. Employee updates carry th
 - App startup creates the three Phase 5 tables additively. There is no Phase 5 backfill. Phase 3 identity readiness and backups of both the primary and calendar stores are prerequisites for a production rollout.
 - Keep the additive tables and event history if application code is rolled back. An older reporting build cannot display the Phase 5 evidence. Restore a consistent backup only under an approved recovery plan.
 
-The next phase can define versioned requirements and explicit quantity conversions before using actual labor and remaining production to estimate future person-hours.
+Published requirements and reviewed quantity relationships supply compatible evidence to [production progress and performance](production-progress-performance.md). Raw output and linked task time remain distinct from confirmed completion.

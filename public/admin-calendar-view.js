@@ -37,6 +37,22 @@ async function loadAdminCalendar() {
 
   updateCalendarRangeLabel(gridStart, gridEnd);
   renderAdminCalendar(gridStart, { status: "Loading calendar..." });
+  const publicationStatus = document.getElementById("sharedScheduleStatus");
+  if (publicationStatus) {
+    publicationStatus.hidden = true;
+    adminFetch("/admin/shared-schedule", { cache: "no-store" }).then(async response => {
+      if (!response.ok) throw new Error("Publication status unavailable.");
+      const publication = await response.json();
+      if (loadSequence !== adminCalendarLoadSequence || !publication.stale) return;
+      const dates = publication.pendingDates;
+      publicationStatus.textContent = `Shared planning schedule is awaiting publication for ${dates.length} calendar date${dates.length === 1 ? "" : "s"}.`;
+      publicationStatus.hidden = false;
+    }).catch(() => {
+      if (loadSequence !== adminCalendarLoadSequence) return;
+      publicationStatus.textContent = "Shared schedule publication status is unavailable.";
+      publicationStatus.hidden = false;
+    });
+  }
 
   try {
     // Delivery information must not delay or fail the editable calendar.

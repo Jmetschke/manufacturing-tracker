@@ -13,3 +13,7 @@ If several people worked on one batch, each records their own labor. Record acce
 ## Confirm a manufacturing requirement
 
 Choose your name and a production batch, then open **Manufacturing Requirements** in Production Tracking. Open the task and choose **Confirm Requirement Complete**, or save an approximate progress value if work is still underway. When the requirement uses a reviewed checklist link, the same checkbox updates in Daily Report and can be corrected through either view. Confirm that your selected name is correct. An administrator can review corrections for other completed requirements. These actions leave your production and task timers running or paused as before. [Progress workflow](production-progress-performance.md)
+
+## Pilot acceptance
+
+Use the standard Production Tracking workflow with one approved pilot product first. A second employee can track the same batch independently. Check that pause, resume, finish and switch act on the selected employee's session. Keep Detailed Task Timer and physical quantity entry optional. A roster choice is self-reported under the shared sign-in. Confirm your selected name before entering labor or progress. If a checklist save reports that evidence is pending, tell an administrator to verify the saved checkbox and its audit observation before repeating it.

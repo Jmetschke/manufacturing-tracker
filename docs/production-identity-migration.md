@@ -95,3 +95,21 @@ identity and retains previous display names as aliases. Existing
 readable. Ambiguous legacy links still require review. See
 [production tracking](production-tracking.md) and the
 [production labor roadmap](production-labor-roadmap.md).
+
+## Calendar authority cutover
+
+This is distinct from the permanent identity backfill described above. In the existing split layout the separate store owns complete calendar JSON and primary is its mirror. In shared-schedule mode primary owns that full JSON and the separate store receives a compatibility projection. The identity CLI detects the cutover marker and routes preview and backup to primary. It rejects legacy apply after cutover because that write path bypasses the publication queue. Any separately authorized post-cutover identity repair needs to record affected shared dates.
+
+### Preview and reviewed apply
+
+Configure `TURSO_DATABASE_URL` and `TURSO_DATABASE_TOKEN` for primary and `TURSO_CALENDAR_URL` and `TURSO_CALENDAR_TOKEN` for the existing separate calendar. Use private, approved settings. This workflow was exercised only with disposable local files.
+
+1. Pause every writer, including the legacy app, while the final preview and apply run. Reconcile pending Phase 11 cook reschedules first. Verify independently recoverable backups of both databases.
+2. Run `node scripts/calendar-authority.js preview` and save its output privately. Both stores are read only. The output contains calendar JSON and must stay out of Git.
+3. Write a private review JSON with `checksum` from that preview, a `decisions` object mapping every conflicting date to `primary` or `shared`, a `publishFrom` ISO date, and explicit true confirmations for `writersPaused`, `backupsVerified`, and `compatibilityReviewed`. Use the publish cutoff to keep historical shared rows untouched initially. Inspect both original rows and manually reconcile newer checklist or calendar changes before choosing. Remove duplicate permanent IDs under a separately reviewed procedure before applying.
+4. On authorization, run `node scripts/calendar-authority.js apply <review.json>`. It rereads both stores and rejects drift, unresolved decisions, pending reschedules, invalid JSON, and duplicate permanent IDs. The primary transaction archives conflicting originals and shared-only imports, preserves chosen full rows, writes the cutover marker, and queues projection differences from the selected date onward. The command does not alter the shared calendar. Retrying the applied reviewed checksum reports a replay.
+5. Start the application with `CALENDAR_AUTHORITY=primary` and the same connection pair. The marker prevents silent reverse copying in the revised build. Do not point an older build at the same pair after cutover; older binaries do not recognize this direction guard. The runtime can start while only the shared database is unavailable. Check `/admin/shared-schedule`, then verify the external readers before resuming writers.
+
+### Recovery
+
+Preserve the authority marker, archive, outbox, shared generation fence, primary cook receipts, and legacy receipts when making recovery copies. Application rollback after enabling primary authority needs an authority-aware build. To return to the legacy direction, pause writes, reconcile primary and shared backed-up data with the post-cutover work, and use a separately approved restore or forward repair. Do not restore only primary and replay against a newer shared generation fence. Do not clear markers or revisions as a routine recovery step.

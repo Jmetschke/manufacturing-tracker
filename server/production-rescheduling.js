@@ -26,7 +26,7 @@ function translatedDate(source,target,work,operating) {
 }
 
 module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction,calendarDb,primaryDb,split,parseCalendar,
-  capacity,outstanding,labor,requireAdmin,clock=()=>new Date()}) {
+  capacity,outstanding,labor,requireAdmin,onScheduleChange,clock=()=>new Date()}) {
   const sql='SELECT schedule_date,tasks FROM schedule_days WHERE schedule_date=?';
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_reschedules (
@@ -213,6 +213,27 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
     if(journal.status==='done')return {...JSON.parse(journal.result),replayed:true};
     if(journal.status==='aborted')throw fail('The calendar move was rejected. Reload and prepare a new reschedule.',409);
     const plan=JSON.parse(journal.payload);
+    if(onScheduleChange) {
+      return withTransaction(async tx=>{
+        const current=await getSql('SELECT * FROM production_reschedules WHERE id=?',[journal.id],tx);
+        if(current.status==='done')return {...JSON.parse(current.result),replayed:true};
+        const rows=await require('./move-calendar-event')({
+          kind:'batch',batch_id:plan.batchId,sourceDate:plan.source,targetDate:plan.target,sourceRevision:plan.sourceRevision,
+          targetRevision:plan.targetRevision,reviewedOperatingDate:plan.reviewedOperatingDate,reviewedTaskDates:plan.dateChanges
+        },{
+          database:calendarDb,withTransaction:operation=>operation(tx),getSql,runSql,onScheduleChange,
+          writeReceipt:(receiptTx,result)=>runSql('INSERT INTO production_calendar_move_receipts VALUES (?,?)',[journal.id,JSON.stringify(result)],receiptTx)
+        });
+        return finishAllocations(journal,plan,rows,false,tx);
+      },primaryDb).catch(async error=>{
+        if(error.status===400||error.status===409) {
+          // The primary transaction rolled back, so there is no partial move to reconcile.
+          await runSql("UPDATE production_reschedules SET status='aborted' WHERE id=? AND status='pending'",[journal.id]);
+          throw error;
+        }
+        return {status:'calendar_unconfirmed',requestId:journal.id,message:'Could not confirm the primary reschedule. Retry the same request.'};
+      });
+    }
     const receipt=tx=>getSql('SELECT rows_json FROM production_calendar_move_receipts WHERE id=?',[journal.id],tx||calendarDb);
     let rows;
     try {
@@ -220,7 +241,7 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
         kind:'batch',batch_id:plan.batchId,sourceDate:plan.source,targetDate:plan.target,sourceRevision:plan.sourceRevision,
         targetRevision:plan.targetRevision,reviewedOperatingDate:plan.reviewedOperatingDate,reviewedTaskDates:plan.dateChanges
       },{
-        database:calendarDb,withTransaction,getSql,runSql,
+        database:calendarDb,withTransaction,getSql,runSql,onScheduleChange,
         readReceipt:async tx=>{const found=await receipt(tx);return found?JSON.parse(found.rows_json):null;},
         writeReceipt:(tx,result)=>runSql('INSERT INTO production_calendar_move_receipts VALUES (?,?)',[journal.id,JSON.stringify(result)],tx)
       });
@@ -250,22 +271,26 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
       return await withTransaction(async tx=>{
         const current=await getSql('SELECT * FROM production_reschedules WHERE id=?',[journal.id],tx);
         if(current.status==='done')return {...JSON.parse(current.result),replayed:true};
-        const active=await capacity.allocationRows(tx);
-        for(const change of plan.actions) {
-          const row=active.find(row=>row.allocation_id===change.row.allocation_id);
-          if(!row||row.revision!==change.row.revision)throw fail('An allocation changed during the reschedule. Manual reconciliation is required.',409);
-          await capacity.appendReschedule(row,change.action==='move'?change.proposed:null,
-            ['Cook rescheduled '+plan.source+' → '+plan.target,plan.reason].filter(Boolean).join(' · '),clock().toISOString(),tx);
-        }
-        const result={status:'done',rows,mirrorPending,requestId:journal.id};
-        await runSql("UPDATE production_reschedules SET status='done',result=? WHERE id=?",[JSON.stringify(result),journal.id],tx);
-        return result;
+        return finishAllocations(journal,plan,rows,mirrorPending,tx);
       });
     } catch(error) {
       return {status:'allocations_pending',rows,requestId:journal.id,mirrorPending,
         message:error.status?error.message:'The calendar moved. Associated allocation saves are pending. Retry this reschedule.'};
     }
   }
+  async function finishAllocations(journal,plan,rows,mirrorPending,tx) {
+    const active=await capacity.allocationRows(tx);
+    for(const change of plan.actions) {
+      const row=active.find(row=>row.allocation_id===change.row.allocation_id);
+      if(!row||row.revision!==change.row.revision)throw fail('An allocation changed during the reschedule. Manual reconciliation is required.',409);
+      await capacity.appendReschedule(row,change.action==='move'?change.proposed:null,
+        ['Cook rescheduled '+plan.source+' → '+plan.target,plan.reason].filter(Boolean).join(' · '),clock().toISOString(),tx);
+    }
+    const result={status:'done',rows,mirrorPending,requestId:journal.id};
+    await runSql("UPDATE production_reschedules SET status='done',result=? WHERE id=?",[JSON.stringify(result),journal.id],tx);
+    return result;
+  }
+
   async function retry(id) {
     if(!uuid(id))throw fail('Choose a rescheduling request.');
     const journal=await getSql('SELECT * FROM production_reschedules WHERE id=?',[id]);

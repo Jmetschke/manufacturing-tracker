@@ -2,11 +2,11 @@
 
 ## Objectives
 
-Estimate labor for each scheduled production batch, with separate cooking, processing, and packaging requirements. Use eligible historical timing data and identify missing inputs. Compare required labor with available employee man-hours. Schedule downstream work independently, identify outstanding production, and eventually estimate remaining labor from confirmed manufacturing milestones, reported progress, and compatible output evidence. Compare estimated labor with recorded production labor.
+Estimate labor for each scheduled production batch, with separate cooking, processing, and packaging requirements. Use eligible historical timing data and identify missing inputs. Compare required labor with available employee man-hours. Schedule downstream work independently, identify outstanding production, and estimate remaining labor from confirmed manufacturing milestones, reported progress, and compatible output evidence. Compare estimated labor with recorded production labor.
 
 ## Completed investigations and implementation
 
-The initial application audit traced production cards, scheduled cooks, generated tasks, historical Task Timer records, existing average rates, and the calendar's projected-time display. The project has not validated the coverage or suitability of live historical timing data. The existing projections remain in place while the foundation below is developed.
+The initial application audit traced production cards, scheduled cooks, generated tasks, historical Task Timer records, existing average rates, and the calendar's projected-time display. The project has not validated the coverage or suitability of live historical timing data. Legacy projections remain available alongside the saved forecast and progress views.
 
 | Phase | Implementation |
 | --- | --- |
@@ -18,7 +18,8 @@ The initial application audit traced production cards, scheduled cooks, generate
 | 8 | Added a unified, version-specific forecast calculator, phase totals, and an admin preview. Administrators can explicitly save original and revised estimates for permanent batches from the authoritative calendar. Counting and Bagging use individual pieces handled for labor, independently of finished output and packaging. See [Production labor forecast preview](production-forecast.md). |
 | 9 | Integrated saved and current forecasts into the admin calendar, focused production cards, and Daily Report. Scheduling can explicitly save an initial forecast after the calendar save. Daily and weekly generated workload aggregates and separate actual labor are available. See [Production card forecasts](production-card-forecasts.md). |
 | 10 | Added effective-dated employee availability, date exceptions, shared-pool daily and weekly capacity, explicit forecast work-date allocations, and read-only scenarios. See [Production capacity planning](production-capacity-planning.md). |
-| 11 | Added the outstanding-work board, independent capacity-aware downstream allocation, reviewed prerequisite and completion evidence, and employee-facing scheduled work. See [Outstanding production and scheduling](outstanding-production-scheduling.md). |
+| 11 | Added outstanding work, independent allocations, completion evidence, coordinated cook rescheduling, and employee-facing work. See [Outstanding production and scheduling](outstanding-production-scheduling.md). |
+| 12 | Added employee-confirmed milestones, shared manufacturing progress and remaining-labor calculations, and performance reporting. See [Production progress and performance](production-progress-performance.md). |
 
 ## Data relationships
 
@@ -48,23 +49,23 @@ The initial application audit traced production cards, scheduled cooks, generate
 - Ambiguous legacy production links and historical employee names require human review. Historical rate eligibility, minimum evidence, and approval rules remain unresolved.
 - Shared admin access identifies administrative actions by role. Forgotten or abandoned production sessions require review, and the app does not infer a shift end.
 - Physical mobile acceptance is pending. Isolated Chrome acceptance with an emulated iPhone verified phase changes, recovery in a second browser session, linked timer quantity submission, switch review visibility, and saved output after reload.
-- The checkpoint suite passed 88 of 89 tests. The equipment inventory import test predates this project and returns HTTP 400 where the test expects 201.
+- The final integrated checkpoint suite passed 147 of 148 tests. The equipment inventory import test predates this project and returns HTTP 400 where the test expects 201.
 - Live migration and deployment are pending. Before an authorized rollout, identify and back up the authoritative calendar and primary stores, verify compatible readers, review the Phase 3 migration preview, and reconcile the mirror as described in the migration guide. Phase 4 and 5 tables are additive on startup. Keep history and permanent IDs if application code is rolled back, and prefer a forward repair once records reference those IDs.
 
-## Remaining implementation sequence
+## Completed implementation sequence
 
 1. Historical Data Coverage and Production Data Readiness dashboard. Completed in Phase 6.
 2. Configurable and versioned production task requirements. Completed in Phase 7.
 3. Approved historical rates, quantity bases, and quantity conversions. Configuration and approval workflows completed in Phase 7. Live review and approval remain pending.
-4. Unified server-side labor estimation engine. Completed with version-specific previews, permanent calendar batch lookup, and immutable forecast snapshots. Production card display follows in the next phase.
+4. Unified server-side labor estimation engine. Completed with version-specific previews, permanent calendar batch lookup, and immutable forecast snapshots. Production cards use saved forecasts.
 5. Production card labor requirement displays. Completed in Phase 9, including calendar workload visibility.
 6. Employee availability and labor capacity planning. Implemented locally in Phase 10.
 7. Outstanding production and independent downstream scheduling. Implemented locally in Phase 11, including permanent-batch cook rescheduling, working-day offsets, capacity review, allocation history, and recoverable calendar and allocation saves.
-8. **Phase 12 — Labor-Based Expected Progress, Confirmed Manufacturing Milestones, Estimated Remaining Labor, and Performance Variance Reporting.** Compare recorded batch person-hours to approved milestones only when an operational sequence is confirmed. Track confirmed completion independently, with optional approximate progress and compatible quantity evidence. Keep calendar delay, potential labor overrun, and uncertainty distinct. Account for fixed setup, occurrences and rework before estimating remaining labor. See [Production progress and performance](production-progress-performance.md) for the local calculation and workboard display.
+8. **Phase 12 — Labor-Based Expected Progress, Confirmed Manufacturing Milestones, Estimated Remaining Labor, and Performance Variance Reporting.** Implemented locally. Compare recorded batch person-hours to approved milestones only when an operational sequence is confirmed. Track confirmed completion independently, with optional approximate progress and compatible quantity evidence. Keep calendar delay, potential labor overrun, and uncertainty distinct. Account for fixed setup, occurrences and rework before estimating remaining labor. See [Production progress and performance](production-progress-performance.md) for the local calculation and workboard display.
 
 
 ## Release preparation
 
-Phase 9 is checkpointed at `b6ee62d542b991a2d811697d215a41325f3f9ac4`. Local review reproduced 109 of 110 tests passing. The known equipment fixture failed because its isolated VM omits the importer's `require`. A real isolated local import and receiving check remains required. The active Render SHA, live data coverage, backup recoverability, and physical-device acceptance remain unverified.
+The Phase 12 checkpoint is `024eccf3224f4db65d416a7d249a161d29b42705`. The [final integration review](production-final-integration-review.md) records the integrated workflow and locally verified equipment import. Split-store checklist and mirror persistence reproduced a lock failure in the local adapter. Release approval depends on the deployed topology and resolution or a verified non-applicability decision, active Render SHA, backup recovery and physical-device acceptance.
 
-Follow the [production labor release plan](production-labor-release-plan.md) and use the [employee quick start](production-tracking-quick-start.md) during acceptance. Remaining phases proceed locally before an authorized deployment to the existing Render service and Turso databases. Employees form a shared labor pool with individual assignments and no skill restrictions.
+Follow the [production labor release plan](production-labor-release-plan.md) and the [employee quick start](production-tracking-quick-start.md) during acceptance. Employees form a shared labor pool with individual assignments and no skill restrictions. Use the existing Render service and Turso databases only after separate authorization.

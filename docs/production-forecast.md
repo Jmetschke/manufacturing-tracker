@@ -12,7 +12,7 @@ Batch matching reuses the permanent ID and mapped product from the authoritative
 
 The same calculation service is used by previews and saved snapshots. Phase subtotals and known batch labor remain visible when a complete total is unavailable. Waiting time is displayed separately and actual production labor is never added to the estimate. Saved snapshots are read as stored. They are not recalculated against later timing observations, edited tasks, or later profile versions.
 
-App startup creates the snapshot table, indexes, and triggers. There is no forecast backfill or automatic historical profile assignment. Back up the primary and authoritative calendar stores and verify on staging before an authorized deployment. Keep the additive table and existing snapshots if the application is rolled back. Production card displays, capacity planning, and downstream scheduling remain separate follow-on work.
+App startup creates the snapshot table, indexes, and triggers. There is no forecast backfill or automatic historical profile assignment. Back up the primary and authoritative calendar stores and verify against disposable local fixtures before an authorized deployment. Keep the additive table and existing snapshots if the application is rolled back. Production cards, capacity planning, downstream scheduling, and progress reporting consume these snapshots.
 
 ## Work, labor, and output quantities
 

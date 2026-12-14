@@ -5,7 +5,7 @@ function validDate(value) {
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 }
 module.exports = async function moveCalendarEvent(input, { database, mirrorDatabase, withTransaction, getSql, runSql,
-  readReceipt, writeReceipt, mirrorFailure }) {
+  readReceipt, writeReceipt, mirrorFailure, onScheduleChange }) {
   const { sourceDate, targetDate, eventId, sourceRevision, targetRevision } = input;
   if (!validDate(sourceDate) || !validDate(targetDate) || (input.kind !== 'batch' && typeof eventId !== 'string')) throw fail('Choose a valid event and destination date.');
   if (!sourceRevision || !targetRevision) throw fail('Refresh the calendar before moving an event.', 428);
@@ -44,7 +44,9 @@ module.exports = async function moveCalendarEvent(input, { database, mirrorDatab
       if (tasks.length > 100000) throw fail('The destination calendar day is too large.');
       await runSql(`INSERT INTO schedule_days (schedule_date, tasks, updated_at) VALUES (?, ?, datetime('now'))
         ON CONFLICT(schedule_date) DO UPDATE SET tasks = excluded.tasks, updated_at = excluded.updated_at`, [date, tasks], transaction);
-      result.push({ schedule_date: date, tasks, revision: revision({ tasks }) });
+      const updated={ schedule_date: date, tasks, revision: revision({ tasks }) };
+      if(onScheduleChange)await onScheduleChange(date===sourceDate?source:target,updated,transaction);
+      result.push(updated);
     }
     if (writeReceipt) await writeReceipt(transaction,result);
     return result;
