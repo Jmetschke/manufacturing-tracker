@@ -265,3 +265,9 @@ Do not demand equality of raw full JSON or intentionally unpublished historical 
 | Progress persistence fails | Pause affected edits. Check the primary checkbox, checklist observation, source attribution, and request outcome. A transactional failure in the new mode should leave both primary records unchanged. Reload the current revision before retry. Treat a shared pending flag separately from the primary progress result. Preserve records and investigate any mismatch before manual repair. |
 
 An application rollback changes executable code while preserving the primary authority marker, history, outbox and shared generation fence. Restoring databases changes data and can discard newer manufacturing or inventory activity. Require independent approval, export and reconcile newer writes, and restore both stores and their matching publication state from a verified recovery point. Never repoint a legacy writer at a stale shared projection.
+
+## Security-remediated candidate acceptance
+
+Use the security successor to the primary-authority checkpoint. Both audits dropped from 21 to 11 entries. The required public parser, workbook and LibSQL WebSocket resolutions passed local verification. Review the [security findings and remaining build-chain exposure](pre-release-dependency-security.md). Require a clean Linux build and startup with lifecycle scripts enabled on Node 24.14.1 before deployment authorization.
+
+Use HTTP maintenance mode to close public traffic, then suspend or stop every writing process and keep old instances down before final backups, preview, and apply. Account for workers, private routes and manual database clients. Resume only the approved candidate with `CALENDAR_AUTHORITY=primary` after the reviewed migration commits. Verify startup and shared publication before reopening ordinary writes.
