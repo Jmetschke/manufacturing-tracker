@@ -268,6 +268,6 @@ An application rollback changes executable code while preserving the primary aut
 
 ## Security-remediated candidate acceptance
 
-Use the security successor to the primary-authority checkpoint. Both audits dropped from 21 to 11 entries. The required public parser, workbook and LibSQL WebSocket resolutions passed local verification. Review the [security findings and remaining build-chain exposure](pre-release-dependency-security.md). Require a clean Linux build and startup with lifecycle scripts enabled on Node 24.14.1 before deployment authorization.
+Use the final SMTP successor to the security checkpoint `801aae47ee2f71ea5af95fda58a674929fce63d1`. Clean installation, startup and all 154 tests including the 16 calculation fixtures passed on Debian 12 linux/amd64 and Node 24.14.1. Mock SMTP verified existing alert and digest behavior with Nodemailer 10.6.7. Both audits dropped from 11 to 10 entries and no longer report Nodemailer. **Record administrator acceptance of the remaining SQLite installation-chain risks before deployment.** See the [security verification and mitigation details](pre-release-dependency-security.md).
 
 Use HTTP maintenance mode to close public traffic, then suspend or stop every writing process and keep old instances down before final backups, preview, and apply. Account for workers, private routes and manual database clients. Resume only the approved candidate with `CALENDAR_AUTHORITY=primary` after the reviewed migration commits. Verify startup and shared publication before reopening ordinary writes.

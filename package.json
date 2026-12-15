@@ -12,7 +12,7 @@
     "@libsql/client": "^0.17.3",
     "express": "^4.19.2",
     "fflate": "^0.7.5",
-    "nodemailer": "^9.0.3",
+    "nodemailer": "10.6.7",
     "pdfjs-dist": "^4.10.38",
     "read-excel-file": "^5.8.8",
     "sqlite3": "^5.1.7",
