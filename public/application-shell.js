@@ -1,0 +1,131 @@
+(() => {
+  const body = document.body;
+  const nav = document.getElementById("appNavigation");
+  const home = document.getElementById("appNavigationHome");
+  const drawer = document.querySelector(".app-nav-dialog");
+  const menu = document.querySelector(".app-menu-button");
+  const close = nav.querySelector(".app-close-navigation");
+  const sectionLabel = document.querySelector("[data-current-section]");
+  const mobile = matchMedia("(max-width: 820px)");
+  const buttons = [...nav.querySelectorAll("[data-section]")];
+  const activeKey = () => buttons.find(button => button.hasAttribute("aria-current"))?.dataset.section;
+  const defaultKey = body.dataset.appShell === "admin" ? "entries" : "tracker";
+  const previousOrigin = { IL: "https://manufacturing-tracker.onrender.com", NY: "https://manufacturing-tracker-ny.onrender.com" };
+  let restoring = false;
+
+  function setActive(key) {
+    for (const button of buttons) {
+      const active = button.dataset.section === key;
+      button.classList.toggle("active", active);
+      if (active) {
+        button.setAttribute("aria-current", "page");
+        button.closest("details").open = true;
+        sectionLabel.textContent = button.textContent.trim();
+      } else {
+        button.removeAttribute("aria-current");
+      }
+    }
+    if (!restoring && activeKey() === key && location.hash !== "#section=" + key) {
+      history.pushState(null, "", "#section=" + key);
+    }
+  }
+  window.ApplicationShell = { setActive };
+
+  function syncMenu() {
+    menu.setAttribute("aria-expanded", String(mobile.matches ? drawer.open : !body.classList.contains("app-nav-collapsed")));
+  }
+
+  function openSection(key) {
+    if (!buttons.some(button => button.dataset.section === key)) return;
+    if (body.dataset.appShell === "admin") window.showAdminTab(key);
+    else window.showTab(key);
+  }
+
+  function restoreSection() {
+    const hash = location.hash;
+    const candidate = hash.startsWith("#section=") ? hash.slice(9) : hash.slice(1);
+    const key = buttons.some(button => button.dataset.section === candidate) ? candidate : defaultKey;
+    restoring = true;
+    try {
+      if (key !== activeKey()) openSection(key);
+    } finally {
+      restoring = false;
+    }
+  }
+
+  for (const button of buttons) button.addEventListener("click", () => {
+    openSection(button.dataset.section);
+    if (drawer.open) drawer.close();
+  });
+  window.addEventListener("popstate", restoreSection);
+  window.addEventListener("hashchange", restoreSection);
+  menu.addEventListener("click", () => {
+    if (mobile.matches) {
+      drawer.append(nav);
+      drawer.showModal();
+      close.focus();
+    } else {
+      body.classList.toggle("app-nav-collapsed");
+    }
+    syncMenu();
+  });
+  close.addEventListener("click", () => drawer.close());
+  drawer.addEventListener("click", event => { if (event.target === drawer) drawer.close(); });
+  drawer.addEventListener("close", () => {
+    home.append(nav);
+    syncMenu();
+    menu.focus();
+  });
+  mobile.addEventListener("change", () => {
+    if (drawer.open) drawer.close();
+    syncMenu();
+  });
+
+  const regionButtons = [...nav.querySelectorAll("[data-connected-region]")];
+  function showRegion(region) {
+    for (const button of regionButtons) button.setAttribute("aria-pressed", String(button.dataset.connectedRegion === region));
+    for (const group of nav.querySelectorAll("[data-connected-links]")) group.hidden = group.dataset.connectedLinks !== region;
+  }
+  for (const button of regionButtons) button.addEventListener("click", () => showRegion(button.dataset.connectedRegion));
+  showRegion(body.dataset.appLocation);
+
+  const switchLink = document.querySelector("[data-app-switch]");
+  const code = body.dataset.appLocation;
+  const destination = code === "IL" ? "NY" : code === "NY" ? "IL" : null;
+  if (destination) {
+    switchLink.href = previousOrigin[destination];
+    switchLink.textContent = "Switch to " + (destination === "NY" ? "New York" : "Illinois") + " Manufacturing Tracker";
+    switchLink.hidden = false;
+  }
+  const touched = new WeakSet();
+  function recordEdit(event) {
+    if (event.target.closest("input,select,textarea,[contenteditable]")) touched.add(event.target);
+  }
+  document.addEventListener("input", recordEdit);
+  document.addEventListener("change", recordEdit);
+  function confirmDeparture(event) {
+    const link = event.currentTarget;
+    if (new URL(link.href).origin === location.origin) return;
+    const timer = typeof ProductionTracking !== "undefined" ? ProductionTracking.departureStatus?.() : null;
+    const detailed = typeof loadPendingTimer === "function" ? loadPendingTimer() : null;
+    const edited = [...document.querySelectorAll("input,select,textarea,[contenteditable]")].some(element => touched.has(element));
+    const detailMayExist = detailed || (typeof currentLogId !== "undefined" && currentLogId);
+    const message = timer === "active" || detailMayExist
+      ? "A production session or detailed timer is active or awaiting confirmation. It will stay in this Manufacturing Tracker."
+      : "This page cannot confirm that every timer is stopped. Any running timer will stay in this Manufacturing Tracker.";
+    if (!window.confirm(message + (edited ? " Recent changes on this page may be unsaved." : "") + " Switch applications?")) {
+      event.preventDefault();
+    }
+  }
+  switchLink.addEventListener("click", confirmDeparture);
+  for (const link of nav.querySelectorAll(".app-connected a")) {
+    if (Object.values(previousOrigin).includes(new URL(link.href).origin)) link.addEventListener("click", confirmDeparture);
+  }
+  if (!code) document.querySelectorAll(".pwa-install-button").forEach(button => { button.hidden = true; });
+
+  restoring = true;
+  setActive(defaultKey);
+  restoring = false;
+  restoreSection();
+  syncMenu();
+})();

@@ -1365,6 +1365,11 @@ function createDailyBatchTrackerCard(batch) {
   const summary = document.createElement("p");
   summary.textContent = `${progress.completed} of ${progress.total} steps complete (${progress.percent}%) — ${getBatchStatusText(batch)}`;
   card.append(title, meta, summary);
+  if (!batch.batch_id) {
+    const notice = document.createElement("p");
+    notice.textContent = "This batch can use the checklist. Batch-linked Production Tracking requires a permanent batch ID.";
+    card.appendChild(notice);
+  }
   appendBatchMetrc(card, batch);
   appendBatchNotes(card, batch);
   const status = document.createElement("p");
@@ -2054,7 +2059,6 @@ function showTab(tabName) {
   const dailyTab = document.getElementById("dailyTab");
   const orderedTab = document.getElementById("orderedTab");
   const activeSkusTab = document.getElementById("activeSkusTab");
-  const buttons = document.querySelectorAll(".tab-button");
 
   closeDailyReportFocus();
   closeScheduleDayFocus();
@@ -2068,24 +2072,7 @@ function showTab(tabName) {
   orderedTab.classList.toggle("active", tabName === "ordered");
   activeSkusTab.classList.toggle("active", tabName === "activeSkus");
 
-  buttons.forEach(button => {
-    const labels = {
-      storage: "Received Items",
-      bulkInventory: "Bulk Inventory Locations",
-      tracker: "Timer",
-      calculator: "Qty Calculator",
-      phCalculator: "Shooters pH Calculator",
-      schedule: "Schedule",
-      daily: "Daily Report",
-      ordered: "Ordered Items",
-      activeSkus: "Current Packages",
-      deliveryAssignments: "Delivery Assignments"
-    };
-    const isActive =
-      button.textContent.trim() === labels[tabName];
-
-    button.classList.toggle("active", isActive);
-  });
+  window.ApplicationShell?.setActive(tabName);
 
   if (tabName === "schedule") {
     loadSchedule();

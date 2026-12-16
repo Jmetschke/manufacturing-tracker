@@ -5,7 +5,6 @@
 let productionTrackerInstallPrompt = null;
 const productionTrackerBuildStorageKey = "productionTracker.activeBuild";
 const productionTrackerReloadFlagKey = "productionTracker.reloadedBuild";
-const productionTrackerNavGroupStorageKey = "productionTracker.navRegion";
 const productionTrackerUpdateQueryParam = "_app_update";
 let productionTrackerVersionCheckInFlight = false;
 let productionTrackerLaunchSettled = false;
@@ -26,34 +25,6 @@ function isProductionTrackerIOS() {
 function isProductionTrackerSafari() {
   const ua = window.navigator.userAgent;
   return /^((?!chrome|android|crios|fxios).)*safari/i.test(ua);
-}
-
-function setProductionTrackerNavRegion(region) {
-  const selectedRegion = region === "ny" ? "ny" : "il";
-  localStorage.setItem(productionTrackerNavGroupStorageKey, selectedRegion);
-
-  document.querySelectorAll("[data-nav-region]").forEach(button => {
-    const isActive = button.dataset.navRegion === selectedRegion;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-pressed", isActive ? "true" : "false");
-  });
-
-  document.querySelectorAll("[data-nav-group]").forEach(group => {
-    group.hidden = group.dataset.navGroup !== selectedRegion;
-  });
-}
-
-function initProductionTrackerNavGroups() {
-  if (!document.querySelector("[data-nav-region]")) return;
-
-  const storedRegion = localStorage.getItem(productionTrackerNavGroupStorageKey);
-  setProductionTrackerNavRegion(storedRegion === "ny" ? "ny" : "il");
-
-  document.querySelectorAll("[data-nav-region]").forEach(button => {
-    button.addEventListener("click", () => {
-      setProductionTrackerNavRegion(button.dataset.navRegion);
-    });
-  });
 }
 
 function ensureProductionTrackerInstallStyles() {
@@ -241,6 +212,8 @@ function createProductionTrackerInstallModal() {
 
 function showProductionTrackerInstallModal() {
   const modal = createProductionTrackerInstallModal();
+  const label = document.querySelector('meta[name="apple-mobile-web-app-title"]')?.content || "Tracker";
+  modal.querySelector("#productionTrackerInstallTitle").textContent = "Install " + label;
   const steps = modal.querySelector("#productionTrackerInstallSteps");
   const nativeButton = modal.querySelector("#productionTrackerNativeInstall");
 
@@ -274,6 +247,7 @@ async function promptProductionTrackerInstall() {
 
 function updateProductionTrackerInstallButtons() {
   document.querySelectorAll(".pwa-install-button").forEach(button => {
+    if (!document.body.dataset.appLocation) { button.hidden = true; return; }
     if (isProductionTrackerStandalone()) {
       button.textContent = "App Installed";
       button.disabled = true;
@@ -281,7 +255,8 @@ function updateProductionTrackerInstallButtons() {
     }
 
     button.disabled = false;
-    button.textContent = productionTrackerInstallPrompt ? "Install App" : "Install / Home Screen";
+    const label = document.querySelector('meta[name="apple-mobile-web-app-title"]')?.content || "Tracker";
+    button.textContent = "Install " + label;
   });
 }
 
@@ -406,7 +381,6 @@ window.addEventListener("appinstalled", () => {
 document.addEventListener("DOMContentLoaded", () => {
   ensureProductionTrackerInstallStyles();
   clearProductionTrackerUpdateQueryParam();
-  initProductionTrackerNavGroups();
   document.querySelectorAll(".pwa-install-button").forEach(button => {
     button.addEventListener("click", promptProductionTrackerInstall);
   });

@@ -1,14 +1,14 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>Access Required</title>
+  <title>{{APP_TITLE}} | Sign in</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- PWA install metadata stays available even when users land on the access screen. -->
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <meta name="theme-color" content="#2364aa">
+  <meta name="theme-color" content="{{APP_ACCENT}}">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Tracker">
+  <meta name="apple-mobile-web-app-title" content="{{APP_LABEL}}">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <style>
     body {
@@ -26,6 +26,7 @@
     .access-panel {
       width: min(100%, 420px);
       border: 1px solid #d8d8d2;
+      border-top: 4px solid {{APP_ACCENT}};
       background: #fff;
       padding: 20px;
     }
@@ -76,9 +77,9 @@
     }
   </style>
 </head>
-<body>
+<body data-app-location="{{APP_LOCATION}}">
   <main class="access-panel">
-    <h1>Access Required</h1>
+    <h1>{{APP_TITLE}}</h1>
     <form id="accessForm">
       <label for="accessCode">Access Code</label>
       <input type="password" id="accessCode" autocomplete="current-password" required autofocus>
@@ -111,7 +112,8 @@
       }
 
       const data = await res.json();
-      window.location.href = data.redirect || "/";
+      const section = /^#(?:section=)?[a-zA-Z][a-zA-Z0-9]*$/.test(window.location.hash) ? window.location.hash : "";
+      window.location.href = (data.redirect || "/") + (data.redirect?.includes("#") ? "" : section);
     });
   </script>
 </body>

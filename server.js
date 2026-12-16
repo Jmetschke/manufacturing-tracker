@@ -3,6 +3,7 @@ console.log("SERVER ACTIVE - CORRECT FILE");
 const express = require("express");
 const crypto = require("crypto");
 const path = require("path");
+const { readFileSync } = require("fs");
 const { execFileSync } = require("child_process");
 const nodemailer = require("nodemailer");
 const twilio = require("twilio");
@@ -184,7 +185,9 @@ function isAdminPath(rawPath) {
   // Access redirects may include cache-busting or other query parameters.
   // Authorization must always be based on the pathname alone; otherwise an
   // app-level session can be bounced indefinitely between /access and admin.
-  const pathname = String(rawPath || "").split(/[?#]/, 1)[0];
+  const rawPathname = String(rawPath || "").split(/[?#]/, 1)[0];
+  let pathname = rawPathname.toLowerCase();
+  try { pathname = decodeURIComponent(rawPathname).toLowerCase(); } catch {}
   return pathname === "/admin.html" || pathname.startsWith("/admin/");
 }
 
@@ -199,12 +202,27 @@ function accessRedirect(nextPath) {
   return `/access?next=${encodeURIComponent(nextPath)}`;
 }
 
+const identity = db.deploymentIdentity;
+const shellTitle = identity ? `Manufacturing Tracker — ${identity.name}` : "Manufacturing Tracker — Location unverified";
+const publicDir = path.join(__dirname, "public");
+
+function sendShell(file) {
+  const template = readFileSync(path.join(publicDir, file), "utf8");
+  const html = template.replaceAll("{{APP_TITLE}}", shellTitle)
+    .replaceAll("{{APP_LOCATION}}", identity?.code || "")
+    .replaceAll("{{APP_LABEL}}", identity?.label || "Tracker")
+    .replaceAll("{{APP_ACCENT}}", identity?.accent || "#475569");
+  return (req, res) => res.set("Cache-Control", "no-store").type("html").send(html);
+}
+
+const sendAccessShell = sendShell("access.html");
+
 app.get("/access", (req, res) => {
   const nextPath = getSafeNextPath(req.query.next);
   if (isAdminPath(nextPath) && hasAdminAccess(req)) return res.redirect(nextPath);
   if (!isAdminPath(nextPath) && hasAppAccess(req)) return res.redirect(nextPath);
   res.set("Cache-Control", "no-store");
-  res.sendFile(path.join(__dirname, "public", "access.html"));
+  sendAccessShell(req, res);
 });
 
 app.get("/access.html", (req, res) => {
@@ -212,14 +230,18 @@ app.get("/access.html", (req, res) => {
   if (isAdminPath(nextPath) && hasAdminAccess(req)) return res.redirect(nextPath);
   if (!isAdminPath(nextPath) && hasAppAccess(req)) return res.redirect(nextPath);
   res.set("Cache-Control", "no-store");
-  res.sendFile(path.join(__dirname, "public", "access.html"));
+  sendAccessShell(req, res);
 });
 
 // PWA install assets must be reachable before the access gate so Safari/Chrome
 // can read the manifest, service worker, and icons during home-screen install.
 // This exposes only static shell metadata/artwork, not database-backed routes.
 app.get("/manifest.json", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "manifest.json"));
+  const manifest = require("./public/manifest.json");
+  if (!identity) return res.status(404).end();
+  res.set("Cache-Control", "no-store").type("application/manifest+json").json({
+    ...manifest, name: shellTitle, short_name: identity.label, theme_color: identity.accent
+  });
 });
 
 app.get("/service-worker.js", (req, res) => {
@@ -339,6 +361,9 @@ app.post("/admin/employees/:id/reactivate", async (req, res) => {
   try { await employees.reactivate(req.params.id); res.json(await employees.list(true)); }
   catch (err) { res.status(err.status || 500).send(err.message); }
 });
+
+app.get(["/", "/index.html"], sendShell("index.html"));
+app.get("/admin.html", sendShell("admin.html"));
 
 app.use(express.static("public", {
   setHeaders(res, filePath) {
@@ -5839,12 +5864,12 @@ app.get("/admin/database-status", async (req, res) => {
     ]);
 
     res.json({
-      database: db.info || { provider: "unknown" },
+      database: { provider: db.info?.provider || "unknown", label: db.info?.label },
       time_logs: Number(entryCountRows[0] && entryCountRows[0].count) || 0,
       incomplete_time_logs: Number(incompleteRows[0] && incompleteRows[0].count) || 0
     });
   } catch (err) {
-    res.status(500).send(err.message);
+    res.status(500).send("Could not load database status.");
   }
 });
 

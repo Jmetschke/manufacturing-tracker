@@ -165,6 +165,9 @@ function createLocalDatabase(fileName = "database.sqlite", label = "local SQLite
 
 loadEnvFile();
 
+// Validate the deployment before creating either database client.
+const deploymentIdentity = require("./server/deployment-identity").resolveDeployment(process.env);
+
 const tursoUrl = process.env.TURSO_DATABASE_URL;
 const tursoToken = process.env.TURSO_DATABASE_TOKEN;
 const tursoCalendarUrl = process.env.TURSO_CALENDAR_URL;
@@ -205,3 +208,4 @@ if (!tursoCalendarUrl || !tursoCalendarToken) {
 module.exports = mainDb;
 module.exports.main = mainDb;
 module.exports.calendar = calendarDb;
+module.exports.deploymentIdentity = deploymentIdentity;

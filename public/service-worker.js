@@ -2,15 +2,13 @@
 // It is intentionally online-first and only caches static shell files/icons.
 // Database-backed API routes are not intercepted, so Render/Turso requests keep
 // using the live network path and do not serve stale production data.
-const PWA_CACHE_NAME = "production-tracker-static-v11";
+const PWA_CACHE_NAME = "production-tracker-static-v12";
 const STATIC_PATHS = new Set([
-  "/access.html",
   "/app.js",
   "/admin.js",
   "/alerts.js",
   "/pwa-install.js",
   "/dispensary-locations.js",
-  "/manifest.json",
   "/icons/icon-192.png",
   "/icons/icon-512.png"
 ]);
@@ -26,7 +24,7 @@ self.addEventListener("activate", event => {
     caches.keys()
       .then(cacheNames => Promise.all(
         cacheNames
-          .filter(cacheName => cacheName !== PWA_CACHE_NAME)
+          .filter(cacheName => cacheName.startsWith("production-tracker-static-") && cacheName !== PWA_CACHE_NAME)
           .map(cacheName => caches.delete(cacheName))
       ))
       .then(() => self.clients.claim())

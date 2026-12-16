@@ -2566,29 +2566,7 @@ function showAdminTab(tabName, context) {
   document.getElementById("orderedPanel").classList.toggle("active", tabName === "ordered");
   document.getElementById("activeSkusPanel").classList.toggle("active", tabName === "activeSkus");
 
-  document.querySelectorAll(".admin-tab-button").forEach(button => {
-    const isActive =
-      (tabName === "deliveryAssignments" && button.textContent === "Delivery Assignments") ||
-      (tabName === "productionLabor" && button.textContent === "Production Labor") ||
-      (tabName === "productionReadiness" && button.textContent === "Production Data Readiness") ||
-      (tabName === "employeeAvailability" && button.textContent === "Employee Availability") ||
-      (tabName === "productionCapacity" && button.textContent === "Production Capacity") ||
-      (tabName === "productionPerformance" && button.textContent === "Production Performance") ||
-      (tabName === "outstandingProduction" && button.textContent === "Outstanding Production") ||
-      (tabName === "productionRequirements" && button.textContent === "Production Requirements") ||
-      (tabName === "bulkInventory" && button.textContent === "Bulk Inventory Locations") ||
-      (tabName === "storage" && button.textContent === "Received Items") ||
-      (tabName === "entries" && button.textContent === "Entries") ||
-      (tabName === "review" && button.textContent === "Entries for Review") ||
-      (tabName === "itemTasks" && button.textContent === "Item & Task Management") ||
-      (tabName === "alertRecipients" && button.textContent === "Alert Recipients") ||
-      (tabName === "daily" && button.textContent === "Daily Report") ||
-      (tabName === "batches" && button.textContent === "Batch Tracker") ||
-      (tabName === "calendar" && button.textContent === "Calendar") ||
-      (tabName === "ordered" && button.textContent === "Ordered Items");
-    const activeSkuTab = tabName === "activeSkus" && button.textContent === "Current Packages";
-    button.classList.toggle("active", isActive || activeSkuTab);
-  });
+  window.ApplicationShell?.setActive(tabName);
 
   showMessage("");
 
@@ -4839,6 +4817,11 @@ function createBatchTrackerCard(batch, completed) {
   scheduled.className = "batch-tracker-meta";
   scheduled.textContent = `Scheduled day: ${formatDisplayDate(batch.scheduleDate)}`;
   card.appendChild(scheduled);
+  if (!batch.batch_id) {
+    const notice = document.createElement("p");
+    notice.textContent = "This batch can use the checklist. Batch-linked Production Tracking requires a permanent batch ID.";
+    card.appendChild(notice);
+  }
 
   if (batch.units) {
     const units = document.createElement("div");

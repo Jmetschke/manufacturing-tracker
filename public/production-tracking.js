@@ -9,6 +9,7 @@ const ProductionTracking = (() => {
       <output aria-label="Active production duration" data-duration>00:00:00</output>
     </div>
     <label>Batch or product <select data-target><option value="">Choose a batch or product</option></select></label>
+    <p class="production-identity-hint">For older batches without a permanent ID, use the calendar or checklist. Batch-linked timing is unavailable.</p>
     <label>Production phase (optional) <select data-phase><option value="">Unclassified / Other</option>
       <option value="cooking">Cooking</option><option value="processing">Processing</option>
       <option value="packaging">Packaging</option></select></label>
@@ -189,5 +190,5 @@ const ProductionTracking = (() => {
   window.ProductionProgress?.employee(panel,employee,target);
   render();
   refresh();
-  return { showMode, refresh };
+  return { showMode, refresh, departureStatus: () => session ? "active" : known ? "inactive" : "unknown" };
 })();
