@@ -1,14 +1,20 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { readFileSync } = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
 const baseline = '5e8c8d80fcabee8f905c8f538f6a96d58f1cdd3c';
-const sources = path => [execFileSync('git', ['show', baseline + ':' + path], { encoding: 'utf8' }), readFileSync(path, 'utf8')];
+const sources = file => [
+  process.env.CALCULATOR_BASELINE_DIR
+    ? readFileSync(path.join(process.env.CALCULATOR_BASELINE_DIR, file), 'utf8')
+    : execFileSync('git', ['show', baseline + ':' + file], { encoding: 'utf8' }),
+  readFileSync(file, 'utf8')
+];
 const slice = (source, start, end) => source.slice(source.indexOf(start), source.indexOf(end));
 
-test('Shooters pH calculations, input constraints, defaults and reset match the pre-redesign implementation', () => {
+test('Shooters pH calculations, input constraints, defaults and reset match the pre-redesign implementation', t => {
   const html = sources('public/index.html');
   const fields = page => [...page.matchAll(/<input\b[^>]*\bid="ph[^"]+"[^>]*>/g)].map(match => match[0]);
   assert.deepEqual(fields(html[1]), fields(html[0]));
@@ -33,7 +39,7 @@ test('Shooters pH calculations, input constraints, defaults and reset match the 
     ].map(values => {
       ids.forEach((id, index) => { document.getElementById(id).value = values[index]; });
       context.updateShooterPhCalculator();
-      return result();
+      return { values, outputs: result().filter(([, , output]) => output !== '') };
     });
     context.resetShooterPhCalculator();
     assert.deepEqual(result(), defaults);
@@ -41,9 +47,10 @@ test('Shooters pH calculations, input constraints, defaults and reset match the 
   };
   const [before, after] = sources('public/app.js').map(run);
   assert.deepEqual(after, before);
+  if (process.env.CALCULATOR_REPORT === '1') t.diagnostic(JSON.stringify(after.scenarios));
 });
 
-test('Quantity Calculator conversion factors, totals, validation and reset match the pre-redesign implementation', () => {
+test('Quantity Calculator conversion factors, totals, validation and reset match the pre-redesign implementation', t => {
   const [baselineSource, currentSource] = sources('public/app.js');
   const calculate = source => {
     const end = source.indexOf('\n}', source.indexOf('function clearCalculator(')) + 2;
@@ -73,10 +80,13 @@ test('Quantity Calculator conversion factors, totals, validation and reset match
     ].map(input => {
       rows = input.map(([factor, count]) => makeRow(factor, count));
       context.updateCalculator();
-      return [grandTotal.textContent, linked, rows.map(row => row.querySelector('.calc-row-total').value)];
+      return { input, total: grandTotal.textContent, linked,
+        rows: rows.map(row => row.querySelector('.calc-row-total').value) };
     });
     context.clearCalculator();
     return { factors, scenarios, reset: [rows.length, grandTotal.textContent, linked] };
   };
-  assert.deepEqual(calculate(currentSource), calculate(baselineSource));
+  const result = calculate(currentSource);
+  assert.deepEqual(result, calculate(baselineSource));
+  if (process.env.CALCULATOR_REPORT === '1') t.diagnostic(JSON.stringify(result));
 });
