@@ -411,15 +411,15 @@ async function loadLookups() {
     document.getElementById("edit_item"),
     allItems.map(item => ({ value: item.id, text: item.name }))
   );
-  document.getElementById("edit_item").addEventListener("change", updateAdminDispensaryField);
+  document.getElementById("edit_item").onchange = updateAdminDispensaryField;
 
   fillSelect(
     document.getElementById("review_edit_item"),
     allItems.map(item => ({ value: item.id, text: item.name }))
   );
-  document.getElementById("review_edit_item").addEventListener("change", () => {
+  document.getElementById("review_edit_item").onchange = () => {
     fillReviewTaskOptions(document.getElementById("review_edit_item").value);
-  });
+  };
 
   fillSelect(
     document.getElementById("edit_task"),
@@ -429,7 +429,7 @@ async function loadLookups() {
   fillReviewTaskOptions(document.getElementById("review_edit_item").value);
 
   fillTaskFilterOptions();
-  document.getElementById("item_filter").addEventListener("change", () => fillTaskFilterOptions());
+  document.getElementById("item_filter").onchange = fillTaskFilterOptions;
 
   setupAdminDispensaryLocations();
   updateAdminDispensaryField();
@@ -2530,74 +2530,40 @@ function appendTaskFocusDetails(block, projectedTasks, emptyText) {
   });
 }
 
-function showAdminTab(tabName, context) {
-  if (tabName === "activeSkus") CurrentPackages.load();
-  document.getElementById("storagePanel").classList.toggle("active", tabName === "storage");
-  if (tabName === "storage") StorageLocations.load();
-  if (tabName !== "bulkInventory" && typeof BulkInventory !== "undefined") BulkInventory.leave();
-  document.getElementById("bulkInventoryPanel").classList.toggle("active", tabName === "bulkInventory");
-  if (tabName === "bulkInventory") BulkInventory.load();
-  const deliveryAssignments = document.getElementById("deliveryAssignmentsPanel");
-  deliveryAssignments.classList.toggle("active", tabName === "deliveryAssignments");
-  if (tabName === "deliveryAssignments") DeliveryAssignments.load();
-  document.getElementById("productionLaborPanel")?.classList.toggle("active", tabName === "productionLabor");
-  if (tabName === "productionLabor") ProductionLaborAdmin.load();
-  document.getElementById("productionReadinessPanel")?.classList.toggle("active", tabName === "productionReadiness");
-  if (tabName === "productionReadiness") ProductionReadiness.open();
-  document.getElementById("productionRequirementsPanel")?.classList.toggle("active", tabName === "productionRequirements");
-  document.getElementById("employeeAvailabilityPanel")?.classList.toggle("active", tabName === "employeeAvailability");
-  document.getElementById("productionCapacityPanel")?.classList.toggle("active", tabName === "productionCapacity");
-  if (tabName === "employeeAvailability") ProductionCapacity.availability(context?.date,context?.employeeId);
-  if (tabName === "productionCapacity") ProductionCapacity.open(context?.date);
-  document.getElementById("outstandingProductionPanel")?.classList.toggle("active", tabName === "outstandingProduction");
-  if (tabName === "outstandingProduction") OutstandingProduction.open();
-  document.getElementById("productionPerformancePanel")?.classList.toggle("active",tabName === "productionPerformance");
-  if (tabName === "productionPerformance") ProductionProgress.performance();
-  if (tabName === "productionRequirements") ProductionRequirements.open(context?.itemId, context?.taskId);
-  clearAdminPrintModes();
+const adminPanels = {
+  daily: "dailyPanel",
+  calendar: "calendarPanel",
+  outstandingProduction: "outstandingProductionPanel",
+  productionLabor: "productionLaborPanel",
+  review: "reviewPanel",
+  entries: "entriesPanel",
+  productionCapacity: "productionCapacityPanel",
+  employeeAvailability: "employeeAvailabilityPanel",
+  productionPerformance: "productionPerformancePanel",
+  ordered: "orderedPanel",
+  storage: "storagePanel",
+  bulkInventory: "bulkInventoryPanel",
+  activeSkus: "activeSkusPanel",
+  deliveryAssignments: "deliveryAssignmentsPanel",
+  productionRequirements: "productionRequirementsPanel",
+  productionReadiness: "productionReadinessPanel",
+  itemTasks: "itemTaskManagementPanel",
+  employeeDirectory: "employeeDirectoryPanel",
+  alertRecipients: "alertRecipientsPanel",
+  batches: "batchTrackerPanel"
+};
 
-  document.getElementById("entriesPanel").classList.toggle("active", tabName === "entries");
-  document.getElementById("reviewPanel").classList.toggle("active", tabName === "review");
-  document.getElementById("itemTaskManagementPanel").classList.toggle("active", tabName === "itemTasks");
-  document.getElementById("alertRecipientsPanel").classList.toggle("active", tabName === "alertRecipients");
-  document.getElementById("dailyPanel").classList.toggle("active", tabName === "daily");
-  document.getElementById("batchTrackerPanel").classList.toggle("active", tabName === "batches");
-  document.getElementById("calendarPanel").classList.toggle("active", tabName === "calendar");
-  document.getElementById("orderedPanel").classList.toggle("active", tabName === "ordered");
-  document.getElementById("activeSkusPanel").classList.toggle("active", tabName === "activeSkus");
+function showAdminTab(tabName, context) {
+  if (!Object.hasOwn(adminPanels, tabName)) return;
+  if (tabName !== "bulkInventory" && typeof BulkInventory !== "undefined") BulkInventory.leave();
+  clearAdminPrintModes();
+  for (const [key, panelId] of Object.entries(adminPanels)) {
+    document.getElementById(panelId).classList.toggle("active", key === tabName);
+  }
 
   window.ApplicationShell?.setActive(tabName);
-
   showMessage("");
-
-  if (tabName === "calendar") {
-    loadAdminCalendar();
-  }
-
-  if (tabName === "daily") {
-    loadDailyReport();
-  }
-
-  if (tabName === "review") {
-    loadFlaggedEntryReview();
-  }
-
-  if (tabName === "itemTasks") {
-    loadItemTaskManagement();
-  }
-
-  if (tabName === "alertRecipients") {
-    loadAlertRecipients();
-  }
-
-  if (tabName === "batches") {
-    loadBatchTracker();
-  }
-
-  if (tabName === "ordered") {
-    loadOrderedAdminData();
-  }
-
+  return loadActiveAdminTabData(context);
 }
 
 async function loadReport() {
@@ -5023,7 +4989,7 @@ async function loadDailyReport() {
   projectedKitchenTasks = filterDailyIncompleteTasks(projectedKitchenTasks, workingBatches);
   projectedProcessingTasks = filterDailyIncompleteTasks(projectedProcessingTasks, workingBatches);
 
-  document.getElementById("dailyReportTitle").textContent = `Daily Report - ${formatDisplayDate(today)}`;
+  document.getElementById("dailyReportTitle").textContent = `Today’s Production · ${formatDisplayDate(today)}`;
   closeDailyReportFocus();
 
   const grid = document.getElementById("dailyReportGrid");
@@ -7021,69 +6987,34 @@ if (window.matchMedia) {
 }
 
 function getActiveAdminTabName() {
-  if (document.getElementById("productionPerformancePanel")?.classList.contains("active")) return "productionPerformance";
-  if (document.getElementById("outstandingProductionPanel")?.classList.contains("active")) return "outstandingProduction";
-  if (document.getElementById("employeeAvailabilityPanel")?.classList.contains("active")) return "employeeAvailability";
-  if (document.getElementById("productionCapacityPanel")?.classList.contains("active")) return "productionCapacity";
-  if (document.getElementById("productionRequirementsPanel").classList.contains("active")) return "productionRequirements";
-  if (document.getElementById("productionReadinessPanel").classList.contains("active")) return "productionReadiness";
-  if (document.getElementById("productionLaborPanel").classList.contains("active")) return "productionLabor";
-  if (document.getElementById("deliveryAssignmentsPanel").classList.contains("active")) return "deliveryAssignments";
-  if (document.getElementById("reviewPanel").classList.contains("active")) return "review";
-  if (document.getElementById("itemTaskManagementPanel").classList.contains("active")) return "itemTasks";
-  if (document.getElementById("alertRecipientsPanel").classList.contains("active")) return "alertRecipients";
-  if (document.getElementById("dailyPanel").classList.contains("active")) return "daily";
-  if (document.getElementById("batchTrackerPanel").classList.contains("active")) return "batches";
-  if (document.getElementById("calendarPanel").classList.contains("active")) return "calendar";
-  if (document.getElementById("orderedPanel").classList.contains("active")) return "ordered";
-  return "entries";
+  return Object.keys(adminPanels).find(key =>
+    document.getElementById(adminPanels[key]).classList.contains("active")
+  ) || "daily";
 }
 
-async function loadActiveAdminTabData() {
-  const tabName = getActiveAdminTabName();
-  if (tabName === "employeeAvailability") return ProductionCapacity.availability();
-  if (tabName === "productionCapacity") return ProductionCapacity.open();
-  if (tabName === "outstandingProduction") return OutstandingProduction.open();
-  if (tabName === "productionPerformance") return ProductionProgress.performance();
-  if (tabName === "productionRequirements") return ProductionRequirements.open();
-  if (tabName === "productionReadiness") return ProductionReadiness.load();
-
-  if (tabName === "calendar") {
-    await loadAdminCalendar();
-    return;
+async function loadActiveAdminTabData(context, { refresh = false } = {}) {
+  switch (getActiveAdminTabName()) {
+    case "daily": return loadDailyReport();
+    case "calendar": return loadAdminCalendar();
+    case "outstandingProduction": return OutstandingProduction.open();
+    case "productionLabor": return ProductionLaborAdmin.load();
+    case "review": return loadFlaggedEntryReview();
+    case "entries": return loadReport();
+    case "productionCapacity": return ProductionCapacity.open(context?.date);
+    case "employeeAvailability": return ProductionCapacity.availability(context?.date, context?.employeeId);
+    case "productionPerformance": return ProductionProgress.performance();
+    case "ordered": return loadOrderedAdminData();
+    case "storage": return StorageLocations.load();
+    case "bulkInventory": return BulkInventory.load();
+    case "activeSkus": return CurrentPackages.load();
+    case "deliveryAssignments": return DeliveryAssignments.load();
+    case "productionRequirements": return ProductionRequirements.open(context?.itemId, context?.taskId);
+    case "productionReadiness": return refresh ? ProductionReadiness.load() : ProductionReadiness.open();
+    case "itemTasks": return loadItemTaskManagement();
+    case "employeeDirectory": return loadEmployeeChoices();
+    case "alertRecipients": return loadAlertRecipients();
+    case "batches": return loadBatchTracker();
   }
-
-  if (tabName === "daily") {
-    await loadDailyReport();
-    return;
-  }
-
-  if (tabName === "review") {
-    await loadFlaggedEntryReview();
-    return;
-  }
-
-  if (tabName === "itemTasks") {
-    await loadItemTaskManagement();
-    return;
-  }
-
-  if (tabName === "alertRecipients") {
-    await loadAlertRecipients();
-    return;
-  }
-
-  if (tabName === "batches") {
-    await loadBatchTracker();
-    return;
-  }
-
-  if (tabName === "ordered") {
-    await loadOrderedAdminData();
-    return;
-  }
-
-  await loadReport();
 }
 
 async function refreshAdminApp() {
@@ -7097,7 +7028,7 @@ async function refreshAdminApp() {
 
     await loadLookups();
     await loadProductionNeedsReport();
-    await loadActiveAdminTabData();
+    await loadActiveAdminTabData(undefined, { refresh: true });
     window.productionTrackerAlerts?.load();
     showMessage("Data refreshed.", "success");
   } catch (err) {
@@ -7112,8 +7043,8 @@ async function initAdmin() {
   if (!hasAccess) return;
 
   try {
-    await loadEmployeeChoices();
     await loadLookups();
+    loadEmployeeSelects();
     setDefaultCalendarRange();
     resetOrderedForm();
     resetAdminOrderRequestForm();
@@ -7121,7 +7052,7 @@ async function initAdmin() {
     resetAlertRecipientForm();
     setupAdminTimeInput("admin_manual_received_time");
     await loadProductionNeedsReport();
-    await loadReport();
+    await window.ApplicationShell.restoreSection();
   } catch (err) {
     showMessage("Admin data load failed: " + err.message, "error");
   }

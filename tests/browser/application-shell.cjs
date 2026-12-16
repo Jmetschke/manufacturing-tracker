@@ -65,7 +65,10 @@ async function startFixture(directory, code, mode) {
 
 async function revealSection(page, key) {
   const button = page.locator('[data-section="' + key + '"]');
-  if (!await button.isVisible()) await button.locator("xpath=ancestor::details[1]/summary").click();
+  const groups = await button.locator("xpath=ancestor::details/summary").all();
+  for (const summary of groups) {
+    if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+  }
   await button.click();
 }
 
@@ -95,7 +98,7 @@ async function verify(browser, fixture, location, mode, artifacts) {
   const database = await (await desktop.request.get("/admin/database-status")).json();
   assert.equal(database.database.url, undefined);
   assert.equal(database.database.path, undefined);
-  assert.equal(await page.locator("[data-section]").count(), 19);
+  assert.equal(await page.locator("[data-section]").count(), 20);
 
   await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.locator("#appNavigation").waitFor({ state: "hidden" });
@@ -110,14 +113,78 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await revealSection(page, "deliveryAssignments");
   await page.goBack();
   await page.locator('[data-section="calendar"][aria-current="page"]').waitFor();
+  await page.goForward();
+  await page.locator('[data-section="deliveryAssignments"][aria-current="page"]').waitFor();
   await page.evaluate(() => showAdminTab("productionRequirements", { itemId: 1 }));
   await page.locator('[data-section="productionRequirements"][aria-current="page"]').waitFor();
   await revealSection(page, "entries");
+  await page.reload();
+  await page.locator('[data-section="entries"][aria-current="page"]').waitFor();
+  assert.equal(await page.locator('.app-nav-subgroup').evaluate(el => el.open), true);
+  await page.screenshot({ path: path.join(artifacts, location + "-labor.png") });
+  const panels = {
+    daily: "dailyPanel", calendar: "calendarPanel", outstandingProduction: "outstandingProductionPanel",
+    productionLabor: "productionLaborPanel", review: "reviewPanel", entries: "entriesPanel",
+    productionCapacity: "productionCapacityPanel", employeeAvailability: "employeeAvailabilityPanel",
+    productionPerformance: "productionPerformancePanel", ordered: "orderedPanel", storage: "storagePanel",
+    bulkInventory: "bulkInventoryPanel", activeSkus: "activeSkusPanel", deliveryAssignments: "deliveryAssignmentsPanel",
+    productionRequirements: "productionRequirementsPanel", productionReadiness: "productionReadinessPanel",
+    itemTasks: "itemTaskManagementPanel", employeeDirectory: "employeeDirectoryPanel",
+    alertRecipients: "alertRecipientsPanel", batches: "batchTrackerPanel"
+  };
+  for (const [section, panel] of Object.entries(panels)) {
+    await revealSection(page, section);
+    await page.locator('#' + panel + '.active').waitFor();
+    assert.equal(await page.locator(".admin-panel.active").count(), 1);
+  }
+  await revealSection(page, "storage");
+  await page.locator("#storageCards").getByText("Production Storage", {exact: false}).first().waitFor();
+  const reloadStorage = page.waitForResponse(response => new URL(response.url()).pathname === "/storage-locations" && response.ok());
+  await page.locator("#storagePanel").getByRole("button", {name: "Refresh", exact: true}).click();
+  await reloadStorage;
+  await revealSection(page, "employeeDirectory");
+  await page.getByRole("button", { name: /Edit employee name/ }).first().click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await revealSection(page, "itemTasks");
+  await page.getByRole("button", { name: "Estimate Production Time" }).click();
+  await page.locator("#productionEstimateDialog[open]").waitFor();
+  await page.keyboard.press("Escape");
+  await page.goto("/admin.html?tab=current-packages");
+  await page.locator('[data-section="activeSkus"][aria-current="page"]').waitFor();
+  await page.locator(".cp-tools").first().waitFor();
+  await page.goto("/admin.html");
+  await page.locator('#dailyReportGrid .daily-report-card').first().waitFor();
+  assert.equal(await page.locator("[data-current-section]").textContent(), "Today’s Production");
+  assert.deepEqual(await page.locator("#appNavigation details[open] > summary").allTextContents(), ["Daily Operations"]);
+  await page.locator("#dailyReportGrid .daily-report-card.batches").click();
+  await page.locator("#dailyReportFocus").waitFor();
+  await page.locator("#dailyReportFocus").getByRole("button", {name:"Close", exact:true}).click();
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.screenshot({ path: path.join(artifacts, location + "-collapsed.png") });
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.screenshot({ path: path.join(artifacts, location + "-today.png") });
   await revealSection(page, "calendar");
   await page.locator("#adminCalendar .admin-calendar-day").first().waitFor();
   await page.locator("#adminCalendar").getByText("Sample Production Batch", { exact: false }).first().waitFor();
   await page.screenshot({ path: path.join(artifacts, location + "-desktop.png") });
+  await page.evaluate(() => { window.print = () => {}; });
+  await page.getByRole("button", { name: "Print View" }).click();
+  assert.equal(await page.locator("body").evaluate(el => el.classList.contains("printing-admin-calendar")), true);
+  await revealSection(page, "daily");
+  assert.equal(await page.locator("body").evaluate(el => el.classList.contains("printing-admin-calendar")), false);
   assert.deepEqual(errors, []);
+  const adminPhone = await browser.newContext({baseURL, viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  await adminPhone.request.post("/access", {data: {code: adminCode}});
+  const adminPage = await adminPhone.newPage();
+  await adminPage.goto("/admin.html");
+  await adminPage.locator("#dailyReportGrid .daily-report-card").first().waitFor();
+  await adminPage.getByRole("button", {name: "Menu", exact: true}).click();
+  await adminPage.locator(".app-nav-subgroup > summary").click();
+  await adminPage.screenshot({path: path.join(artifacts, location + "-admin-mobile.png")});
+  await revealSection(adminPage, "productionLabor");
+  await adminPage.locator(".app-nav-dialog").waitFor({state: "hidden"});
+  assert.equal(await adminPage.locator("[data-current-section]").textContent(), "Batch Sessions");
+  await adminPhone.close();
   await desktop.close();
 
   const mobile = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });

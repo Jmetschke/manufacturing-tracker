@@ -2188,32 +2188,56 @@
 <div id="appNavigationHome">
 <nav id="appNavigation" class="app-navigation" aria-label="Application sections">
   <button type="button" class="app-close-navigation">Close menu</button>
-<details open><summary>Entries & Catalog</summary><div class="admin-tabs">
-  <button class="admin-tab-button active" type="button" data-section="entries">Entries</button>
-  <button class="admin-tab-button" type="button" data-section="review">Entries for Review</button>
-  <button class="admin-tab-button" type="button" data-section="itemTasks">Item & Task Management</button>
-</div></details>
-<details><summary>Production</summary><div class="admin-tabs">
-  <button class="admin-tab-button" type="button" data-section="daily">Daily Report</button>
-  <button class="admin-tab-button" type="button" data-section="batches">Batch Tracker</button>
-  <button class="admin-tab-button" type="button" data-section="productionLabor">Production Labor</button>
-  <button class="admin-tab-button" type="button" data-section="productionReadiness">Production Data Readiness</button>
-  <button class="admin-tab-button" type="button" data-section="employeeAvailability">Employee Availability</button>
-  <button class="admin-tab-button" type="button" data-section="productionCapacity">Production Capacity</button>
-  <button class="admin-tab-button" type="button" data-section="productionPerformance">Production Performance</button>
-  <button class="admin-tab-button" type="button" data-section="outstandingProduction">Outstanding Production</button>
-  <button class="admin-tab-button" type="button" data-section="productionRequirements">Production Requirements</button>
-  <button class="admin-tab-button" type="button" data-section="calendar">Calendar</button>
-</div></details>
-<details><summary>Inventory & Logistics</summary><div class="admin-tabs">  <button class="admin-tab-button" type="button" data-section="ordered">Ordered Items</button>
-  <button class="admin-tab-button" type="button" data-section="storage">Received Items</button>
-  <button class="admin-tab-button" type="button" data-section="bulkInventory">Bulk Inventory Locations</button>
-  <button class="admin-tab-button" type="button" data-section="activeSkus">Current Packages</button>
-  <button class="admin-tab-button" type="button" data-section="deliveryAssignments">Delivery Assignments</button>
-</div></details>
-<details><summary>Notifications</summary><div class="admin-tabs">
-  <button class="admin-tab-button" type="button" data-section="alertRecipients">Alert Recipients</button>
-</div></details>
+<details open>
+  <summary>Daily Operations</summary>
+  <div class="admin-tabs">
+    <button class="admin-tab-button" type="button" data-section="daily">Today’s Production</button>
+    <button class="admin-tab-button" type="button" data-section="calendar">Production Calendar</button>
+    <button class="admin-tab-button" type="button" data-section="outstandingProduction">Outstanding Production</button>
+    <details class="app-nav-subgroup">
+      <summary>Labor</summary>
+      <div class="admin-tabs">
+        <button class="admin-tab-button" type="button" data-section="productionLabor">Batch Sessions</button>
+        <button class="admin-tab-button" type="button" data-section="review">Review</button>
+        <button class="admin-tab-button" type="button" data-section="entries">Detailed Timing History</button>
+      </div>
+    </details>
+  </div>
+</details>
+<details>
+  <summary>Planning &amp; Analysis</summary>
+  <div class="admin-tabs">
+    <button class="admin-tab-button" type="button" data-section="productionCapacity">Capacity &amp; Forecasts</button>
+    <button class="admin-tab-button" type="button" data-section="employeeAvailability">Employee Availability</button>
+    <button class="admin-tab-button" type="button" data-section="productionPerformance">Production Performance</button>
+  </div>
+</details>
+<details>
+  <summary>Inventory &amp; Logistics</summary>
+  <div class="admin-tabs">
+    <button class="admin-tab-button" type="button" data-section="ordered">Ordered Items</button>
+    <button class="admin-tab-button" type="button" data-section="storage">Received Items &amp; Storage</button>
+    <button class="admin-tab-button" type="button" data-section="bulkInventory">Bulk Inventory Locations</button>
+    <button class="admin-tab-button" type="button" data-section="activeSkus">Current Packages</button>
+    <button class="admin-tab-button" type="button" data-section="deliveryAssignments">Delivery Assignments</button>
+  </div>
+</details>
+<details>
+  <summary>Administration</summary>
+  <div class="admin-tabs">
+    <button class="admin-tab-button" type="button" data-section="productionRequirements">Production Requirements</button>
+    <button class="admin-tab-button" type="button" data-section="productionReadiness">Data Readiness</button>
+    <button class="admin-tab-button" type="button" data-section="itemTasks">Catalog &amp; Task Rates</button>
+    <button class="admin-tab-button" type="button" data-section="employeeDirectory">Employee Directory</button>
+    <button class="admin-tab-button" type="button" data-section="alertRecipients">Alert Recipients</button>
+  </div>
+</details>
+<details>
+  <summary>History &amp; Tools</summary>
+  <div class="admin-tabs">
+    <button class="admin-tab-button" type="button" data-section="batches">Batch Checklist History</button>
+  </div>
+</details>
 <details class="app-connected">
   <summary>Connected Apps</summary>
   <div class="app-region-options" aria-label="Connected Apps location">
@@ -2246,9 +2270,9 @@
 
 <div id="message" class="message"></div>
 
-<section id="entriesPanel" class="admin-panel active">
-  <section class="item-task-section" aria-labelledby="employeeNamesTitle">
-    <h3 id="employeeNamesTitle">Employee Names — Add / Edit / Delete</h3>
+<section id="employeeDirectoryPanel" class="admin-panel" aria-labelledby="employeeNamesTitle">
+  <section class="item-task-section">
+    <h3 id="employeeNamesTitle">Employee Directory</h3>
     <p>Manage employee choices for entry forms and scheduling. Editing or deleting a choice changes the available names for future use. Past entries keep their original employee names.</p>
     <form onsubmit="event.preventDefault(); saveEmployeeChoice()" class="controls">
       <label for="newEmployeeName">Employee name</label>
@@ -2258,6 +2282,10 @@
     <p id="employeeChoiceStatus" role="status"></p>
     <div id="employeeChoiceList"></div>
   </section>
+</section>
+
+<section id="entriesPanel" class="admin-panel">
+  <h3>Detailed Timing History</h3>
   <div class="controls">
     <input type="date" id="from_date">
     <input type="date" id="to_date">
@@ -2462,7 +2490,7 @@
 
 <section id="dailyPanel" class="admin-panel">
   <div class="daily-report-header">
-    <h3 id="dailyReportTitle">Daily Report</h3>
+    <h3 id="dailyReportTitle">Today’s Production</h3>
     <button type="button" onclick="loadDailyReport()">Refresh</button>
   </div>
   <div id="dailyReportGrid" class="daily-report-grid"></div>
@@ -2873,7 +2901,7 @@
 </section>
 
 <script src="employees.js"></script>
-<section id="storagePanel" class="admin-panel"><h2>Received Items</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
+<section id="storagePanel" class="admin-panel"><h2>Received Items &amp; Storage</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
 <section id="bulkInventoryPanel" class="admin-panel"></section>
 <section id="productionLaborPanel" class="admin-panel"></section>
 <section id="productionReadinessPanel" class="admin-panel"></section>

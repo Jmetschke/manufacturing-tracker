@@ -121,3 +121,15 @@ body[data-app-shell].app-nav-collapsed { --shell-sidebar: 0px; }
   body[data-app-shell] { padding: 0; }
   .app-heading, .app-navigation, .app-nav-dialog { display: none !important; }
 }
+
+.app-navigation .app-nav-subgroup {
+  margin: 0 0 5px;
+}
+.app-navigation .app-nav-subgroup summary {
+  padding-left: 10px;
+}
+.app-navigation .app-nav-subgroup .admin-tabs {
+  margin-left: 12px;
+  padding-left: 6px;
+  border-left: 1px solid #dce2e9;
+}

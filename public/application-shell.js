@@ -9,7 +9,7 @@
   const mobile = matchMedia("(max-width: 820px)");
   const buttons = [...nav.querySelectorAll("[data-section]")];
   const activeKey = () => buttons.find(button => button.hasAttribute("aria-current"))?.dataset.section;
-  const defaultKey = body.dataset.appShell === "admin" ? "entries" : "tracker";
+  const defaultKey = body.dataset.appShell === "admin" ? "daily" : "tracker";
   const previousOrigin = { IL: "https://manufacturing-tracker.onrender.com", NY: "https://manufacturing-tracker-ny.onrender.com" };
   let restoring = false;
 
@@ -19,7 +19,9 @@
       button.classList.toggle("active", active);
       if (active) {
         button.setAttribute("aria-current", "page");
-        button.closest("details").open = true;
+        for (let group = button.closest("details"); group; group = group.parentElement.closest("details")) {
+          group.open = true;
+        }
         sectionLabel.textContent = button.textContent.trim();
       } else {
         button.removeAttribute("aria-current");
@@ -29,7 +31,7 @@
       history.pushState(null, "", "#section=" + key);
     }
   }
-  window.ApplicationShell = { setActive };
+  window.ApplicationShell = { setActive, restoreSection };
 
   function syncMenu() {
     menu.setAttribute("aria-expanded", String(mobile.matches ? drawer.open : !body.classList.contains("app-nav-collapsed")));
@@ -37,24 +39,26 @@
 
   function openSection(key) {
     if (!buttons.some(button => button.dataset.section === key)) return;
-    if (body.dataset.appShell === "admin") window.showAdminTab(key);
+    if (body.dataset.appShell === "admin") return window.showAdminTab(key);
     else window.showTab(key);
   }
 
   function restoreSection() {
     const hash = location.hash;
+    const legacyPackageLink = body.dataset.appShell === "admin" &&
+      new URLSearchParams(location.search).get("tab") === "current-packages";
     const candidate = hash.startsWith("#section=") ? hash.slice(9) : hash.slice(1);
-    const key = buttons.some(button => button.dataset.section === candidate) ? candidate : defaultKey;
+    const key = buttons.some(button => button.dataset.section === candidate) ? candidate : legacyPackageLink ? "activeSkus" : defaultKey;
     restoring = true;
     try {
-      if (key !== activeKey()) openSection(key);
+      if (key !== activeKey()) return openSection(key);
     } finally {
       restoring = false;
     }
   }
 
   for (const button of buttons) button.addEventListener("click", () => {
-    openSection(button.dataset.section);
+    if (activeKey() !== button.dataset.section) openSection(button.dataset.section);
     if (drawer.open) drawer.close();
   });
   window.addEventListener("popstate", restoreSection);
@@ -123,9 +127,11 @@
   }
   if (!code) document.querySelectorAll(".pwa-install-button").forEach(button => { button.hidden = true; });
 
-  restoring = true;
-  setActive(defaultKey);
-  restoring = false;
-  restoreSection();
+  if (body.dataset.appShell !== "admin") {
+    restoring = true;
+    setActive(defaultKey);
+    restoring = false;
+    restoreSection();
+  }
   syncMenu();
 })();

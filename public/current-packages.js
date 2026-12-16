@@ -120,5 +120,4 @@
     }
     await busy(async()=>{status('Loading packages…');await refresh();status('');});
   }};
-  if(new URLSearchParams(location.search).get('tab')==='current-packages' && typeof showAdminTab==='function') showAdminTab('activeSkus');
 })();
