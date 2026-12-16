@@ -13,7 +13,7 @@ const repo = path.resolve(__dirname, "../..");
 const employeeCode = "synthetic-stage1-employee";
 const adminCode = "synthetic-stage1-admin";
 
-async function startFixture(directory, code, mode) {
+async function startFixture(directory, code, mode, { restart = false } = {}) {
   const reserve = createServer();
   reserve.listen(0, "127.0.0.1");
   await once(reserve, "listening");
@@ -22,14 +22,14 @@ async function startFixture(directory, code, mode) {
 
   const primary = path.join(directory, code + "-" + mode + "-primary.sqlite");
   const shared = path.join(directory, code + "-" + mode + "-shared.sqlite");
-  if (mode === "primary") {
+  if (!restart && mode === "primary") {
     const db = new DatabaseSync(primary);
     db.exec("CREATE TABLE shared_schedule_authority(id INTEGER PRIMARY KEY, target_key TEXT, authority_id TEXT)");
     db.prepare("INSERT INTO shared_schedule_authority VALUES (1, ?, ?)").run(targetKey("file:" + shared), "synthetic-stage1");
     db.close();
   }
 
-  const seed = new DatabaseSync(mode === "split" ? shared : primary);
+  const seed = restart ? null : new DatabaseSync(mode === "split" ? shared : primary);
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit"
   }).formatToParts(new Date());
@@ -39,16 +39,16 @@ async function startFixture(directory, code, mode) {
   if (mode === "primary") batch.batch_id = "1b8eff29-f331-4c80-8a41-8627c381ec87";
   const trackingBatch = { item: "Daytime Focus Micro Pump", units: "250" };
   if (mode === "primary") trackingBatch.batch_id = "64e690e0-64fc-4d51-9545-cda522edd7f8";
-  seed.exec("CREATE TABLE schedule_days(schedule_date TEXT PRIMARY KEY, tasks TEXT, updated_at TEXT)");
-  seed.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(today, JSON.stringify({ batchHijnx: [batch, trackingBatch] }), today);
-  if (mode === "primary") {
+  seed?.exec("CREATE TABLE schedule_days(schedule_date TEXT PRIMARY KEY, tasks TEXT, updated_at TEXT)");
+  seed?.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(today, JSON.stringify({ batchHijnx: [batch, trackingBatch] }), today);
+  if (seed && mode === "primary") {
     const earlier = new Date(today + "T12:00:00Z");
     earlier.setUTCDate(earlier.getUTCDate() - 3);
     const dateKey = earlier.toISOString().slice(0, 10);
     const older = { ...trackingBatch, units: "125", batch_id: "e8e0788b-7581-45ae-a50c-46191325a64a" };
     seed.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(dateKey, JSON.stringify({ batchHijnx: [older] }), dateKey);
   }
-  seed.close();
+  seed?.close();
 
   const env = {
     PATH: process.env.PATH, PORT: String(port), APP_LOCATION: code,
@@ -643,7 +643,9 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await verifyLaborWorkspace(browser, fixture, location, mode, artifacts);
 }
 
-(async () => {
+module.exports = { startFixture, revealSection, invoiceFixture, configureChecklist };
+
+if (require.main === module) (async () => {
   const data = await mkdtemp(path.join(tmpdir(), "stage1-databases-"));
   const artifacts = process.env.STAGE1_ARTIFACTS || await mkdtemp(path.join(tmpdir(), "stage1-previews-"));
   await mkdir(artifacts, { recursive: true });

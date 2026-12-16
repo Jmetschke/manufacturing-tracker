@@ -52,9 +52,9 @@ async function start(root, database) {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: 'synthetic-admin' }) });
     assert.equal(auth.status, 200);
     const cookie = auth.headers.get('set-cookie').split(';')[0];
-    return { stop, startupMs, request: (url, method = 'GET', data) => fetch(base + url, {
-      method, headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-      body: data === undefined ? undefined : JSON.stringify(data)
+    return { stop, startupMs, baseURL: base, request: (url, method = 'GET', data, contentType = 'application/json') => fetch(base + url, {
+      method, headers: { Cookie: cookie, 'Content-Type': contentType },
+      body: data === undefined || Buffer.isBuffer(data) ? data : JSON.stringify(data)
     }) };
   } catch (error) {
     await stop();
@@ -219,7 +219,9 @@ async function volume(root, database) {
   } finally { await app.stop(); }
 }
 
-(async () => {
+module.exports = { start, rows, stable };
+
+if (require.main === module) (async () => {
   assert.ok(baseline, 'Set STAGE6_BASELINE_DIR to a local archive of the approved baseline.');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'stage6-operations-'));
   try {
