@@ -2562,7 +2562,7 @@ function showAdminTab(tabName, context) {
     document.getElementById(panelId).classList.toggle("active", key === tabName);
   }
 
-  window.ApplicationShell?.setActive(tabName);
+  window.ApplicationShell?.setActive(tabName, context);
   showMessage("");
   return loadActiveAdminTabData(context);
 }
@@ -3412,6 +3412,8 @@ function renderLoggedConcernEmployees() {
 }
 
 async function loadFlaggedEntryReview() {
+  const count = document.getElementById("detailedTimingReviewCount");
+  count.textContent = "Flagged entry count unavailable.";
   const [reviewRes, concernsRes] = await Promise.all([
     adminFetch("/admin/flagged-entries"),
     adminFetch("/admin/concern-entries")
@@ -3430,6 +3432,7 @@ async function loadFlaggedEntryReview() {
   }
 
   flaggedReviewEntries = await reviewRes.json();
+  count.textContent = flaggedReviewEntries.length + " flagged entries in this queue.";
   concernEntries = await concernsRes.json();
   renderFlaggedEntryReview();
   renderConcernEntries();
@@ -7009,8 +7012,12 @@ async function loadActiveAdminTabData(context, { refresh = false } = {}) {
     case "daily": return loadDailyReport(context?.batchId);
     case "calendar": return loadAdminCalendar();
     case "outstandingProduction": return OutstandingProduction.open(context);
-    case "productionLabor": return ProductionLaborAdmin.load();
-    case "review": return loadFlaggedEntryReview();
+    case "productionLabor": return ProductionLaborAdmin.load(context);
+    case "review":
+      if (context?.queue === "attribution" || refresh && ProductionLaborAdmin.attributionOpen()) {
+        await ProductionLaborAdmin.openAttribution();
+      }
+      return loadFlaggedEntryReview();
     case "entries": return loadReport();
     case "productionCapacity": return ProductionCapacity.open(context?.date);
     case "employeeAvailability": return ProductionCapacity.availability(context?.date, context?.employeeId);

@@ -2,8 +2,13 @@ const ProductionLaborAdmin = (() => {
   const panel = document.getElementById('productionLaborPanel');
   if (!panel) return { load() {} };
   panel.innerHTML = `
-    <h2>Production Labor</h2>
-    <p>Finalized production totals exclude open sessions, corrections awaiting review, and Task Timer records. Finished unlinked labor counts toward employee and product totals.</p>
+    <h2>Batch Sessions</h2>
+    <p>Batch sessions record production labor. Finalized totals include finished product-only sessions and exclude open sessions, corrections awaiting review, and all Detailed Task Timer records.</p>
+    <div class="labor-review-links">
+      <a href="#section=review">Labor Review</a>
+      <a href="#section=review&amp;queue=attribution">Task attribution review</a>
+      <a href="#section=entries">Detailed Timing History</a>
+    </div>
     <form class="production-labor-filters">
       <label>From (Central Time) <input type="date" name="from" required></label>
       <label>Through (Central Time) <input type="date" name="to" required></label>
@@ -22,7 +27,11 @@ const ProductionLaborAdmin = (() => {
   const filters = panel.querySelector('form'), status = panel.querySelector('[data-labor-status]');
   const summaries = panel.querySelector('.production-labor-totals'), rows = panel.querySelector('[data-labor-rows]');
   const formatter = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', dateStyle: 'medium', timeStyle: 'short' });
-  const evidence = window.ProductionEvidence?.appendAdmin(panel, () => new URLSearchParams(new FormData(filters)));
+  const attributionFilters = filters.cloneNode(true);
+  attributionFilters.setAttribute('aria-label', 'Task attribution filters');
+  attributionFilters.elements.status.closest('label').remove();
+  attributionFilters.elements.link.closest('label').remove();
+  const evidence = window.ProductionEvidence?.appendAdmin(panel, document.getElementById('taskAttributionReview'), attributionFilters);
   let requestSequence = 0;
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -115,10 +124,31 @@ const ProductionLaborAdmin = (() => {
       element('h4', `${session.employee_name} · ${session.item_name}`),
       element('p', `${batchLabel(batch)} · ${session.phase || 'Unclassified'}`),
       element('p', `${dateTime(session.started_at)} → ${dateTime(session.finished_at)}`),
-      element('p', `${minutes(session.active_ms + runningDelta)} active · ${minutes(session.paused_ms + pausedDelta)} paused · ${session.status}`),
+      element('p', `${minutes(session.active_ms + runningDelta)} ${open ? 'provisional active' : 'recorded active'} · ${minutes(session.paused_ms + pausedDelta)} paused · ${session.status}`),
       element('p', session.review_status === 'pending' ? 'Needs overlap review. Excluded from finalized totals.'
         : open ? 'Open session. Excluded from finalized totals.' : `${minutes(session.report_active_ms)} in the selected date range`)
     );
+    if (session.batch_id && batch) {
+      const links = element('div');
+      links.className = 'labor-review-links';
+      const outstanding = element('a', 'View batch in Outstanding Production');
+      outstanding.href = '#section=outstandingProduction';
+      outstanding.addEventListener('click', event => {
+        event.preventDefault();
+        showAdminTab('outstandingProduction', { batchId: session.batch_id });
+      });
+      links.append(outstanding);
+      if (batch.date === shiftDate()) {
+        const daily = element('a', 'View batch in Today’s Production');
+        daily.href = '#section=daily';
+        daily.addEventListener('click', event => {
+          event.preventDefault();
+          showAdminTab('daily', { batchId: session.batch_id });
+        });
+        links.append(daily);
+      }
+      card.append(links);
+    }
     if (session.phase_active_ms) {
       const values = Object.entries(session.phase_active_ms).filter(([, ms]) => ms).map(([name, ms]) => `${name}: ${minutes(ms)}`);
       if (values.length) card.append(element('p', values.join(' · ')));
@@ -157,28 +187,51 @@ const ProductionLaborAdmin = (() => {
       const result = await send('?' + new URLSearchParams(new FormData(filters)));
       if (version !== requestSequence) return;
       showSummary(result.totals);
-      evidence?.();
       rows.replaceChildren(...result.sessions.map(session => renderSession(session, result.now)));
       if (!result.sessions.length) rows.append(element('p', 'No production sessions matched these filters.'));
-      status.textContent = message;
-    } catch (error) { if (version === requestSequence) status.textContent = error.message; }
+      const reviewCount = result.sessions.filter(session => session.review_status === 'pending').length;
+      status.textContent = [message, reviewCount + ' sessions need correction review in these results.'].filter(Boolean).join(' ');
+    } catch (error) { if (version === requestSequence) status.textContent = 'Correction review count unavailable. ' + error.message; }
   }
   function populate(select, choices, placeholder, label = item => item.name) {
     const saved = select.value;
     select.replaceChildren(new Option(placeholder, ''), ...choices.map(item => new Option(label(item), item.id)));
     if (choices.some(item => String(item.id) === saved)) select.value = saved;
   }
-  async function load() {
-    filters.elements.from.value ||= shiftDate();
-    filters.elements.to.value ||= shiftDate();
+  async function populateFilters(form) {
+    form.elements.from.value ||= shiftDate();
+    form.elements.to.value ||= shiftDate();
+    const options = await send('/options');
+    populate(form.elements.employee, options.employees, 'All employees');
+    populate(form.elements.product, options.products, 'All products');
+    populate(form.elements.batch, options.batches, 'All batches', batchLabel);
+  }
+
+  async function load(context) {
+    if (context?.status && ['review', 'running', 'paused', 'today'].includes(context.status)) {
+      filters.reset();
+      filters.elements.from.value = filters.elements.to.value = shiftDate();
+      filters.elements.status.value = context.status === 'today' ? '' : context.status;
+    }
     try {
-      const options = await send('/options');
-      populate(filters.elements.employee, options.employees, 'All employees');
-      populate(filters.elements.product, options.products, 'All products');
-      populate(filters.elements.batch, options.batches, 'All batches', batchLabel);
+      await populateFilters(filters);
       await query();
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { status.textContent = 'Correction review count unavailable. ' + error.message; }
+  }
+
+  async function openAttribution() {
+    if (!attributionFilters.elements.from.value) {
+      attributionFilters.elements.from.value = filters.elements.from.value;
+      attributionFilters.elements.to.value = filters.elements.to.value;
+      try {
+        await populateFilters(attributionFilters);
+        for (const key of ['employee', 'product', 'batch']) attributionFilters.elements[key].value = filters.elements[key].value;
+      } catch (error) {
+        attributionFilters.prepend(element('p', 'Attribution filter options unavailable. ' + error.message));
+      }
+    }
+    return evidence?.open();
   }
   filters.addEventListener('submit', event => { event.preventDefault(); query(); });
-  return { load };
+  return { load, openAttribution, attributionOpen: () => evidence?.isOpen() };
 })();

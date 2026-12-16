@@ -47,3 +47,13 @@
 #productionTracking button:disabled { opacity: .6; }
 #productionTracking .production-identity-hint { margin: 0; font-size: .88rem; }
 #productionTracking .production-session-feedback:empty { display: none; }
+
+.labor-review-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 8px 0 14px;
+}
+.labor-review-links a { color: var(--shell-accent); padding-block: 5px; }
+#taskAttributionReview summary { cursor: pointer; font-weight: 700; padding-block: 8px; }
+#taskAttributionReview .production-labor-filters { margin-block: 10px; }

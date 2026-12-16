@@ -12,8 +12,16 @@
   const defaultKey = body.dataset.appShell === "admin" ? "overview" : "tracker";
   const previousOrigin = { IL: "https://manufacturing-tracker.onrender.com", NY: "https://manufacturing-tracker-ny.onrender.com" };
   let restoring = false;
+  let activeRoute;
 
-  function setActive(key) {
+  function sectionRoute(key, context) {
+    const params = new URLSearchParams({ section: key });
+    if (key === "productionLabor" && ["review", "running", "paused", "today"].includes(context?.status)) params.set("status", context.status);
+    if (key === "review" && context?.queue === "attribution") params.set("queue", context.queue);
+    return "#" + params;
+  }
+
+  function setActive(key, context) {
     for (const button of buttons) {
       const active = button.dataset.section === key;
       button.classList.toggle("active", active);
@@ -27,8 +35,9 @@
         button.removeAttribute("aria-current");
       }
     }
-    if (!restoring && activeKey() === key && location.hash !== "#section=" + key) {
-      history.pushState(null, "", "#section=" + key);
+    activeRoute = sectionRoute(key, context);
+    if (!restoring && activeKey() === key && location.hash !== activeRoute) {
+      history.pushState(null, "", activeRoute);
     }
   }
   window.ApplicationShell = { setActive, restoreSection };
@@ -37,9 +46,9 @@
     menu.setAttribute("aria-expanded", String(mobile.matches ? drawer.open : !body.classList.contains("app-nav-collapsed")));
   }
 
-  function openSection(key) {
+  function openSection(key, context) {
     if (!buttons.some(button => button.dataset.section === key)) return;
-    if (body.dataset.appShell === "admin") return window.showAdminTab(key);
+    if (body.dataset.appShell === "admin") return window.showAdminTab(key, context);
     else window.showTab(key);
   }
 
@@ -47,18 +56,21 @@
     const hash = location.hash;
     const legacyPackageLink = body.dataset.appShell === "admin" &&
       new URLSearchParams(location.search).get("tab") === "current-packages";
-    const candidate = hash.startsWith("#section=") ? hash.slice(9) : hash.slice(1);
+    const params = new URLSearchParams(hash.slice(1));
+    const section = params.get("section") || hash.slice(1);
+    const candidate = body.dataset.appShell === "admin" && section === "labor" ? "productionLabor" : section;
+    const context = { status: params.get("status"), queue: params.get("queue") };
     const key = buttons.some(button => button.dataset.section === candidate) ? candidate : legacyPackageLink ? "activeSkus" : defaultKey;
     restoring = true;
     try {
-      if (key !== activeKey()) return openSection(key);
+      if (sectionRoute(key, context) !== activeRoute) return openSection(key, context);
     } finally {
       restoring = false;
     }
   }
 
   for (const button of buttons) button.addEventListener("click", () => {
-    if (activeKey() !== button.dataset.section) openSection(button.dataset.section);
+    if (sectionRoute(button.dataset.section) !== activeRoute) openSection(button.dataset.section);
     if (drawer.open) drawer.close();
   });
   window.addEventListener("popstate", restoreSection);

@@ -182,6 +182,110 @@ function invoiceFixture(number) {
   return {name:"invoice-" + number + ".pdf", mimeType:"application/pdf", buffer:Buffer.from(pdf)};
 }
 
+async function verifyLaborWorkspace(browser, fixture, location, mode, artifacts) {
+  const query = new DatabaseSync(fixture.primary);
+  const tagged = query.prepare("SELECT id, name FROM employee_choices WHERE active=1 ORDER BY id LIMIT 3").all();
+  const item = query.prepare("SELECT id, name FROM items WHERE name='Daytime Focus Micro Pump'").get();
+  const task = query.prepare("SELECT id FROM tasks ORDER BY id LIMIT 1").get();
+  const finished = new Date(Date.now() - 3600000).toISOString();
+  const started = new Date(Date.parse(finished) - 1800000).toISOString();
+  const time = new Date().toISOString();
+  const date = require("../../server/production-labor").centralDay(new Date(started));
+  const insertSession = query.prepare(`INSERT INTO production_labor_sessions
+    (id,employee_id,employee_name,item_id,item_name,started_at,finished_at,paused_at,active_ms,status,source,created_at,updated_at,notes,review_status)
+    VALUES (?,?,?,?,?,?,?,?,?,?, 'timer',?,?,?,?)`);
+  const completed = randomUUID();
+  insertSession.run(completed, tagged[0].id, tagged[0].name, item.id, item.name, started, finished, null, 1800000,
+    "finished", started, finished, "Synthetic review fixture", "pending");
+  insertSession.run(randomUUID(), tagged[1].id, tagged[1].name, item.id, item.name, started, null, null, 0,
+    "running", started, started, "Synthetic running fixture", "none");
+  insertSession.run(randomUUID(), tagged[2].id, tagged[2].name, item.id, item.name, started, null, finished, 1800000,
+    "paused", started, finished, "Synthetic paused fixture", "none");
+  const log = query.prepare(`INSERT INTO time_logs(item_id,task_id,employee,work_date,start_time,end_time,duration_seconds,quantity,paused_seconds,notes)
+    VALUES (?,?,?,?,?,?,120,0,1,'Synthetic attribution fixture')`).run(item.id, task.id, tagged[0].name, date, started,
+    new Date(Date.parse(started) + 121000).toISOString()).lastInsertRowid;
+  query.prepare("INSERT INTO production_task_links VALUES (?,?,?,?,?,?)")
+    .run(log, tagged[0].id, completed, time, randomUUID(), "synthetic");
+  query.close();
+
+  for (const [screen, viewport] of [["desktop", {width:1440,height:900}], ["mobile",{width:390,height:844}]]) {
+    const context = await browser.newContext({ baseURL: fixture.baseURL, viewport, isMobile: screen === "mobile", hasTouch: screen === "mobile" });
+    await context.request.post("/access",{data:{code:adminCode}});
+    const page = await context.newPage();
+    await page.goto("/admin.html");
+    const running = page.locator('[data-operations="activity"]').getByRole("link", {name:/Synthetic|running/i}).first();
+    await running.click();
+    await page.locator("#productionLaborPanel.active").waitFor();
+    assert.equal(await page.locator('#productionLaborPanel select[name="status"]').inputValue(), "running");
+    await page.goto("/admin.html#section=labor");
+    await page.reload();
+    const sessions = page.locator("#productionLaborPanel");
+    await sessions.getByRole("heading", {name:"Batch Sessions"}).waitFor();
+    await sessions.getByText(/Synthetic running fixture/).waitFor();
+    assert.match(await sessions.textContent(), /provisional active.*paused/s);
+    await page.screenshot({path:path.join(artifacts, location + "-labor-sessions-" + screen + ".png"),fullPage:true});
+    await sessions.getByRole("link", {name:"Labor Review",exact:true}).click();
+    await page.locator("#detailedTimingReviewCount").getByText(/flagged entries/).waitFor();
+    await page.screenshot({path:path.join(artifacts, location + "-labor-review-" + screen + ".png"),fullPage:true});
+    await page.goto("/admin.html#section=entries");
+    await page.locator("#entriesPanel.active").getByRole("heading",{name:"Detailed Timing History"}).waitFor();
+    await page.locator("#table").getByText("Daytime Focus Micro Pump",{exact:false}).first().waitFor();
+    await page.screenshot({path:path.join(artifacts, location + "-labor-history-" + screen + ".png"),fullPage:true});
+    if (mode === "primary" && screen === "desktop") {
+      const downloads = page.waitForEvent("download");
+      await page.getByRole("button",{name:"Export CSV",exact:true}).click();
+      assert.match((await downloads).suggestedFilename(), /\.csv$/);
+      const sessionReport = "/admin/production-labor?" + new URLSearchParams({from:date,to:date});
+      const beforeAttribution = (await (await context.request.get(sessionReport)).json()).totals;
+      await page.goto("/admin.html#section=review&queue=attribution");
+      const review = page.locator("#taskAttributionReview");
+      await review.locator('input[name="from"]').fill(date);
+      await review.locator('input[name="to"]').fill(date);
+      await review.getByRole("button",{name:"Apply Filters"}).click();
+      const card = review.locator(".production-session").filter({hasText:"#"+log});
+      await card.getByRole("button",{name:"Review Attribution"}).click();
+      await card.getByLabel("Review reason").fill("Synthetic exclusion review");
+      await card.getByRole("button",{name:"Save Attribution Review"}).click();
+      await review.getByText(/Attribution decision saved/).waitFor();
+      const afterAttribution = (await (await context.request.get(sessionReport)).json()).totals;
+      assert.deepEqual(afterAttribution, beforeAttribution);
+      await page.screenshot({path: path.join(artifacts, location + "-labor-attribution.png"), fullPage:true});
+      await page.goto("/admin.html#section=productionLabor&status=review");
+      assert.equal(await sessions.locator('select[name="status"]').inputValue(),"review");
+      await sessions.locator('input[name="from"]').fill(date);
+      await sessions.locator('input[name="to"]').fill(date);
+      await sessions.getByRole("button",{name:"Apply Filters"}).click();
+      const record = sessions.locator(".production-session").filter({hasText:"Synthetic review fixture"});
+      await record.getByRole("button",{name:"Review Correction"}).click();
+      await record.getByLabel("Correction or review reason").fill("Synthetic reviewed original interval");
+      await record.getByRole("button",{name:"Save Correction"}).click();
+      await sessions.getByText(/Correction saved with the original activity history/).waitFor();
+      await page.goto("/admin.html#section=review");
+      const flagged = page.locator(".flagged-entry-row").filter({hasText:"Synthetic attribution fixture"});
+      await flagged.getByRole("button",{name:"Dismiss",exact:true}).click();
+      await page.getByText("Entry moved to entries of concern.",{exact:true}).waitFor();
+      const audit = new DatabaseSync(fixture.primary,{readOnly:true});
+      const retained = audit.prepare("SELECT duration_seconds,quantity,concern_dismissed_at FROM time_logs WHERE id=?").get(log);
+      assert.equal(retained.duration_seconds,120);
+      assert.equal(retained.quantity,0);
+      assert.ok(retained.concern_dismissed_at);
+      const evidence = audit.prepare("SELECT decision,reason FROM production_task_link_reviews WHERE log_id=?").get(log);
+      assert.equal(evidence.decision,"exclude");
+      const correction = JSON.parse(audit.prepare("SELECT details FROM production_activity_events WHERE session_id=? AND action='correction'").get(completed).details);
+      assert.equal(correction.prior.started_at,started);
+      assert.equal(correction.prior.finished_at,finished);
+      audit.close();
+      await page.route("**/admin/flagged-entries", route => route.fulfill({status:503,body:"Synthetic outage"}));
+      const unavailable = page.waitForResponse(response =>
+        new URL(response.url()).pathname === "/admin/flagged-entries" && response.status() === 503);
+      await page.locator(".flagged-review-actions").getByRole("button", {name:"Refresh"}).click();
+      await unavailable;
+      await page.locator("#detailedTimingReviewCount").getByText("Flagged entry count unavailable.").waitFor();
+    }
+    await context.close();
+  }
+}
+
 async function verify(browser, fixture, location, mode, artifacts) {
   const { baseURL } = fixture;
   const expected = "Manufacturing Tracker — " + (location === "IL" ? "Illinois" : "New York");
@@ -536,6 +640,7 @@ async function verify(browser, fixture, location, mode, artifacts) {
   assert.equal(await phone.locator("#alertPanel").isVisible(), true);
   assert.deepEqual(errors, []);
   await mobile.close();
+  await verifyLaborWorkspace(browser, fixture, location, mode, artifacts);
 }
 
 (async () => {

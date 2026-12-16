@@ -2281,7 +2281,7 @@
     <section><h2>Today’s Production</h2><div data-operations="production" aria-live="polite"></div><a href="#section=daily">Today’s Production</a></section>
     <section><h2>Labor &amp; Capacity</h2><div data-operations="capacity" aria-live="polite"></div><a href="#section=productionCapacity">Capacity &amp; Forecasts</a> · <a href="#section=calendar">Production Calendar</a></section>
     <section><h2>Outstanding Production</h2><div data-operations="outstanding" aria-live="polite"></div><a href="#section=outstandingProduction">Outstanding Production</a></section>
-    <section><h2>Active Production</h2><div data-operations="activity" aria-live="polite"></div><a href="#section=productionLabor">Batch Sessions</a></section>
+    <section><h2>Active Production</h2><div data-operations="activity" aria-live="polite"></div><a href="#section=productionLabor&amp;status=today">Batch Sessions today</a></section>
     <section><h2>Requires Attention</h2>
       <div data-operations="issues"></div>
       <div data-operations="review"></div>
@@ -2319,6 +2319,9 @@
 
 <section id="entriesPanel" class="admin-panel">
   <h3>Detailed Timing History</h3>
+  <p>Individual task records and historical rates.</p>
+  <div class="labor-review-links"><a href="#section=review">Review flagged detailed timing</a>
+    <a href="#section=itemTasks">Catalog &amp; imported task rates</a></div>
   <div class="controls">
     <input type="date" id="from_date">
     <input type="date" id="to_date">
@@ -2486,6 +2489,13 @@
 </section>
 
 <section id="reviewPanel" class="admin-panel">
+  <h2>Labor Review</h2>
+  <div class="labor-review-links">
+    <a href="#section=productionLabor&amp;status=review">Batch session corrections</a>
+    <a href="#section=review&amp;queue=attribution">Task attribution review</a>
+  </div>
+  <h3>Detailed timing review</h3>
+  <p id="detailedTimingReviewCount" role="status">Flagged entry count unavailable.</p>
   <div class="flagged-review-actions">
     <button type="button" onclick="loadFlaggedEntryReview()">Refresh</button>
   </div>
@@ -2519,6 +2529,7 @@
     <div id="loggedConcernEmployees" class="logged-concern-employees"></div>
     <section id="loggedConcernFocus" class="logged-concern-focus" hidden></section>
   </section>
+  <div id="taskAttributionReview"></div>
 </section>
 
 <section id="dailyPanel" class="admin-panel">

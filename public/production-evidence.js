@@ -169,25 +169,27 @@ window.ProductionEvidence = (() => {
     section.addEventListener('toggle', () => { if (section.open) refresh(); });
   }
 
-  function appendAdmin(panel, filters) {
+  function appendAdmin(panel, reviewHost, filterForm) {
     const box = node('details'), body = node('div');
     box.className = 'production-evidence';
-    box.append(node('summary', 'Detailed Task Attribution'), body);
+    box.append(node('summary', 'Task Attribution Review'), filterForm, body);
     const outputBox = node('details'), outputBody = node('div');
     outputBox.className = 'production-evidence';
     outputBox.append(node('summary', 'Production Output Review'), outputBody);
-    panel.append(box, outputBox);
+    reviewHost.append(box);
+    panel.append(outputBox);
     let sequence = 0;
     async function refresh(message) {
       if (!box.open) return;
       const version = ++sequence;
-      body.textContent = 'Loading detailed labor…';
+      body.textContent = 'Loading attribution review count and records…';
       try {
-        const data = await request('/admin/production-task-links?' + filters());
+        const data = await request('/admin/production-task-links?' + new URLSearchParams(new FormData(filterForm)));
         if (version !== sequence) return;
         body.replaceChildren();
         if (message) body.append(node('p', message));
-        body.append(node('p', 'Attributed task time describes production labor already counted above. Quantities stay on their original task logs.'));
+        body.append(node('p', data.entries.filter(entry => entry.status === 'review').length + ' linked entries need attribution review in these results.'));
+        body.append(node('p', 'Attributed task time is part of batch session labor. Quantities stay on their original task logs.'));
         for (const [title, lines] of [
           ['Attributed by task', data.taskTotals.map(([label, amount]) => `${label} · ${hours(amount)}`)],
           ['Attributed by Central workday', data.workdays.map(([label, amount]) => `${label} · ${hours(amount)}`)],
@@ -251,8 +253,9 @@ window.ProductionEvidence = (() => {
           }
           body.append(card);
         }
-      } catch (error) { if (version === sequence) body.textContent = error.message; }
+      } catch (error) { if (version === sequence) body.textContent = "Attribution count unavailable. " + error.message; }
     }
+    filterForm.addEventListener('submit', event => { event.preventDefault(); refresh(); });
     box.addEventListener('toggle', () => { if (box.open) refresh(); });
     outputBox.addEventListener('toggle', async () => {
       if (!outputBox.open) return;
@@ -269,7 +272,14 @@ window.ProductionEvidence = (() => {
         }
       } catch (error) { outputBody.textContent = error.message; }
     });
-    return refresh;
+    return {
+      isOpen: () => box.open,
+      open() {
+        if (box.open) return refresh();
+        box.open = true;
+        box.querySelector('summary').focus();
+      }
+    };
   }
 
   const employee = document.getElementById('employee');

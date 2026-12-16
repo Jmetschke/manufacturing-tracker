@@ -112,7 +112,7 @@
       }
 
       const data = await res.json();
-      const section = /^#(?:section=)?[a-zA-Z][a-zA-Z0-9]*$/.test(window.location.hash) ? window.location.hash : "";
+      const section = /^#(?:section=)?[a-zA-Z][a-zA-Z0-9]*(?:&(?:status=(?:review|running|paused|today)|queue=attribution))?$/.test(window.location.hash) ? window.location.hash : "";
       window.location.href = (data.redirect || "/") + (data.redirect?.includes("#") ? "" : section);
     });
   </script>

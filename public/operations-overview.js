@@ -96,14 +96,14 @@ const OperationsOverview = (() => {
   }
 
   function activity(data) {
-    const rows = data.sessions.map(session => node("span", [
+    const rows = data.sessions.map(session => destination([
       session.employee, session.item, session.batch && "Batch " + session.batch, display(session.status),
       hours(session.activeMs / 3600000) + " active (provisional)"
-    ].filter(Boolean).join(" · ")));
+    ].filter(Boolean).join(" · "), "productionLabor&status=" + session.status));
     sections.activity.replaceChildren(values([["Running or paused sessions", data.activeCount], ["Finalized labor today", hours(data.finalizedMs)]]),
       rows.length ? list(rows) : node("p", "No active production sessions."), limited(data.activeCount, rows.length));
     sections.review.replaceChildren();
-    if (data.reviewCount) sections.review.append(node("p", data.reviewCount + " sessions require review. "), destination("Review batch sessions", "productionLabor"));
+    if (data.reviewCount) sections.review.append(node("p", data.reviewCount + " sessions require review. "), destination("Review batch sessions", "productionLabor&status=review"));
   }
 
   function publication(data) {
