@@ -1595,7 +1595,7 @@
     .ordered-modal {
       position: fixed;
       inset: 0;
-      z-index: 20;
+      z-index: 60;
       display: flex;
       align-items: flex-start;
       justify-content: center;
@@ -2154,6 +2154,7 @@
     }
   </style>
   <link rel="stylesheet" href="/application-shell.css">
+  <link rel="stylesheet" href="/operations-overview.css">
 </head>
 <body data-app-location="{{APP_LOCATION}}" data-app-shell="admin">
 
@@ -2188,6 +2189,7 @@
 <div id="appNavigationHome">
 <nav id="appNavigation" class="app-navigation" aria-label="Application sections">
   <button type="button" class="app-close-navigation">Close menu</button>
+  <div class="admin-tabs"><button class="admin-tab-button" type="button" data-section="overview">Operations Overview</button></div>
 <details open>
   <summary>Daily Operations</summary>
   <div class="admin-tabs">
@@ -2269,6 +2271,37 @@
 
 
 <div id="message" class="message"></div>
+
+<section id="operationsOverviewPanel" class="admin-panel operations-overview" aria-labelledby="operationsOverviewTitle">
+  <div class="operations-heading">
+    <div><h1 id="operationsOverviewTitle">Operations Overview</h1><p data-operations-date></p></div>
+    <button type="button" data-operations-refresh>Refresh overview</button>
+  </div>
+  <div class="operations-grid">
+    <section><h2>Today’s Production</h2><div data-operations="production" aria-live="polite"></div><a href="#section=daily">Today’s Production</a></section>
+    <section><h2>Labor &amp; Capacity</h2><div data-operations="capacity" aria-live="polite"></div><a href="#section=productionCapacity">Capacity &amp; Forecasts</a> · <a href="#section=calendar">Production Calendar</a></section>
+    <section><h2>Outstanding Production</h2><div data-operations="outstanding" aria-live="polite"></div><a href="#section=outstandingProduction">Outstanding Production</a></section>
+    <section><h2>Active Production</h2><div data-operations="activity" aria-live="polite"></div><a href="#section=productionLabor">Batch Sessions</a></section>
+    <section><h2>Requires Attention</h2>
+      <div data-operations="issues"></div>
+      <div data-operations="review"></div>
+      <div data-operations="publication" aria-live="polite"></div>
+    </section>
+    <section><h2>Inventory &amp; Tools</h2>
+      <ul class="operations-shortcuts">
+        <li><a href="#section=ordered">Ordered Items</a></li>
+        <li><button type="button" data-operations-link="invoice">Import invoice PDFs</button></li>
+        <li><button type="button" data-operations-link="receiving">Inventory intake</button></li>
+        <li><a href="#section=storage">Received Items &amp; Storage</a></li>
+        <li><a href="#section=bulkInventory">Bulk Inventory Locations</a></li>
+        <li><a href="#section=activeSkus">Current Packages</a></li>
+        <li><a href="#section=deliveryAssignments">Delivery Assignments</a></li>
+        <li><a href="/#section=phCalculator">Shooters pH Calculator</a></li>
+        <li><a href="/#section=calculator">Quantity Calculator</a></li>
+      </ul>
+    </section>
+  </div>
+</section>
 
 <section id="employeeDirectoryPanel" class="admin-panel" aria-labelledby="employeeNamesTitle">
   <section class="item-task-section">
@@ -2946,6 +2979,7 @@
 <script src="production-capacity.js"></script>
 <script src="outstanding-production.js"></script>
 <script src="production-rescheduling.js"></script>
+<script src="operations-overview.js"></script>
 <script src="admin.js"></script>
 
 <script src="/current-packages-print.js"></script>

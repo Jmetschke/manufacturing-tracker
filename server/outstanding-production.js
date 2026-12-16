@@ -147,7 +147,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       const closed=terminal.has(record?.status) || (requirements.length>0 && requirements.every(req=>terminal.has(req.status)&&!(req.review?.reworkSeconds>0)) && !forecast?.estimate?.pending?.length);
       const priority=record?.priority ?? Number(entry.batch.priority || 2);
       items.set(id,{id,permanent,name:entry.name,itemId:forecast?.itemId ?? null,brand:entry.type,
-        cookDate:row.schedule_date,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? null,
+        cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? null,
         snapshotId:forecast?.snapshotId ?? null,version:forecast?.estimate?.version ?? null,
         knownForecast:forecast?.estimate?.knownLaborSeconds==null?null:forecast.estimate.knownLaborSeconds/3600,
         approvedForecast:forecast?.stale||forecast?.estimate?.totalLaborSeconds==null?null:forecast.estimate.totalLaborSeconds/3600,
@@ -564,6 +564,38 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         warning:step?.remaining.uncertain||!model.currentForecast||model.scopeChanges?'Some forecast or progress information needs review.':null}};
     });
   }
+  async function operationsSummary(today) {
+    const rows = await catalog();
+    const cooks = rows.filter(row => row.cookDate === today && !row.missingCalendar);
+    const todayPreview = cooks.slice(0, 8);
+    const progress = await progressSummaries(todayPreview);
+    const earlier = rows.filter(row => row.cookDate < today && !row.closed);
+    const outstanding = earlier.filter(row => !row.historical);
+    const withOpenWork = outstanding.filter(row => row.requirements.some(req => !terminal.has(req.status)));
+    const openRequirements = withOpenWork.flatMap(row => row.requirements.filter(req => !terminal.has(req.status)));
+    return {
+      scheduledCount: cooks.length,
+      cooks: todayPreview.map(row => {
+        const model = progress.get(row.id);
+        return { id: row.permanent && !row.duplicate ? row.id : null, name: row.name, brand: row.brand,
+          number: row.number, quantity: row.quantity, basis: row.basis, status: model?.classification ?? row.status,
+          forecast: row.forecastStatus, confirmed: model?.confirmed ?? null,
+          expectedFraction: model?.expected.laborFraction ?? null,
+          warning: row.duplicate ? row.warnings.at(-1) : !row.permanent ? 'Permanent batch identity unavailable.' : null };
+      }),
+      outstanding: {
+        confirmedBatches: withOpenWork.length,
+        examples: withOpenWork.sort((a, b) => a.cookDate.localeCompare(b.cookDate)).slice(0, 5)
+          .map(row => ({ id: row.id, name: row.name, date: row.cookDate, forecast: row.forecastStatus })),
+        historicalUncertain: earlier.filter(row => row.historical).length,
+        unresolvedBatches: outstanding.filter(row => !row.requirements.some(req => !terminal.has(req.status))).length,
+        overdue: openRequirements.filter(req => req.overdue).length,
+        withUnscheduledWork: openRequirements.filter(req => req.unallocated > 0).length,
+        forecastIssues: outstanding.filter(row => row.forecastStatus !== 'complete').length
+      }
+    };
+  }
+
   async function overview(rawFrom,rawTo) {
     const from=date(rawFrom,false),to=date(rawTo,false);
     if(Date.parse(to)-Date.parse(from)>42*86400000 || from>to) throw fail('Choose up to six weeks.');
@@ -625,6 +657,6 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       return schedule(req.query.date,employee || null,true);
     }));
   }
-  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress};
+  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress};
 };
 module.exports.measures=measures;

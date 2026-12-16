@@ -184,3 +184,21 @@ test('Phase 12 fixture A: simultaneous employees sum finalized person-hours and 
   db.prepare("UPDATE production_labor_sessions SET review_status='pending' WHERE employee_id=3").run();
   assert.equal((await service.batchActual(batchA,1)).finalized,4*3600000);
 });
+
+test('operations activity separates running and paused labor from the finalized workday and detailed timing', async t => {
+  const { service, command, setTime } = await fixture(t);
+  const first = (await service.transition(command('start', null, {item_id: 1}))).session;
+  await service.transition(command('start', null, {employee_id: 2, item_id: 2}));
+  setTime('2026-12-09T15:30:00Z');
+  const paused = (await service.transition(command('pause', first))).session;
+  setTime('2026-12-09T16:00:00Z');
+  let overview = await service.operationsActivity('2026-12-09');
+  assert.equal(overview.activeCount, 2);
+  assert.equal(overview.finalizedMs, 0);
+  assert.equal(overview.sessions.find(row => row.status === 'paused').activeMs, 1800000);
+  assert.equal(overview.sessions.find(row => row.status === 'running').activeMs, 3600000);
+  await service.transition(command('finish', paused));
+  overview = await service.operationsActivity('2026-12-09');
+  assert.equal(overview.activeCount, 1);
+  assert.equal(overview.finalizedMs, 1800000);
+});

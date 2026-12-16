@@ -221,3 +221,22 @@ test('employee approximate progress is permission-limited, revision checked and 
   await assert.rejects(work.saveEmployeeProgress(batch,{...request,requestId:randomUUID(),revision:2,progress:100}),/review reopening/);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM production_work_reviews').get().count,2);
 });
+
+test('operations summary separates earlier open work from uncertain history and returns confirmed versus expected progress', async t => {
+  const { work, db, batch, main, review } = await fixture(t);
+  main.reviewNeeded = false;
+  db.prepare("UPDATE production_forecast_snapshots SET snapshot_json=? WHERE id=?").run(JSON.stringify(main), main.id);
+  await review(0, 'completed');
+  const before = db.prepare('SELECT total_changes() AS n').get().n;
+  const overview = await work.operationsSummary(monday);
+  assert.equal(overview.scheduledCount, 1);
+  assert.equal(overview.cooks[0].id, batch);
+  assert.equal(overview.cooks[0].forecast, 'complete');
+  assert.equal(overview.cooks[0].confirmed.count, 1);
+  assert.equal(overview.cooks[0].expectedFraction, .1);
+  assert.equal(overview.outstanding.confirmedBatches, 1);
+  assert.equal(overview.outstanding.historicalUncertain, 1);
+  assert.equal(overview.outstanding.withUnscheduledWork, 1);
+  assert.equal((await work.operationsSummary(tuesday)).scheduledCount, 0);
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, before);
+});

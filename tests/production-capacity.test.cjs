@@ -78,7 +78,7 @@ async function fixture(t) {
     requirements:{forecastPreview:async()=>estimate},requireAdmin:(req,res)=>req.admin || (res.status(403).json({}),false)
   });
   await service.initialize();
-  return {service,db,batch,requirement,snapshot,task,calendar,scheduled};
+  return {service,db,batch,requirement,snapshot,task,calendar,scheduled,estimate};
 }
 async function set(service,body) {
   const preview=await service.setup(body);
@@ -164,4 +164,25 @@ test('standalone legacy work keeps its dates and leaves undated multi-day hours 
   assert.equal(result[0].hours,3);
   assert.equal(result[0].assignments[0].employeeId,1);
   assert.equal(result[1].unresolved,true);
+});
+
+test('overview capacity distinguishes configured shortage, unknown availability and partial forecast demand', async t => {
+  const { service, batch, requirement, snapshot, estimate } = await fixture(t);
+  let [day] = (await service.dashboard(monday, monday)).days;
+  assert.equal(day.available, null);
+  assert.equal(day.capacity.shortage, null);
+
+  await set(service, { employeeIds:[1,2], kind:'weekly', date:monday, payload:pattern(shift()) });
+  await service.allocation(request({ batchId:batch, snapshotId:snapshot, requirementId:requirement, workDate:monday, hours:40 }));
+  [day] = (await service.dashboard(monday, monday)).days;
+  assert.equal(day.available, 15);
+  assert.equal(day.generated, 40);
+  assert.equal(day.creditedForecast, 40);
+  assert.deepEqual(day.capacity, {complete:true, shortage:25, unused:0, balance:-25});
+
+  estimate.totalLaborSeconds = null;
+  [day] = (await service.dashboard(monday, monday)).days;
+  assert.equal(day.scheduled, 40);
+  assert.equal(day.demandComplete, false);
+  assert.deepEqual(day.capacity, {complete:false, shortage:25, unused:null, balance:null});
 });

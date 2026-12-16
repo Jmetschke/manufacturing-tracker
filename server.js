@@ -6036,6 +6036,32 @@ app.get("/admin/shared-schedule",async (req,res)=>{
   catch {res.status(503).json({message:"Shared schedule status unavailable"});}
 });
 
+app.get("/admin/operations-overview/:section", async (req, res) => {
+  if (!requireAdminAccessRoute(req, res)) return;
+  res.set("Cache-Control", "no-store");
+  const now = new Date();
+  const today = require("./server/production-labor").centralDay(now);
+  let read;
+  switch (req.params.section) {
+    case "production": read = () => outstandingProduction.operationsSummary(today); break;
+    case "activity": read = () => productionLabor.operationsActivity(today); break;
+    case "capacity": read = async () => {
+      const { days: [day] } = await productionCapacity.dashboard(today, today);
+      const { generated, scheduled, creditedForecast, available, availabilityComplete, demandComplete,
+        capacity, warnings } = day;
+      return { generated, scheduled, creditedForecast, available, availabilityComplete, demandComplete, capacity, warnings };
+    }; break;
+    case "publication": read = () => sharedSchedule ? sharedSchedule.status() : { enabled: false }; break;
+    default: return res.status(404).json({ message: "Unknown overview section." });
+  }
+  try {
+    res.json({ date: today, readAt: now.toISOString(), data: await read() });
+  } catch (error) {
+    console.error("Operations overview source unavailable:", req.params.section, error.message);
+    res.status(503).json({ date: today, message: "This section is temporarily unavailable." });
+  }
+});
+
 /* ---------- START SERVER ---------- */
 initializeDatabase()
   .then(() => {

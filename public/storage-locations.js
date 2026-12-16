@@ -287,6 +287,9 @@ const StorageLocations = (() => {
     catch (error) { status.textContent = error.message; }
   }
   document.querySelectorAll('[data-storage-location]').forEach(bind);
-  refresh().catch(error => { document.getElementById('storageStatus').textContent = error.message; });
-  return { load, addLocation, createSelect, print: () => StoragePrint.open(locations) };
+  function prepare() {
+    return refresh().catch(error => { document.getElementById('storageStatus').textContent = error.message; });
+  }
+  if (document.body.dataset.appShell !== 'admin') prepare();
+  return { prepare, load, addLocation, createSelect, print: () => StoragePrint.open(locations) };
 })();

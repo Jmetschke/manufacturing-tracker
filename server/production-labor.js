@@ -332,6 +332,21 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     return { sessions, now: clock().toISOString(), totals: Object.fromEntries(Object.entries(totals).map(([key, values]) => [key, [...values.values()]])) };
   }
 
+  async function operationsActivity(today) {
+    const { sessions, totals, now } = await report({ from: today, to: today });
+    const activeSessions = sessions.filter(session => session.status === 'running' || session.status === 'paused');
+    return {
+      finalizedMs: totals.workday.find(row => row.id === today)?.active_ms ?? 0,
+      reviewCount: sessions.filter(session => session.review_status === 'pending').length,
+      activeCount: activeSessions.length,
+      sessions: activeSessions.slice(0, 8).map(session => ({
+        employee: session.employee_name, item: session.item_name, status: session.status,
+        batch: session.batch_snapshot ? JSON.parse(session.batch_snapshot).number : null,
+        activeMs: session.active_ms + (session.status === 'running' ? duration(session.updated_at, now) : 0)
+      }))
+    };
+  }
+
   function register(app) {
     const route = (method, path, handler) => app[method](path, async (req, res) => {
       try { res.set('Cache-Control', 'no-store').json(await handler(req)); }
@@ -402,7 +417,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     return { finalized:null,provisional:null,open:0,pending:0,...totals.get(batchId),unlinked:unlinked.count };
   }
 
-  return { initialize, register, transition, report, correct, choices, pauses, batchActual, batchActuals, batchPhaseActual };
+  return { initialize, register, transition, report, operationsActivity, correct, choices, pauses, batchActual, batchActuals, batchPhaseActual };
 };
 
 module.exports.centralMidnight = centralMidnight;

@@ -2531,6 +2531,7 @@ function appendTaskFocusDetails(block, projectedTasks, emptyText) {
 }
 
 const adminPanels = {
+  overview: "operationsOverviewPanel",
   daily: "dailyPanel",
   calendar: "calendarPanel",
   outstandingProduction: "outstandingProductionPanel",
@@ -4964,7 +4965,7 @@ async function loadBatchTracker() {
   renderBatchTrackerSection("batchTrackerCompleted", completedBatches, "No completed batches.", true);
 }
 
-async function loadDailyReport() {
+async function loadDailyReport(batchId) {
   const today = getTodayIsoDate();
   const todayDate = dateOnly(new Date());
   const from = toIsoDate(addDays(todayDate, -3650));
@@ -5047,6 +5048,10 @@ async function loadDailyReport() {
 
   cards.forEach(card => grid.appendChild(card));
   renderDailyWorkingBatches(workingBatches);
+  const selected = batchId && getBatchesFromScheduleRows(rows).find(batch => batch.batch_id === batchId);
+  if (selected && getActiveAdminTabName() === "daily") {
+    showDailyReportFocus("Production Batch", body => appendBatchDetail(body, selected));
+  }
 }
 
 function refreshScheduleTaskRows() {
@@ -5945,11 +5950,17 @@ async function loadOrderRequests() {
   renderAdminOrderRequests();
 }
 
-async function loadOrderedAdminData() {
-  await Promise.all([
-    loadOrderRequests(),
-    loadOrderedItems()
-  ]);
+async function loadOrderedAdminData(context) {
+  await Promise.all([loadOrderRequests(), loadOrderedItems(), StorageLocations.prepare()]);
+  if (getActiveAdminTabName() !== "ordered") return;
+  if (context?.receiving) return openAdminManualReceivedWindow();
+  if (!context?.focus) return;
+  const field = document.getElementById(context.focus);
+  const group = field?.closest(".ordered-card");
+  const toggle = group?.querySelector(".ordered-mobile-toggle");
+  if (toggle && toggle.getClientRects().length && !field.getClientRects().length) toggle.click();
+  field?.focus();
+  field?.scrollIntoView({ block: "center" });
 }
 
 async function saveAdminOrderRequest() {
@@ -6994,16 +7005,17 @@ function getActiveAdminTabName() {
 
 async function loadActiveAdminTabData(context, { refresh = false } = {}) {
   switch (getActiveAdminTabName()) {
-    case "daily": return loadDailyReport();
+    case "overview": return OperationsOverview.load();
+    case "daily": return loadDailyReport(context?.batchId);
     case "calendar": return loadAdminCalendar();
-    case "outstandingProduction": return OutstandingProduction.open();
+    case "outstandingProduction": return OutstandingProduction.open(context);
     case "productionLabor": return ProductionLaborAdmin.load();
     case "review": return loadFlaggedEntryReview();
     case "entries": return loadReport();
     case "productionCapacity": return ProductionCapacity.open(context?.date);
     case "employeeAvailability": return ProductionCapacity.availability(context?.date, context?.employeeId);
     case "productionPerformance": return ProductionProgress.performance();
-    case "ordered": return loadOrderedAdminData();
+    case "ordered": return loadOrderedAdminData(context);
     case "storage": return StorageLocations.load();
     case "bulkInventory": return BulkInventory.load();
     case "activeSkus": return CurrentPackages.load();
@@ -7026,8 +7038,10 @@ async function refreshAdminApp() {
     const hasAccess = await ensureAdminAccess();
     if (!hasAccess) return;
 
-    await loadLookups();
-    await loadProductionNeedsReport();
+    if (getActiveAdminTabName() !== "overview") {
+      await loadLookups();
+      await loadProductionNeedsReport();
+    }
     await loadActiveAdminTabData(undefined, { refresh: true });
     window.productionTrackerAlerts?.load();
     showMessage("Data refreshed.", "success");
@@ -7052,10 +7066,10 @@ async function initAdmin() {
     resetAlertRecipientForm();
     setupAdminTimeInput("admin_manual_received_time");
     await loadProductionNeedsReport();
-    await window.ApplicationShell.restoreSection();
   } catch (err) {
     showMessage("Admin data load failed: " + err.message, "error");
   }
+  await window.ApplicationShell.restoreSection();
 }
 
 window.productionTrackerLaunchReady.then(initAdmin);

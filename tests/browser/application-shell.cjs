@@ -66,7 +66,7 @@ async function startFixture(directory, code, mode) {
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { log += chunk; });
   for (let attempt = 0; attempt < 100; attempt++) {
     if (child.exitCode !== null) throw new Error(log);
-    if (await fetch(baseURL + "/app-version").then(r => r.ok, () => false)) return { child, baseURL, primary };
+    if (await fetch(baseURL + "/app-version").then(r => r.ok, () => false)) return { child, baseURL, primary, shared: mode === "single" ? null : shared };
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   child.kill();
@@ -158,6 +158,30 @@ async function recordDetailedTimer(page, linked) {
   assert.equal((await saved).ok(), true);
 }
 
+function invoiceFixture(number) {
+  const lines = ["WebstaurantStore", "Order Number: REVIEW-" + number,
+    "Order Placed: December 11, 2026", "Expected Delivery: December 14, 2026", "Item Price Qty Total",
+    "Synthetic Wire Shelf 4/Case $20.00 3 $60.00", "Subtotal: $60.00"];
+  const stream = "BT /F1 12 Tf 60 730 Td " + lines.map(line => "(" + line + ") Tj").join(" 0 -22 Td ") + " ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Length " + stream.length + " >>\nstream\n" + stream + "\nendstream"
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(pdf.length);
+    pdf += (index + 1) + " 0 obj\n" + object + "\nendobj\n";
+  }
+  const crossReference = pdf.length;
+  pdf += "xref\n0 6\n0000000000 65535 f \n" +
+    offsets.map(offset => String(offset).padStart(10,"0") + " 00000 n \n").join("") +
+    "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + crossReference + "\n%%EOF";
+  return {name:"invoice-" + number + ".pdf", mimeType:"application/pdf", buffer:Buffer.from(pdf)};
+}
+
 async function verify(browser, fixture, location, mode, artifacts) {
   const { baseURL } = fixture;
   const expected = "Manufacturing Tracker — " + (location === "IL" ? "Illinois" : "New York");
@@ -184,7 +208,7 @@ async function verify(browser, fixture, location, mode, artifacts) {
   const database = await (await desktop.request.get("/admin/database-status")).json();
   assert.equal(database.database.url, undefined);
   assert.equal(database.database.path, undefined);
-  assert.equal(await page.locator("[data-section]").count(), 20);
+  assert.equal(await page.locator("[data-section]").count(), 21);
 
   await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.locator("#appNavigation").waitFor({ state: "hidden" });
@@ -238,10 +262,57 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await page.goto("/admin.html?tab=current-packages");
   await page.locator('[data-section="activeSkus"][aria-current="page"]').waitFor();
   await page.locator(".cp-tools").first().waitFor();
+  const databases = [fixture.primary, fixture.shared].filter(Boolean).map(file => new DatabaseSync(file, {readOnly:true}));
+  const versions = databases.map(db => db.prepare("PRAGMA data_version").get().data_version);
+  const requests = [];
+  const onRequest = req => requests.push([req.method(),new URL(req.url()).pathname]);
+  page.on("request", onRequest);
   await page.goto("/admin.html");
+  const overview = page.locator("#operationsOverviewPanel");
+  await overview.getByText("2 scheduled cooks", {exact: true}).waitFor();
+  assert.equal(await page.locator("[data-current-section]").textContent(), "Operations Overview");
+  assert.equal((await desktop.request.get("/admin/operations-overview/activity")).status(), 200);
+  assert.match(await overview.locator('[data-operations="capacity"]').textContent(), /Unknown/);
+  assert.match(await overview.locator('[data-operations="publication"]').textContent(), mode === "primary" ? /current/ : /Legacy/);
+  await page.waitForFunction(() => !document.querySelector("[data-operations-refresh]").disabled);
+  await page.screenshot({path:path.join(artifacts, location + "-overview-desktop.png"),fullPage:true});
+  await page.route("**/admin/operations-overview/capacity", route => route.fulfill({ status: 503, json: {} }));
+  await overview.getByRole("button", {name:"Refresh overview"}).click();
+  await overview.locator('[data-operations="capacity"]').getByText("Unavailable. Refresh to retry.").waitFor();
+  await overview.getByText("2 scheduled cooks", {exact: true}).waitFor();
+  assert.ok(requests.every(([method, route]) => method === "GET" && !["/storage-locations", "/schedule"].includes(route)));
+  assert.deepEqual(databases.map(db => db.prepare("PRAGMA data_version").get().data_version), versions);
+  databases.forEach(db => db.close());
+  page.off("request", onRequest);
+  await page.unroute("**/admin/operations-overview/capacity");
+  await overview.getByRole("button", {name:"Import invoice PDFs"}).click();
+  await page.locator("#orderedPanel.active").waitFor();
+  await page.waitForFunction(() => document.activeElement.id === "ordered_import_pdf");
+  assert.equal(await page.locator("#ordered_import_pdf").getAttribute("multiple") !== null, true);
+  if (mode === "primary") {
+    const importer = page.locator(".ordered-import-action .ordered-actions button");
+    await page.locator("#ordered_import_department").fill("Synthetic fixture");
+    await page.locator("#ordered_import_pdf").setInputFiles(invoiceFixture(1));
+    await importer.click();
+    await page.locator("#orderedImportResult").getByText(/Imported 1 of 1 PDFs/).waitFor();
+    await page.waitForFunction(() => !document.querySelector(".ordered-import-action .ordered-actions button").disabled);
+    await page.locator("#ordered_import_pdf").setInputFiles([invoiceFixture(2), invoiceFixture(3)]);
+    await importer.click();
+    await page.locator("#orderedImportResult").getByText(/Imported 2 of 2 PDFs/).waitFor();
+    await page.waitForFunction(() => !document.querySelector(".ordered-import-action .ordered-actions button").disabled);
+    const orders = await (await desktop.request.get("/ordered-items")).json();
+    assert.equal(orders.filter(row => row.item_name.includes("Synthetic Wire Shelf") && row.package_qty === 3 && row.units_per_package === 4).length, 3);
+  }
+
+  await page.goBack();
+  await overview.getByText("2 scheduled cooks", {exact: true}).waitFor();
+  await overview.getByRole("button", {name:"Inventory intake"}).click();
+  await page.locator("#adminManualReceivedWindow").waitFor();
+  await page.locator("#adminManualReceivedWindow .ordered-modal-close").click();
+  await revealSection(page, "daily");
   await page.locator('#dailyReportGrid .daily-report-card').first().waitFor();
   assert.equal(await page.locator("[data-current-section]").textContent(), "Today’s Production");
-  assert.deepEqual(await page.locator("#appNavigation details[open] > summary").allTextContents(), ["Daily Operations"]);
+  assert.ok((await page.locator("#appNavigation details[open] > summary").allTextContents()).includes("Daily Operations"));
   await page.locator("#dailyReportGrid .daily-report-card.batches").click();
   await page.locator("#dailyReportFocus").waitFor();
   await page.locator("#dailyReportFocus").getByRole("button", {name:"Close", exact:true}).click();
@@ -263,7 +334,23 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await adminPhone.request.post("/access", {data: {code: adminCode}});
   const adminPage = await adminPhone.newPage();
   await adminPage.goto("/admin.html");
-  await adminPage.locator("#dailyReportGrid .daily-report-card").first().waitFor();
+  await adminPage.locator("#operationsOverviewPanel").getByText("2 scheduled cooks", {exact: true}).waitFor();
+  await adminPage.waitForFunction(() => !document.querySelector("[data-operations-refresh]").disabled);
+  await adminPage.screenshot({path:path.join(artifacts, location + "-overview-mobile.png"),fullPage:true});
+  if (mode === "primary") {
+    const pub = adminPage.locator('[data-operations="publication"]');
+    const refreshOverview = adminPage.getByRole("button", {name: "Refresh overview"});
+    const date = (await (await adminPhone.request.get("/admin/operations-overview/publication")).json()).date;
+    const pendingPublication = route => route.fulfill({json:{date, readAt:new Date().toISOString(), data:{stale:true,pendingDates:[date]}}});
+    await adminPage.route("**/admin/operations-overview/publication", pendingPublication);
+    await refreshOverview.click();
+    await pub.getByText(/awaiting|publication pending/).waitFor();
+    await adminPage.unroute("**/admin/operations-overview/publication", pendingPublication);
+    await adminPage.route("**/admin/operations-overview/publication", route => route.fulfill({status:503,json:{}}));
+    await refreshOverview.click();
+    await pub.getByText(/Publication status unavailable/).waitFor();
+  }
+
   await adminPage.getByRole("button", {name: "Menu", exact: true}).click();
   await adminPage.locator(".app-nav-subgroup > summary").click();
   await adminPage.screenshot({path: path.join(artifacts, location + "-admin-mobile.png")});
@@ -280,6 +367,7 @@ async function verify(browser, fixture, location, mode, artifacts) {
   const mobile = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await mobile.request.post("/access", { data: { code: employeeCode } });
   assert.equal((await mobile.request.get("/admin/shared-schedule")).status(), 403);
+  assert.equal((await mobile.request.get("/admin/operations-overview/production")).status(), 403);
   assert.equal((await mobile.request.get("/ADMIN.HTML")).status(), 403);
   assert.equal((await mobile.request.get("/%61dmin.html")).status(), 403);
   const phone = await mobile.newPage();

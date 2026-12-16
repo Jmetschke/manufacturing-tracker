@@ -318,7 +318,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const dayAllocations = allocations.filter(row=>row.work_date===day);
       const dayLegacy = legacy.filter(row=>row.date===day);
       const phases = {Cooking:0,Processing:0,Packaging:0,'Other or Unclassified':0};
-      let scheduledForecast=0, scheduledLegacy=0, scheduled=0, assigned=0, unassigned=0, unresolved=false;
+      let scheduledForecast=0, creditedForecast=0, scheduledLegacy=0, scheduled=0, assigned=0, unassigned=0, unresolved=false;
       const warn = message=>{warnings.add(message);unresolved=true;};
       function credit(amount,employeeId,phase,hasAssignment=employeeId!=null) {
         scheduled+=amount;
@@ -337,7 +337,10 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         const replacedByCurrent = planned?.snapshotId && planned.snapshotId!==entry.snapshot_id &&
           dayAllocations.some(other=>other.batch_id===entry.batch_id && other.snapshot_id===planned.snapshotId);
         if (replacedByCurrent) warn('Multiple forecast versions allocate this batch on the same date. Older allocations are shown separately pending reconciliation.');
-        else credit(amount,entry.employee_id,line?.phase);
+        else {
+          creditedForecast += amount;
+          credit(amount,entry.employee_id,line?.phase);
+        }
         if (!planned || planned.stale || planned.snapshotId!==entry.snapshot_id) warn('Scheduled allocation references an unavailable, stale, or superseded forecast.');
         if (line?.laborSeconds == null) warn('An allocated requirement has incomplete forecast demand.');
         else if (allocationsByRequirement.get(key(entry.snapshot_id,entry.requirement_id,''))>line.laborSeconds/3600+1e-9) {
@@ -419,7 +422,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const capacity = compare(available,scheduled,known.length===workers.length,!unresolved);
       return {date:day,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
-        available,scheduledForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
+        available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
         scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,cooks:cooks.map(({estimate,...cook})=>cook)};
     });

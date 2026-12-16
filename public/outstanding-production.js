@@ -217,7 +217,7 @@ window.OutstandingProduction=(()=>{
       container.append(entry);
     }
   }
-  async function open() {
+  async function open(context) {
     const tracked=++generation,panel=document.getElementById('outstandingProductionPanel');
     const filters=grid(), content=node('div'), message=status();
     panel.replaceChildren(node('h3','Outstanding Production'),filters,message,content);
@@ -235,6 +235,9 @@ window.OutstandingProduction=(()=>{
       ['priority','Priority','select',[['','All'],[1,'High'],[2,'Normal'],[3,'Low']]],
       ['scope','Work scope','select',[['active','Active work'],['historical','Historical · completion unresolved'],['closed','Closed or completed'],['all','All']]]
     ]) fields[name]=input(filters,title,type,choices);
+    if (context?.batchId) fields.q.value = context.batchId;
+    if (context?.scope === "historical") fields.scope.value = "historical";
+    if (context?.allocation === "overdue") fields.allocation.value = "overdue";
     let people,sequence=0;
     async function load(page=1) {
       const requestId=++sequence;

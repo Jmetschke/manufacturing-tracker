@@ -9,7 +9,7 @@
   const mobile = matchMedia("(max-width: 820px)");
   const buttons = [...nav.querySelectorAll("[data-section]")];
   const activeKey = () => buttons.find(button => button.hasAttribute("aria-current"))?.dataset.section;
-  const defaultKey = body.dataset.appShell === "admin" ? "daily" : "tracker";
+  const defaultKey = body.dataset.appShell === "admin" ? "overview" : "tracker";
   const previousOrigin = { IL: "https://manufacturing-tracker.onrender.com", NY: "https://manufacturing-tracker-ny.onrender.com" };
   let restoring = false;
 
