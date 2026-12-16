@@ -16,6 +16,7 @@ const ProductionTracking = (() => {
         <button type="button" data-action="resume">Resume</button>
         <button type="button" data-action="finish">Finish</button>
         <button type="button" data-checklist>View Production Checklist</button>
+        <button type="button" data-detailed-tool>Optional Detailed Task Timer</button>
       </div>
     </section>
     <label><span data-target-label>Scheduled batch or product</span>
@@ -71,6 +72,15 @@ const ProductionTracking = (() => {
       : session?.active_ms || 0;
     get('[data-duration]').textContent = formatDuration(time);
   }
+  const indicator = document.querySelector('[data-active-production]');
+  function updateIndicator() {
+    if (!indicator) return;
+    const current = known && session && String(session.employee_id) === employee.value;
+    indicator.hidden = !current || document.getElementById('trackerTab').classList.contains('active');
+    indicator.textContent = current ? (session.status === 'paused' ? 'Paused' : 'Running') + ' · ' + session.item_name : '';
+    if (current) indicator.title = session.employee_name + ' · Return to Production Tracking';
+    else indicator.removeAttribute('title');
+  }
   function render() {
     const batch = session?.batch_snapshot ? JSON.parse(session.batch_snapshot) : null;
     const status = session?.status === 'paused' ? 'Paused' : 'Running';
@@ -79,15 +89,17 @@ const ProductionTracking = (() => {
       : session ? status + ' · ' + session.item_name
         : finishedEmployee === employee.value ? 'Production activity finished' : 'Ready to start';
     const detail = get('[data-session-detail]');
-    detail.hidden = !session;
+    detail.hidden = !known || !session;
     detail.textContent = session ? [
       name, batch?.number && 'Batch ' + batch.number, batch?.date, batch?.units && batch.units + ' units',
       !batch && 'Product without a batch', session.phase && 'Phase: ' + session.phase,
       session.review_status === 'pending' && 'Review pending'
     ].filter(Boolean).join(' · ') : '';
-    get('[data-clock]').hidden = !session;
+    get('[data-clock]').hidden = !known || !session;
     get('[data-checklist]').hidden = !session?.batch_id;
     get('[data-checklist]').disabled = busy || !known;
+    get('[data-detailed-tool]').hidden = !session;
+    get('[data-detailed-tool]').disabled = busy || !known;
     get('[data-target-label]').textContent = session ? 'Next batch or product' : 'Scheduled batch or product';
     for (const button of actions) {
       const action = button.dataset.action;
@@ -95,8 +107,10 @@ const ProductionTracking = (() => {
         action === 'resume' && session.status !== 'paused' : action !== 'start';
       button.disabled = busy || !known || (['start', 'switch'].includes(action) && !target.value) || (action === 'phase' && (phase.value || null) === (session?.phase || null));
     }
-    employee.disabled = target.disabled = phase.disabled = busy;
+    employee.disabled = target.disabled = busy;
+    phase.disabled = busy || !known;
     get('[data-refresh]').disabled = busy;
+    updateIndicator();
     tick();
   }
   function accept(data) {
@@ -160,6 +174,9 @@ const ProductionTracking = (() => {
   async function refresh() {
     if (panel.hidden || busy) return;
     const version = ++sequence;
+    known = false;
+    unavailable = false;
+    render();
     try {
       const data = await send('/production-labor/options');
       if (version !== sequence) return;
@@ -224,7 +241,12 @@ const ProductionTracking = (() => {
   const checklist = window.ProductionProgress?.employee(panel, employee, target, () =>
     session ? session.batch_id : target.selectedOptions[0]?.dataset.batch);
   get('[data-checklist]').addEventListener('click', () => checklist?.open());
+  get('[data-detailed-tool]').addEventListener('click', () => {
+    if (known && session && String(session.employee_id) === employee.value) {
+      window.openDetailedTimerForProduction(session.employee_name);
+    }
+  });
   render();
   refresh();
-  return { refresh, departureStatus: () => session ? "active" : known ? "inactive" : "unknown" };
+  return { refresh, updateIndicator, departureStatus: () => session ? "active" : known ? "inactive" : "unknown" };
 })();

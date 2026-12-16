@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { mkdtemp, mkdir } = require("node:fs/promises");
@@ -40,6 +41,13 @@ async function startFixture(directory, code, mode) {
   if (mode === "primary") trackingBatch.batch_id = "64e690e0-64fc-4d51-9545-cda522edd7f8";
   seed.exec("CREATE TABLE schedule_days(schedule_date TEXT PRIMARY KEY, tasks TEXT, updated_at TEXT)");
   seed.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(today, JSON.stringify({ batchHijnx: [batch, trackingBatch] }), today);
+  if (mode === "primary") {
+    const earlier = new Date(today + "T12:00:00Z");
+    earlier.setUTCDate(earlier.getUTCDate() - 3);
+    const dateKey = earlier.toISOString().slice(0, 10);
+    const older = { ...trackingBatch, units: "125", batch_id: "e8e0788b-7581-45ae-a50c-46191325a64a" };
+    seed.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(dateKey, JSON.stringify({ batchHijnx: [older] }), dateKey);
+  }
   seed.close();
 
   const env = {
@@ -58,7 +66,7 @@ async function startFixture(directory, code, mode) {
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { log += chunk; });
   for (let attempt = 0; attempt < 100; attempt++) {
     if (child.exitCode !== null) throw new Error(log);
-    if (await fetch(baseURL + "/app-version").then(r => r.ok, () => false)) return { child, baseURL };
+    if (await fetch(baseURL + "/app-version").then(r => r.ok, () => false)) return { child, baseURL, primary };
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   child.kill();
@@ -72,6 +80,82 @@ async function revealSection(page, key) {
     if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
   }
   await button.click();
+}
+
+async function configureChecklist(admin) {
+  const root = "/admin/production-requirements";
+  async function request(method, route, data) {
+    const response = await admin.fetch(root + route, { method, data });
+    assert.ok(response.ok(), await response.text());
+    return response.json();
+  }
+  const catalog = await request("GET", "");
+  const item = catalog.items.find(entry => entry.name === "Daytime Focus Micro Pump");
+  const task = catalog.tasks.find(entry => entry.name === "Counting (5's)");
+  const draft = await request("POST", "/items/" + item.id + "/versions", { mode: "blank", requestId: randomUUID() });
+  const route = "/versions/" + draft.id;
+  const basis = { unit: "piece", confirmed: true };
+  const requirement = { id: randomUUID(), name: task.name, phase: "Packaging", designation: "required",
+    disposition: "included", reviewed: true, reviewNote: "Fixture", taskId: task.id, timingTaskId: task.id,
+    handledPieceLabor: true, taskBasis: basis, timingBasis: basis, scheduleConversion: { method: "unit", factor: 1, rounding: "exact", confirmed: true },
+    outputBasis: { unit: "other: group", confirmed: true }, outputSource: "handled",
+    outputConversion: { method: "group", factor: 5, rounding: "down", confirmed: true }, labor: { method: "quantity" } };
+  const config = { batchQuantity: 250, batchBasis: basis, effectiveDate: "2026-01-01",
+    processConfirmed: true, processReview: "Fixture" };
+  const saved = await request("PUT", route, { revision: draft.revision, config, requirements: [requirement], requestId: randomUUID() });
+  const approved = await request("POST", route + "/approve", {
+    revision: saved.revision, requirementId: requirement.id, source: "manual", seconds: 4,
+    estimate: true, reason: "Fixture rate", requestId: randomUUID()
+  });
+  const profile = await request("POST", route + "/publish", {
+    revision: approved.revision, reason: "Fixture published", requestId: randomUUID()
+  });
+  const batchId = "64e690e0-64fc-4d51-9545-cda522edd7f8";
+  const candidates = await admin.get("/admin/production-forecasts/items/" + item.id + "/batches");
+  const batch = (await candidates.json()).find(entry => entry.id === batchId);
+  const forecast = await admin.post("/admin/production-forecasts/batches/" + batchId, { data: {
+    versionId: profile.id, previousId: null, batchState: batch.state, basis: "piece", apply: [], skip: [],
+    purpose: "Fixture", requestId: randomUUID()
+  } });
+  assert.ok(forecast.ok(), await forecast.text());
+  const details = "/admin/outstanding-production/batches/" + batchId;
+  const model = await (await admin.get(details)).json();
+  const line = model.batch.requirements.find(entry => entry.name === task.name);
+  const linked = await admin.post(details + "/review", { data: {
+    requestId: randomUUID(), revision: line.review?.revision || 0, requirementId: line.id, status: "ready",
+    reason: "Fixture checklist relationship", checklistKey: "packaging"
+  } });
+  assert.ok(linked.ok(), await linked.text());
+}
+
+async function recordDetailedTimer(page, linked) {
+  const timer = page.locator("#taskTimerTab");
+  if (linked) {
+    await timer.locator("#linkTaskToProduction").check();
+  } else {
+    await timer.locator("#employee").selectOption({ index: 1 });
+  }
+  await timer.locator("#item").selectOption({ label: "Daytime Focus Micro Pump" });
+  await timer.locator("#task").selectOption({ index: 1 });
+  const started = page.waitForResponse(response => new URL(response.url()).pathname === "/start"
+    && response.request().method() === "POST");
+  await timer.locator("#startBtn").click();
+  const response = await started;
+  assert.equal(response.ok(), true);
+  assert.equal(Boolean(response.request().postDataJSON().production_session_id), linked);
+  await timer.getByText("Timer started.", { exact: true }).waitFor();
+  await timer.getByRole("button", { name: "Pause", exact: true }).click();
+  await timer.getByRole("button", { name: "Resume", exact: true }).click();
+  await timer.getByText("Timer resumed.", { exact: true }).waitFor();
+  await timer.getByRole("button", { name: "Stop Timer", exact: true }).click();
+  await timer.getByText("Timer stopped. Enter quantity, then save the entry.", { exact: true }).waitFor();
+  await page.reload();
+  const qty = timer.locator("#qty");
+  await qty.fill("5");
+  const saved = page.waitForResponse(result => new URL(result.url()).pathname === "/update-qty"
+    && result.request().method() === "POST");
+  await timer.getByRole("button", { name: "Save Entry", exact: true }).click();
+  assert.equal((await saved).ok(), true);
 }
 
 async function verify(browser, fixture, location, mode, artifacts) {
@@ -187,6 +271,10 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await adminPage.locator(".app-nav-dialog").waitFor({state: "hidden"});
   assert.equal(await adminPage.locator("[data-current-section]").textContent(), "Batch Sessions");
   await adminPhone.close();
+  if (mode === "primary") await configureChecklist(desktop.request);
+  await page.goto("/");
+  await page.locator("#productionTracking [data-employee]").waitFor();
+  await page.screenshot({ path: path.join(artifacts, location + "-employee-desktop.png") });
   await desktop.close();
 
   const mobile = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -218,11 +306,38 @@ async function verify(browser, fixture, location, mode, artifacts) {
   if (mode === "primary") {
     await target.selectOption("64e690e0-64fc-4d51-9545-cda522edd7f8");
     assert.match(await target.locator("option:checked").textContent(), /Batch 2|batch 2/);
+    assert.match(await target.locator('option[value="e8e0788b-7581-45ae-a50c-46191325a64a"]').textContent(), /125 units.*Outstanding/);
   } else {
     assert.equal(await target.locator("option[data-batch]").count(), 0);
     await target.selectOption({ index: 1 });
   }
-  await production.getByRole("button", { name: "Start Production", exact: true }).click();
+  const startProduction = production.getByRole("button", { name: "Start Production", exact: true });
+  if (mode === "primary") {
+    const ids = [];
+    const failOnce = async route => {
+      const body = route.request().postDataJSON();
+      assert.equal(body.phase, null);
+      ids.push(body.request_id);
+      if (ids.length === 1) await route.abort();
+      else await route.continue();
+    };
+    await phone.route("**/production-labor/transition", failOnce);
+    await startProduction.click();
+    await production.locator("[data-feedback]").filter({ hasText: /Failed to fetch|NetworkError/ }).waitFor();
+    await production.getByText("Ready to start", { exact: true }).waitFor();
+    await mobile.setOffline(true);
+    const reconnect = phone.waitForResponse(response =>
+      new URL(response.url()).pathname === "/production-labor/options" && response.ok());
+    await mobile.setOffline(false);
+    await reconnect;
+    await production.getByText("Ready to start", { exact: true }).waitFor();
+    await startProduction.click();
+    await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
+    assert.deepEqual(ids, [ids[0], ids[0]]);
+    await phone.unroute("**/production-labor/transition", failOnce);
+  } else {
+    await startProduction.click();
+  }
   await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
   assert.equal(await production.getByRole("button", { name: "Start Production", exact: true }).isVisible(), false);
   if (mode === "primary") {
@@ -233,7 +348,34 @@ async function verify(browser, fixture, location, mode, artifacts) {
       new URL(response.url()).pathname === "/production-progress/64e690e0-64fc-4d51-9545-cda522edd7f8");
     await target.selectOption({ index: 2 });
     assert.equal((await activeChecklist).ok(), true);
+    await production.getByText(/Packaging · Counting/).click();
+    const update = phone.waitForResponse(response => new URL(response.url()).pathname.startsWith("/production-progress/")
+      && response.request().method() === "POST");
+    await production.getByRole("button", { name: "Confirm Requirement Complete" }).click();
+    const confirmation = await update;
+    assert.ok(confirmation.ok(), await confirmation.text());
+    const replay = await mobile.request.post(new URL(confirmation.url()).pathname, { data: confirmation.request().postDataJSON() });
+    assert.ok(replay.ok() || replay.status() === 409, await replay.text());
+    const db = new DatabaseSync(fixture.primary, { readOnly: true });
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM production_checklist_observations").get().n, 1);
+    db.close();
+    await production.getByRole("link", { name: /calendar checklists/ }).click();
+    const batchCards = phone.locator("#dailyWorkingBatches .daily-working-batch").filter({ hasText: "250 units" });
+    assert.equal(await batchCards.getByLabel("Packaging — Complete", { exact: true }).isChecked(), true);
+    const recovered = phone.waitForResponse(response => new URL(response.url()).pathname.startsWith("/production-labor/active/"));
+    await phone.locator("[data-active-production]").click();
+    await recovered;
+    await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
   }
+  const employeeId = await employee.inputValue();
+  await production.locator("[data-phase]").selectOption("processing");
+  await production.getByRole("button", { name: "Change Phase" }).click();
+  await production.locator("[data-session-detail]").filter({ hasText: "Phase: processing" }).waitFor();
+  await employee.selectOption({ index: 2 });
+  await production.getByText("Ready to start", { exact: true }).waitFor();
+  assert.equal(await phone.locator("[data-active-production]").isVisible(), false);
+  await employee.selectOption(employeeId);
+  await production.locator("[data-session-detail]").filter({ hasText: "Phase: processing" }).waitFor();
   await production.getByRole("button", { name: "Pause", exact: true }).click();
   await production.locator("[data-current]").filter({ hasText: "Paused" }).waitFor();
   await phone.evaluate(() => window.scrollTo(0, 0));
@@ -241,18 +383,24 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await phone.reload();
   await production.getByRole("button", { name: "Resume", exact: true }).click();
   await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
-  await phone.getByRole("button", { name: "Menu", exact: true }).click();
-  await revealSection(phone, "taskTimer");
+  await production.getByRole("button", { name: "Optional Detailed Task Timer", exact: true }).click();
   await phone.locator("#taskTimerTab.active").waitFor();
+  const sessionLink = phone.locator("[data-active-production]");
+  await sessionLink.filter({ hasText: "Running" }).waitFor();
+  await phone.screenshot({ path: path.join(artifacts, location + "-session-indicator.png") });
+  if (mode === "primary") await recordDetailedTimer(phone, true);
   await phone.screenshot({ path: path.join(artifacts, location + "-optional-timer.png") });
   await phone.reload();
   await phone.locator("#taskTimerTab.active").waitFor();
-  await phone.getByRole("button", { name: "Menu", exact: true }).click();
-  await revealSection(phone, "tracker");
+  await sessionLink.click();
   await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
-  await target.selectOption({ index: 2 });
+  assert.equal(await sessionLink.isVisible(), false);
+  if (mode === "primary") await target.selectOption("e8e0788b-7581-45ae-a50c-46191325a64a");
+  else await target.selectOption({ index: 2 });
   await production.getByRole("button", { name: "Switch Production Item" }).click();
   await production.getByText("Activity saved.", { exact: true }).waitFor();
+  if (mode === "primary") assert.match(await production.locator("[data-session-detail]").textContent(), /125 units/);
+  assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
   await phone.getByText("More", { exact: true }).click();
   const switchLink = phone.locator("[data-app-switch]");
   const destination = other === "new-york" ? "https://manufacturing-tracker-ny.onrender.com/" : "https://manufacturing-tracker.onrender.com/";
@@ -269,6 +417,35 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await phone.locator("#productionTrackerInstallClose").click();
   await production.getByRole("button", { name: "Finish", exact: true }).click();
   await production.getByText("Production activity finished", { exact: true }).waitFor();
+  if (mode === "primary") {
+    await phone.getByRole("button", { name: "Menu", exact: true }).click();
+    await revealSection(phone, "taskTimer");
+    await recordDetailedTimer(phone, false);
+  }
+  for (const [section, panel] of Object.entries({
+    daily: "dailyTab", schedule: "scheduleTab", ordered: "orderedTab", storage: "storagePanel",
+    bulkInventory: "bulkInventoryPanel", activeSkus: "activeSkusTab", deliveryAssignments: "deliveryAssignmentsPanel",
+    calculator: "calculatorTab", phCalculator: "phCalculatorTab"
+  })) {
+    await phone.getByRole("button", { name: "Menu", exact: true }).click();
+    await revealSection(phone, section);
+    await phone.locator("#" + panel + ".active").waitFor();
+  }
+  await phone.goBack();
+  await phone.locator("#calculatorTab.active").waitFor();
+  await phone.locator(".calc-bulk-type").first().selectOption({ label: "Mold(10g 1pk)" });
+  await phone.locator(".calc-bulk-count").first().fill("2");
+  assert.equal(await phone.locator("#calcGrandTotal").textContent(), "80");
+  await phone.goForward();
+  await phone.locator("#phCalculatorTab.active").waitFor();
+  await phone.locator("#phHighBatchSize").fill("1000");
+  await phone.locator("#phHighSolutionAdded").fill("2");
+  assert.equal(await phone.locator("#phHighBatchAddition").textContent(), "20 g");
+  await phone.evaluate(() => window.scrollTo(0, 0));
+  await phone.getByRole("button", { name: "Reset Defaults" }).click();
+  assert.equal(await phone.locator("#phHighSolutionAdded").inputValue(), "0");
+  await phone.locator("#alertToggle").click();
+  assert.equal(await phone.locator("#alertPanel").isVisible(), true);
   assert.deepEqual(errors, []);
   await mobile.close();
 }

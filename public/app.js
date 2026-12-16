@@ -2040,9 +2040,13 @@ async function load() {
   setupShooterPhCalculator();
   await restorePendingTimer();
   updateTimerWorkflowUI();
+  if (document.getElementById("taskTimerTab").classList.contains("active")) {
+    window.dispatchEvent(new Event("production-task-mode"));
+  }
 }
 
 function showTab(tabName) {
+  document.querySelector(".app-more").open = false;
   if (tabName === "activeSkus") CurrentPackages.load();
   document.getElementById("storagePanel").classList.toggle("active", tabName === "storage");
   if (tabName === "storage") StorageLocations.load();
@@ -2066,6 +2070,7 @@ function showTab(tabName) {
   trackerTab.classList.toggle("active", tabName === "tracker");
   if (tabName === "tracker") ProductionTracking.refresh();
   document.getElementById("taskTimerTab").classList.toggle("active", tabName === "taskTimer");
+  if (tabName === "taskTimer") window.dispatchEvent(new Event("production-task-mode"));
   calculatorTab.classList.toggle("active", tabName === "calculator");
   phCalculatorTab.classList.toggle("active", tabName === "phCalculator");
   scheduleTab.classList.toggle("active", tabName === "schedule");
@@ -2074,6 +2079,7 @@ function showTab(tabName) {
   activeSkusTab.classList.toggle("active", tabName === "activeSkus");
 
   window.ApplicationShell?.setActive(tabName);
+  ProductionTracking.updateIndicator();
 
   if (tabName === "schedule") {
     loadSchedule();
@@ -2274,6 +2280,17 @@ function updateCalculator() {
 function clearCalculator() {
   document.getElementById("calcRows").innerHTML = "";
   addCalcRow();
+}
+
+function openDetailedTimerForProduction(employeeName) {
+  const employee = document.getElementById("employee");
+  // Keep the employee already attached to any running or unfinished task timer.
+  if (!currentLogId && !pendingEntry && !loadPendingTimer() &&
+      [...employee.options].some(option => option.value === employeeName)) {
+    employee.value = employeeName;
+    syncPendingWorkSelection();
+  }
+  showTab("taskTimer");
 }
 
 function copyCalcTotalToQty() {
