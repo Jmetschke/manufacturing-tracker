@@ -1,37 +1,46 @@
 const ProductionTracking = (() => {
   const panel = document.getElementById('productionTracking');
-  const detail = document.getElementById('detailedTaskTimer');
-  if (!panel || !detail) return { showMode() {}, refresh() {} };
+  if (!panel) return { refresh() {} };
   panel.innerHTML = `
+    <h2>Production Tracking</h2>
     <label>Employee <select data-employee><option value="">Choose employee</option></select></label>
-    <div class="production-current" aria-live="polite">
-      <strong data-current>Choose an employee to recover their session.</strong>
-      <output aria-label="Active production duration" data-duration>00:00:00</output>
-    </div>
-    <label>Batch or product <select data-target><option value="">Choose a batch or product</option></select></label>
-    <p class="production-identity-hint">For older batches without a permanent ID, use the calendar or checklist. Batch-linked timing is unavailable.</p>
+    <section class="production-current" aria-label="Current production activity">
+      <strong data-current aria-live="polite">Choose an employee</strong>
+      <p data-session-detail hidden></p>
+      <div data-clock hidden>
+        <span>Elapsed active time</span>
+        <output aria-label="Active production duration" data-duration aria-live="off">00:00:00</output>
+      </div>
+      <div class="production-labor-actions">
+        <button type="button" data-action="pause">Pause</button>
+        <button type="button" data-action="resume">Resume</button>
+        <button type="button" data-action="finish">Finish</button>
+        <button type="button" data-checklist>View Production Checklist</button>
+      </div>
+    </section>
+    <label><span data-target-label>Scheduled batch or product</span>
+      <select data-target><option value="">Choose a batch or product</option></select>
+    </label>
+    <p class="production-identity-hint">Older batches without a permanent ID are available in the calendar and checklist.</p>
     <label>Production phase (optional) <select data-phase><option value="">Unclassified / Other</option>
       <option value="cooking">Cooking</option><option value="processing">Processing</option>
       <option value="packaging">Packaging</option></select></label>
     <div class="production-labor-actions">
       <button type="button" data-action="start">Start Production</button>
-      <button type="button" data-action="pause">Pause</button>
-      <button type="button" data-action="resume">Resume</button>
-      <button type="button" data-action="finish">Finish</button>
+      <button type="button" data-action="switch">Switch Production Item</button>
       <button type="button" data-action="phase">Change Phase</button>
-      <button type="button" data-action="switch">Switch Production</button>
       <button type="button" data-refresh>Refresh session</button>
     </div>
-    <p role="status" data-feedback></p>
+    <p class="production-session-feedback" role="status" data-feedback></p>
   `;
   const get = selector => panel.querySelector(selector);
   const employee = get('[data-employee]'), target = get('[data-target]'), feedback = get('[data-feedback]');
   const phase = get('[data-phase]');
   const actions = [...panel.querySelectorAll('[data-action]')];
-  const modeButtons = [...document.querySelectorAll('[data-timer-mode]')];
   const selectedKey = 'productionTracker.employeeId';
   const pendingKey = 'productionTracker.pendingTransition';
   let session = null, known = false, busy = false, sequence = 0, offset = 0;
+  let unavailable = false, finishedEmployee = null;
   function readStorage(key) {
     try { return localStorage.getItem(key); } catch { return null; }
   }
@@ -64,9 +73,22 @@ const ProductionTracking = (() => {
   }
   function render() {
     const batch = session?.batch_snapshot ? JSON.parse(session.batch_snapshot) : null;
-    get('[data-current]').textContent = !known ? (employee.value ? 'Checking the employee’s current session.' : 'Choose an employee to recover their session.')
-      : session ? [session.item_name, batch ? `${batch.date} · Batch ${batch.number}` : 'Unlinked', session.phase || 'Unclassified', session.status].join(' · ')
-        : 'No active production session';
+    const status = session?.status === 'paused' ? 'Paused' : 'Running';
+    const name = session?.employee_name || employee.selectedOptions[0]?.textContent;
+    get('[data-current]').textContent = !known ? (unavailable ? 'Session unavailable' : employee.value ? 'Checking session…' : 'Choose an employee')
+      : session ? status + ' · ' + session.item_name
+        : finishedEmployee === employee.value ? 'Production activity finished' : 'Ready to start';
+    const detail = get('[data-session-detail]');
+    detail.hidden = !session;
+    detail.textContent = session ? [
+      name, batch?.number && 'Batch ' + batch.number, batch?.date, batch?.units && batch.units + ' units',
+      !batch && 'Product without a batch', session.phase && 'Phase: ' + session.phase,
+      session.review_status === 'pending' && 'Review pending'
+    ].filter(Boolean).join(' · ') : '';
+    get('[data-clock]').hidden = !session;
+    get('[data-checklist]').hidden = !session?.batch_id;
+    get('[data-checklist]').disabled = busy || !known;
+    get('[data-target-label]').textContent = session ? 'Next batch or product' : 'Scheduled batch or product';
     for (const button of actions) {
       const action = button.dataset.action;
       button.hidden = session ? action === 'start' || action === 'pause' && session.status !== 'running' ||
@@ -87,14 +109,23 @@ const ProductionTracking = (() => {
   async function recover() {
     const version = ++sequence;
     known = false;
+    unavailable = false;
     session = null;
     render();
+    checklist?.refresh();
     if (!employee.value) return;
     try {
       const data = await send('/production-labor/active/' + employee.value);
-      if (version === sequence) accept(data);
+      if (version === sequence) {
+        accept(data);
+        checklist?.refresh();
+      }
     } catch (error) {
-      if (version === sequence) feedback.textContent = error.message;
+      if (version === sequence) {
+        unavailable = true;
+        feedback.textContent = error.message;
+        render();
+      }
     }
   }
   function fillOptions(data) {
@@ -134,7 +165,13 @@ const ProductionTracking = (() => {
       if (version !== sequence) return;
       fillOptions(data);
       await recover();
-    } catch (error) { if (version === sequence) feedback.textContent = error.message; }
+    } catch (error) {
+      if (version === sequence) {
+        if (!known) unavailable = true;
+        feedback.textContent = error.message;
+        render();
+      }
+    }
   }
   async function transition(action) {
     if (busy || !known) return;
@@ -154,7 +191,11 @@ const ProductionTracking = (() => {
     feedback.textContent = 'Saving activity…';
     render();
     try {
-      accept(await send('/production-labor/transition', body));
+      const result = await send('/production-labor/transition', body);
+      finishedEmployee = action === 'finish' ? employee.value : null;
+      if (action === 'start' || action === 'switch') target.value = '';
+      accept(result);
+      checklist?.refresh();
       store(pendingKey, null);
       feedback.textContent = 'Activity saved.';
     } catch (error) {
@@ -166,17 +207,10 @@ const ProductionTracking = (() => {
       render();
     }
   }
-  function showMode(mode) {
-    panel.hidden = mode !== 'production';
-    detail.hidden = mode !== 'task';
-    modeButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.timerMode === mode)));
-    if (mode === 'production') refresh();
-    else window.dispatchEvent(new Event('production-task-mode'));
-  }
-  modeButtons.forEach(button => button.addEventListener('click', () => showMode(button.dataset.timerMode)));
   employee.addEventListener('change', () => {
     store(selectedKey, employee.value);
     feedback.textContent = '';
+    finishedEmployee = null;
     recover();
   });
   target.addEventListener('change', render);
@@ -187,8 +221,10 @@ const ProductionTracking = (() => {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.setInterval(tick, 1000);
   window.ScheduledProductionWork?.attach(panel,employee,target);
-  window.ProductionProgress?.employee(panel,employee,target);
+  const checklist = window.ProductionProgress?.employee(panel, employee, target, () =>
+    session ? session.batch_id : target.selectedOptions[0]?.dataset.batch);
+  get('[data-checklist]').addEventListener('click', () => checklist?.open());
   render();
   refresh();
-  return { showMode, refresh, departureStatus: () => session ? "active" : known ? "inactive" : "unknown" };
+  return { refresh, departureStatus: () => session ? "active" : known ? "inactive" : "unknown" };
 })();

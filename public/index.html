@@ -2099,19 +2099,27 @@
 <div id="appNavigationHome">
 <nav id="appNavigation" class="app-navigation" aria-label="Application sections">
   <button type="button" class="app-close-navigation">Close menu</button>
-<details open><summary>Production & Tools</summary><div class="tabs">
-  <button class="tab-button active" type="button" data-section="tracker">Timer</button>
-  <button class="tab-button" type="button" data-section="calculator">Qty Calculator</button>
-  <button class="tab-button" type="button" data-section="phCalculator">Shooters pH Calculator</button>
-  <button class="tab-button" type="button" data-section="schedule">Schedule</button>
-  <button class="tab-button" type="button" data-section="daily">Daily Report</button>
-</div></details>
-<details><summary>Inventory & Logistics</summary><div class="tabs">  <button class="tab-button" type="button" data-section="ordered">Ordered Items</button>
-  <button class="tab-button" type="button" data-section="storage">Received Items</button>
-  <button class="tab-button" type="button" data-section="bulkInventory">Bulk Inventory Locations</button>
-  <button class="tab-button" type="button" data-section="activeSkus">Current Packages</button>
-  <button class="tab-button" type="button" data-section="deliveryAssignments">Delivery Assignments</button>
-</div></details>
+<div class="tabs app-primary-sections">
+  <button class="tab-button active" type="button" data-section="tracker">Production Tracking</button>
+  <button class="tab-button" type="button" data-section="daily">Today’s Production</button>
+  <button class="tab-button" type="button" data-section="schedule">Production Calendar</button>
+</div>
+<details><summary>Inventory &amp; Logistics</summary>
+  <div class="tabs">
+    <button class="tab-button" type="button" data-section="ordered">Ordered Items</button>
+    <button class="tab-button" type="button" data-section="storage">Received Items &amp; Storage</button>
+    <button class="tab-button" type="button" data-section="bulkInventory">Bulk Inventory Locations</button>
+    <button class="tab-button" type="button" data-section="activeSkus">Current Packages</button>
+    <button class="tab-button" type="button" data-section="deliveryAssignments">Delivery Assignments</button>
+  </div>
+</details>
+<details><summary>Additional Tools</summary>
+  <div class="tabs">
+    <button class="tab-button" type="button" data-section="taskTimer">Optional Detailed Task Timer</button>
+    <button class="tab-button" type="button" data-section="calculator">Quantity Calculator</button>
+    <button class="tab-button" type="button" data-section="phCalculator">Shooters pH Calculator</button>
+  </div>
+</details>
 <details class="app-connected">
   <summary>Connected Apps</summary>
   <div class="app-region-options" aria-label="Connected Apps location">
@@ -2143,12 +2151,12 @@
 
 
 <section id="trackerTab" class="tab-panel active">
-  <nav class="production-labor-modes" aria-label="Timer mode">
-    <button type="button" data-timer-mode="production" aria-pressed="true">Production Tracking</button>
-    <button type="button" data-timer-mode="task" aria-pressed="false">Task Timer</button>
-  </nav>
   <section id="productionTracking" aria-label="Production Tracking"></section>
-  <div class="tracker-flow" id="detailedTaskTimer" hidden>
+</section>
+
+<section id="taskTimerTab" class="tab-panel">
+  <h2>Optional Detailed Task Timer</h2>
+  <div class="tracker-flow" id="detailedTaskTimer">
     <div class="entry-fields">
       <select id="employee">
         <option value="">Employee Name</option>
@@ -2364,7 +2372,7 @@
 
 <section id="dailyTab" class="tab-panel">
   <div class="daily-report-header">
-    <h3 id="dailyReportTitle">Daily Report</h3>
+    <h3 id="dailyReportTitle">Today’s Production</h3>
     <button type="button" onclick="loadDailyReport()">Refresh</button>
   </div>
   <div id="dailyReportGrid" class="daily-report-grid"></div>
@@ -2618,7 +2626,7 @@
 </section>
 
 <script src="employees.js"></script>
-<section id="storagePanel" class="tab-panel"><h2>Received Items</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
+<section id="storagePanel" class="tab-panel"><h2>Received Items &amp; Storage</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
 <section id="bulkInventoryPanel" class="tab-panel"></section>
 <section id="deliveryAssignmentsPanel" class="tab-panel"></section>
 <link rel="stylesheet" href="delivery-assignments.css">

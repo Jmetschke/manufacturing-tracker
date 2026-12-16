@@ -36,8 +36,10 @@ async function startFixture(directory, code, mode) {
   const today = [date.year, date.month, date.day].join("-");
   const batch = { item: "Sample Production Batch", units: "500" };
   if (mode === "primary") batch.batch_id = "1b8eff29-f331-4c80-8a41-8627c381ec87";
+  const trackingBatch = { item: "Daytime Focus Micro Pump", units: "250" };
+  if (mode === "primary") trackingBatch.batch_id = "64e690e0-64fc-4d51-9545-cda522edd7f8";
   seed.exec("CREATE TABLE schedule_days(schedule_date TEXT PRIMARY KEY, tasks TEXT, updated_at TEXT)");
-  seed.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(today, JSON.stringify({ batchHijnx: [batch] }), today);
+  seed.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(today, JSON.stringify({ batchHijnx: [batch, trackingBatch] }), today);
   seed.close();
 
   const env = {
@@ -197,7 +199,7 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await phone.goto("/");
   await phone.locator(".app-heading-brand strong").waitFor();
   assert.equal(await phone.locator(".app-heading-brand strong").textContent(), expected);
-  assert.equal(await phone.locator("[data-section]").count(), 10);
+  assert.equal(await phone.locator("[data-section]").count(), 11);
   assert.equal(await phone.locator("#appNavigation").isVisible(), false);
   await phone.getByRole("button", { name: "Menu", exact: true }).click();
   assert.equal(await phone.locator("dialog").evaluate(el => el.open), true);
@@ -207,12 +209,54 @@ async function verify(browser, fixture, location, mode, artifacts) {
   assert.equal(await phone.locator(".app-menu-button").evaluate(el => document.activeElement === el), true);
   await phone.screenshot({ path: path.join(artifacts, location + "-mobile.png") });
 
+  const production = phone.locator("#productionTracking");
+  const employee = production.locator("[data-employee]");
+  const target = production.locator("[data-target]");
+  await phone.waitForFunction(() => document.querySelector("#productionTracking [data-employee]").options.length > 1);
+  await employee.selectOption({ index: 1 });
+  await production.getByText("Ready to start", { exact: true }).waitFor();
+  if (mode === "primary") {
+    await target.selectOption("64e690e0-64fc-4d51-9545-cda522edd7f8");
+    assert.match(await target.locator("option:checked").textContent(), /Batch 2|batch 2/);
+  } else {
+    assert.equal(await target.locator("option[data-batch]").count(), 0);
+    await target.selectOption({ index: 1 });
+  }
+  await production.getByRole("button", { name: "Start Production", exact: true }).click();
+  await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
+  assert.equal(await production.getByRole("button", { name: "Start Production", exact: true }).isVisible(), false);
+  if (mode === "primary") {
+    assert.match(await production.locator("[data-session-detail]").textContent(), /Batch 2.*250 units/);
+    await production.getByRole("button", { name: "View Production Checklist" }).click();
+    await production.getByRole("link", { name: /calendar checklists/ }).waitFor();
+    const activeChecklist = phone.waitForResponse(response =>
+      new URL(response.url()).pathname === "/production-progress/64e690e0-64fc-4d51-9545-cda522edd7f8");
+    await target.selectOption({ index: 2 });
+    assert.equal((await activeChecklist).ok(), true);
+  }
+  await production.getByRole("button", { name: "Pause", exact: true }).click();
+  await production.locator("[data-current]").filter({ hasText: "Paused" }).waitFor();
+  await phone.evaluate(() => window.scrollTo(0, 0));
+  await phone.screenshot({ path: path.join(artifacts, location + "-active.png") });
+  await phone.reload();
+  await production.getByRole("button", { name: "Resume", exact: true }).click();
+  await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
+  await phone.getByRole("button", { name: "Menu", exact: true }).click();
+  await revealSection(phone, "taskTimer");
+  await phone.locator("#taskTimerTab.active").waitFor();
+  await phone.screenshot({ path: path.join(artifacts, location + "-optional-timer.png") });
+  await phone.reload();
+  await phone.locator("#taskTimerTab.active").waitFor();
+  await phone.getByRole("button", { name: "Menu", exact: true }).click();
+  await revealSection(phone, "tracker");
+  await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
+  await target.selectOption({ index: 2 });
+  await production.getByRole("button", { name: "Switch Production Item" }).click();
+  await production.getByText("Activity saved.", { exact: true }).waitFor();
   await phone.getByText("More", { exact: true }).click();
   const switchLink = phone.locator("[data-app-switch]");
   const destination = other === "new-york" ? "https://manufacturing-tracker-ny.onrender.com/" : "https://manufacturing-tracker.onrender.com/";
   assert.equal(await switchLink.evaluate(el => el.href), destination);
-  // Model an authoritative active session without changing the fixture's labor ledger.
-  await phone.evaluate(() => { ProductionTracking.departureStatus = () => "active"; });
   const confirm = once(phone, "dialog");
   const click = switchLink.click({ noWaitAfter: true });
   const [dialog] = await confirm;
@@ -222,6 +266,9 @@ async function verify(browser, fixture, location, mode, artifacts) {
   assert.equal(new URL(phone.url()).origin, baseURL);
   await phone.getByRole("button", { name: "Install Tracker " + location }).click();
   assert.equal(await phone.locator("#productionTrackerInstallTitle").textContent(), "Install Tracker " + location);
+  await phone.locator("#productionTrackerInstallClose").click();
+  await production.getByRole("button", { name: "Finish", exact: true }).click();
+  await production.getByText("Production activity finished", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   await mobile.close();
 }

@@ -1460,7 +1460,7 @@ async function loadDailyReport() {
   scheduleDay.tasks = filterDailyIncompleteTasks(scheduleDay.tasks || [], workingBatches);
   scheduleDay.processingTasks = filterDailyIncompleteTasks(scheduleDay.processingTasks || [], workingBatches);
 
-  document.getElementById("dailyReportTitle").textContent = `Daily Report - ${formatDisplayDate(today)}`;
+  document.getElementById("dailyReportTitle").textContent = `Today’s Production · ${formatDisplayDate(today)}`;
   closeDailyReportFocus();
 
   const grid = document.getElementById("dailyReportGrid");
@@ -2065,6 +2065,7 @@ function showTab(tabName) {
 
   trackerTab.classList.toggle("active", tabName === "tracker");
   if (tabName === "tracker") ProductionTracking.refresh();
+  document.getElementById("taskTimerTab").classList.toggle("active", tabName === "taskTimer");
   calculatorTab.classList.toggle("active", tabName === "calculator");
   phCalculatorTab.classList.toggle("active", tabName === "phCalculator");
   scheduleTab.classList.toggle("active", tabName === "schedule");
@@ -2280,8 +2281,7 @@ function copyCalcTotalToQty() {
 
   calculatorLinkedToQty = true;
   syncCalculatorTotalToQty(total);
-  showTab("tracker");
-  ProductionTracking.showMode("task");
+  showTab("taskTimer");
 
   const qtyInput = document.getElementById("qty");
   if (!qtyInput.disabled) {

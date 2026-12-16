@@ -28,3 +28,22 @@
 .production-evidence article + article { border-top: 1px solid #c4cdd1; }
 .production-evidence [hidden] { display: none !important; }
 #taskProductionLink[hidden] { display: none !important; }
+
+#productionTracking > h2 { margin: 0; }
+#productionTracking .production-current {
+  display: grid;
+  gap: 8px;
+  border-left: 4px solid var(--shell-accent, #475569);
+  padding: 14px;
+}
+#productionTracking .production-current p,
+#productionTracking .production-session-feedback { margin: 0; }
+#productionTracking .production-current .production-labor-actions { margin: 0; }
+#productionTracking :is([data-action="start"], [data-action="resume"]) {
+  background: var(--shell-accent, #475569);
+  color: white;
+  border-color: transparent;
+}
+#productionTracking button:disabled { opacity: .6; }
+#productionTracking .production-identity-hint { margin: 0; font-size: .88rem; }
+#productionTracking .production-session-feedback:empty { display: none; }

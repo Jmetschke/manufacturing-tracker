@@ -101,12 +101,14 @@ window.ProductionProgress=(()=>{
       }catch(error){message.textContent=error.message;}
     });
   }
-  function employee(parent,employee,target) {
-    const box=detail('Manufacturing Requirements'),content=el('div');
-    box.append(content);parent.append(box);
+  function employee(parent,employee,target,checklistBatch) {
+    const box=detail('Production Checklist'),content=el('div');
+    const dailyLink=el("a","Open Today’s Production for calendar checklists");
+    dailyLink.href="#section=daily";
+    box.append(content,dailyLink);parent.append(box);
     let sequence=0;
     async function load() {
-      const token=++sequence,id=target.selectedOptions[0]?.dataset.batch;
+      const token=++sequence,id=checklistBatch();
       if(!box.open)return;
       content.textContent=id?'Loading manufacturing requirements…':'Choose a production batch.';
       if(!id)return;
@@ -136,7 +138,8 @@ window.ProductionProgress=(()=>{
         }
       }catch(error){if(sequence===token)content.textContent=error.message;}
     }
-    box.addEventListener('toggle',load);employee.addEventListener('change',load);target.addEventListener('change',load);
+    box.addEventListener('toggle',load);target.addEventListener('change',load);
+    return { refresh: load, open() { box.open = true; box.querySelector('summary').focus(); } };
   }
   function planning(parent,from,to) {
     const box=detail('Remaining Work and Future Allocations');parent.append(box);
