@@ -4,7 +4,7 @@ const { date,fail,text } = require('./production-requirement-config');
 const { centralDay,centralMidnight,nextDay } = require('./production-labor');
 const { KEYS } = require('./batch-checklist');
 const { calculateManufacturingProgress,measurementScope } = require('./manufacturing-progress');
-const { aggregatePerformance,aggregateRequirementPerformance } = require('./production-performance');
+const { aggregatePerformance,aggregateRequirementPerformance,performanceTotals } = require('./production-performance');
 const { batchInput } = require('./production-forecast-snapshots');
 
 const states=['not_started','ready','scheduled','in_progress','partial','completed','blocked','not_applicable','cancelled','closed','unresolved'];
@@ -223,7 +223,11 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const rows=[...(await progressSummaries(eligible)).values()].filter(model=>
       (!query.status||model.classification===query.status)&&(!query.version||String(model.currentForecast?.version)===String(query.version)))
       .sort((a,b)=>b.schedule.observedCookDate.localeCompare(a.schedule.observedCookDate)||a.batchId.localeCompare(b.batchId));
-    return {total:rows.length,page,rows:rows.slice((page-1)*20,page*20),groups:aggregatePerformance(rows),
+    const sorting={product:(a,b)=>a.product.localeCompare(b.product),
+      actual:(a,b)=>(b.expected.actualSeconds??-Infinity)-(a.expected.actualSeconds??-Infinity),
+      variance:(a,b)=>(b.variance.finalizedRevisedVariance??-Infinity)-(a.variance.finalizedRevisedVariance??-Infinity)};
+    if(Object.hasOwn(sorting,query.sort))rows.sort(sorting[query.sort]);
+    return {total:rows.length,page,rows:rows.slice((page-1)*20,page*20),groups:aggregatePerformance(rows),summary:performanceTotals(rows),
       coverage:{eligible:rows.filter(row=>row.finalizedComplete).length,completed:rows.filter(row=>row.classification==='completed').length}};
   }
 

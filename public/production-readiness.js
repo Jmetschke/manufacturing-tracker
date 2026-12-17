@@ -65,9 +65,75 @@ window.ProductionReadiness = (() => {
     form.append(wrap);
     return input;
   }
-  panel.append(node('h3', 'Production Data Readiness'),
-    node('p', 'Diagnostic evidence for administrator review. A usable timing sample does not establish an approved requirement, rate, or quantity basis.'),
-    form, status, content);
+  const overview=node('div');
+  const advanced=node('details');
+  advanced.append(node('summary','Advanced Data Diagnostics'),
+    node('p','Historical dates filter timing evidence and CSV. Current readiness uses active requirement versions.'),form,status,content);
+  panel.append(node('h3','Production Data Readiness'),overview,advanced);
+  const readinessLabels={ready:'Ready',partial:'Partially ready',not_ready:'Not ready'};
+  const issueLabels={tasks:'Tasks not assigned',rates:'Missing approved rates',conversion:'Missing conversions',
+    quantity:'Incomplete quantities',timing:'Missing historical timing',mapping:'Unresolved associations',quality:'History needs review'};
+  let managementLoad=0;
+  async function management() {
+    const token=++managementLoad;
+    const state=node('p','Loading current forecast readiness…');state.setAttribute('role','status');
+    overview.replaceChildren(state);
+    try {
+      const response=await fetch('/admin/production-requirements/readiness-summary',{cache:'no-store'});
+      const data=await response.json();
+      if(!response.ok)throw Error(data.message||'Current readiness unavailable.');
+      if(token!==managementLoad)return;
+      const products=data.products;
+      const metrics=node('dl',null,'readiness-metrics');
+      for(const [label,count] of [['Manufacturing products',products.length],...Object.entries(readinessLabels)
+        .map(([key,label])=>[label,products.filter(row=>row.status===key).length])]) {
+        const box=node('div');box.append(node('dt',label),node('dd',String(count)));metrics.append(box);
+      }
+      const controls=node('div',null,'readiness-filters'),result=node('div');
+      const search=node('input');search.type='search';search.setAttribute('aria-label','Search readiness products');
+      const readiness=node('select');readiness.setAttribute('aria-label','Forecast readiness');
+      const issue=node('select');issue.setAttribute('aria-label','Information needing attention');
+      for(const [select,options] of [[readiness,readinessLabels],[issue,issueLabels]]) {
+        select.add(new Option('All',''));
+        for(const [key,label] of Object.entries(options)) {
+          const count=products.filter(row=>select===issue?row.issues.some(([value])=>value===key):row.status===key).length;
+          select.add(new Option(label+' ('+count+' products)',key));
+        }
+      }
+      for(const [label,input] of [['Search products',search],['Forecast readiness',readiness],['Information needing attention',issue]]) {
+        const wrap=node('label',label);wrap.append(input);controls.append(wrap);
+      }
+      function draw() {
+        result.replaceChildren();
+        const term=search.value.trim().toLowerCase();
+        const shown=products.filter(row=>[row.name,row.brand].some(value=>String(value||'').toLowerCase().includes(term))&&
+          (!readiness.value||row.status===readiness.value)&&(!issue.value||row.issues.some(([key])=>key===issue.value)));
+        if(!shown.length)result.append(node('p','No products match these readiness filters.'));
+        for(const row of shown) {
+          const product=disclosure([row.name,row.brand,readinessLabels[row.status],row.sufficientlyConfigured+' of '+row.required+' required tasks with usable forecasts'].filter(Boolean).join(' · '),details=>{
+            if(row.details.length)details.append(list(row.details));
+            for(const task of row.tasks) {
+              details.append(node('p',task.name+' · '+(task.ready?'Forecast labor available':'Forecast labor requires review')+
+                (task.timing==null?' · No exact historical timing':'')));
+              if(task.issues.length)details.append(list(task.issues));
+              details.append(action('Review '+task.name,()=>showAdminTab('productionRequirements',{itemId:row.id,taskId:task.taskId})));
+            }
+            details.append(action('Production Requirements',()=>showAdminTab('productionRequirements',{itemId:row.id})),
+              action('Catalog & Task Rates',()=>showAdminTab('itemTasks')),action('Labor Review',()=>showAdminTab('review')));
+          });
+          if(row.issues.length) {
+            const summary=product.querySelector('summary');
+            summary.append(node('span',' · '+row.issues.map(([,label])=>label).join(' · ')));
+          }
+          result.append(product);
+        }
+      }
+      search.oninput=readiness.onchange=issue.onchange=draw;
+      overview.replaceChildren(metrics,node('p','Issue categories overlap. A product may appear in several issue counts.'),controls,result);
+      draw();
+    } catch(error) { if(token===managementLoad)state.textContent=error.message; }
+  }
+  advanced.addEventListener('toggle',()=>{if(advanced.open&&!loaded)load();});
   field('Search requirements', 'q', 'search');
   field('Product', 'product', 'search');
   const brand = field('Brand', 'brand', null, [['', 'All brands']]);
@@ -234,7 +300,7 @@ window.ProductionReadiness = (() => {
       status.textContent = error instanceof SyntaxError ? 'The server did not return diagnostic data.' : error.message;
     }
   }
-  return { open: () => { if (!loaded) load(); }, load: () => load(),
+  return { open: management, load: () => { advanced.open=true;return load(); },
     forProduct: name => {
       const old = panel.querySelector('[data-return-forecast]');
       if (old) old.remove();
@@ -242,6 +308,8 @@ window.ProductionReadiness = (() => {
       navigation.dataset.returnForecast = '';
       globalThis.ProductionCardForecasts?.returnControl(navigation);
       panel.prepend(navigation);
+      management();
+      advanced.open=true;
       form.reset();
       form.elements.product.value = name;
       return load();

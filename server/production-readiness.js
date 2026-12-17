@@ -357,6 +357,7 @@ module.exports = function createReadiness({ allSql, calendarRows, batchAliases, 
     }
     const products = [...items.map(item => makeProduct(item, entriesByItem.get(item.id) || [])),
       ...unresolved.map(entry => makeProduct(null, [entry.entry], entry))];
+    if(target.portfolio) return products;
     const manufacturing = products.filter(product => product.kind === 'Manufacturing');
     const identified = manufacturing.flatMap(product => product.requirements.filter(row => row.requirement));
     const allTasks = manufacturing.flatMap(product => product.requirements);

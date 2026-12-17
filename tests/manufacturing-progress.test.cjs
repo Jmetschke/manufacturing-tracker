@@ -224,3 +224,14 @@ test('requirement reporting compares attributed records without distributing poo
   assert.deepEqual([group.total,group.attributed,group.actualSeconds,group.forecastSeconds,group.varianceSeconds],
     [2,1,7*hour,10*hour,-3*hour]);
 });
+
+test('performance totals use the same comparable cohorts for estimate and actual labor',()=>{
+  const {performanceTotals}=require('../server/production-performance');
+  const row=(estimate,actual,eligible=true)=>({classification:'completed',finalizedComplete:eligible,
+    currentForecast:{seconds:estimate},expected:{actualSeconds:actual},evidence:{pending:eligible?0:1}});
+  const total=performanceTotals([row(60,90),row(120,60),row(1000,999,false)]);
+  assert.deepEqual(total,{completed:3,eligible:2,excluded:1,forecastSeconds:180,actualSeconds:150,
+    varianceSeconds:-30,fraction:-1/6,awaitingReview:1});
+  assert.equal(performanceTotals([row(0,5)]).fraction,null);
+  assert.equal(performanceTotals([]).actualSeconds,null);
+});

@@ -346,6 +346,38 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     return { versionId:current?.id ?? null, rows, incomplete:!current || !response(current).review.forecastReady };
   }
 
+  async function managementReadiness() {
+    const [inventory,diagnostics,groupIssue]=await Promise.all([catalog(),readiness.inspect({},false,{portfolio:true}),groupingIssue()]);
+    const evidence=new Map(diagnostics.filter(row=>row.id!=null).map(row=>[row.id,row]));
+    const products=await Promise.all(inventory.items.map(async item=>{
+      const current=item.profile?.forecastStatus==='No active published profile'||item.profile?.forecastStatus==='Published, not yet effective'
+        ?null:item.profile?.versionId?await find(item.profile.versionId):null;
+      const required=current?.requirements.filter(row=>row.disposition==='included'&&row.designation==='required') || [];
+      const review=current?response(current,groupIssue).review:null;
+      const diagnostic=evidence.get(item.id);
+      const tasks=required.map(row=>{
+        const work=forecast.estimateRequirement(current.config,row,current.config.batchQuantity,1,groupIssue(row));
+        const timing=diagnostic?.requirements.find(req=>req.id===(row.timingTaskId??row.taskId));
+        return {id:row.id,name:row.name,taskId:row.timingTaskId??row.taskId,ready:work.laborSeconds!=null,
+          timing:timing?.exact.secondsPerUnit??null,issues:[...new Set([...work.issues,...work.outputIssues])]};
+      });
+      const sufficientlyConfigured=tasks.filter(row=>row.ready).length;
+      const issues=[];
+      if(!required.length)issues.push(['tasks','No assigned required tasks in an effective profile']);
+      if(review?.missingRates)issues.push(['rates','Approved rates missing']);
+      if(review?.missingConversions)issues.push(['conversion','Required conversions need review']);
+      if(review?.missingBases||!current?.config.batchQuantity)issues.push(['quantity','Quantity information incomplete']);
+      if(tasks.some(row=>row.timing==null))issues.push(['timing','Some assigned tasks have no exact timing']);
+      if(diagnostic?.productMapping||diagnostic?.requirements.some(req=>req.mapping.length))issues.push(['mapping','Associations need review']);
+      if(diagnostic?.requirements.some(req=>req.warnings.length))issues.push(['quality','Historical evidence needs review']);
+      const status=required.length&&review?.forecastReady&&sufficientlyConfigured===required.length?'ready':
+        required.length?'partial':'not_ready';
+      return {id:item.id,name:item.name,brand:item.brand,status,required:required.length,sufficientlyConfigured,
+        issues,tasks,details:review?[...new Set([...review.errors,...review.forecast])]:[]};
+    }));
+    return {products};
+  }
+
   async function saveAssignments(itemId, body) {
     return mutate('assign-tasks',itemId,body,async(tx, now)=>{
       const {item,current,assigned}=await assignmentSource(itemId,tx);
@@ -512,6 +544,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       }
     });
     route('get', '', catalog);
+    route('get','/readiness-summary',managementReadiness);
     route('get', '/items/:item/assignments', req => assignments(Number(req.params.item)));
     route('post', '/items/:item/assignments', req => saveAssignments(Number(req.params.item),req.body || {}));
     route('get', '/items/:item/versions', req => versions(Number(req.params.item)));

@@ -238,3 +238,18 @@ body[data-app-shell] :is(.item-master-import-actions,.task-average-import-action
 .storage-search-results { width: min(46rem, calc(100% - 2rem)); max-height: 85dvh; overflow: auto; }
 .storage-search-results article { border-top: 1px solid #dce2e9; padding: .75rem 0; }
 .storage-search-highlight { outline: 2px solid var(--shell-accent); outline-offset: 2px; }
+
+#productionPerformancePanel .production-performance-card,
+#productionPerformancePanel section > article {
+  border: 1px solid #dce2e9;
+  border-radius: 8px;
+  margin-block: .5rem;
+  padding: .75rem;
+}
+#productionPerformancePanel :is(meter,progress) { width: min(100%,24rem); }
+#productionPerformancePanel [hidden] { display: none; }
+#productionPerformancePanel .capacity-grid > * { min-width: 0; }
+#productionPerformancePanel .capacity-grid :is(input,select) { width: 100%; min-width: 0; }
+#productionPerformancePanel .production-performance-card { overflow-wrap: anywhere; }
+#productionPerformancePanel .capacity-grid label { display: grid; margin-inline: 0; }
+#productionPerformancePanel .capacity-grid :is(input,select) { margin-inline: 0; }
