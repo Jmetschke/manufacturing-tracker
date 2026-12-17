@@ -489,7 +489,7 @@ window.ProductionCapacity = (() => {
       for(const row of result.days) {
         const cell=container.querySelector('[data-schedule-date="'+row.date+'"] [data-capacity-calendar]');
         if(!cell) continue;
-        cell.replaceChildren(node('strong','Scheduled Labor versus Available Capacity'),node('div',fmt(row.scheduled)+' scheduled / '+fmt(row.available)+' available'),
+        cell.replaceChildren(node('div',fmt(row.scheduled)+' scheduled / '+fmt(row.available)+' available'),
           node('div',balance(row)));
       }
     }).catch(()=>{

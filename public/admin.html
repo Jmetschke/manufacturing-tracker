@@ -2578,7 +2578,10 @@
   <div class="calendar-tools">
     <button type="button" onclick="changeAdminCalendarWeeks(-1)">Previous 2 Weeks</button>
     <span id="calendar_range_label"></span>
-    <span>Click a card to select it, then drag it to another day. Production batches move with their tasks to another weekday. Click empty space in a date for daily details.</span>
+    <button type="button" onclick="setDefaultCalendarRange(); loadAdminCalendar()">Today</button>
+    <button type="button" onclick="addCalendarBatch(getTodayIsoDate())">Add Batch</button>
+    <button type="button" onclick="document.getElementById('productionNeedsDialog').showModal()">Production Needs</button>
+    <label><input type="checkbox" id="calendarCapacityToggle" onchange="renderAdminCalendar(dateOnly(adminCalendarStartDate))"> Daily labor capacity</label>
     <button type="button" onclick="changeAdminCalendarWeeks(1)">Next 2 Weeks</button>
     <button type="button" onclick="printAdminCalendarView()">Print View</button>
   </div>
@@ -2588,11 +2591,13 @@
       <div id="adminCalendar" class="admin-calendar-grid"></div>
     </div>
 
-    <aside class="production-needs-panel" aria-labelledby="productionNeedsTitle">
+  </div>
+    <dialog id="productionNeedsDialog" class="production-needs-panel" aria-labelledby="productionNeedsTitle">
+      <form method="dialog"><button type="submit">Close</button></form>
       <div class="production-needs-header">
         <div>
           <h3 id="productionNeedsTitle">Production Needs</h3>
-          <div id="productionNeedsMeta" class="production-needs-meta">Upload a report to review needs beside the calendar.</div>
+          <div id="productionNeedsMeta" class="production-needs-meta">Upload a Production Needs PDF to review the report.</div>
         </div>
       </div>
       <div class="production-needs-upload">
@@ -2603,8 +2608,7 @@
       <div id="productionNeedsList" class="production-needs-list">
         <div class="calendar-focus-empty">No production needs loaded.</div>
       </div>
-    </aside>
-  </div>
+    </dialog>
 
   <section id="adminCalendarDayFocus" class="calendar-day-focus" hidden>
     <div class="calendar-focus-dialog" role="dialog" aria-modal="true" aria-labelledby="adminCalendarDayFocusTitle">

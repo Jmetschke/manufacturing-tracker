@@ -118,14 +118,14 @@ window.OutstandingProduction=(()=>{
     },message));
     return wrap;
   }
-  function allocationForm(model,req,people,reload,prior) {
+  function allocationForm(model,req,people,reload,prior,targetDate) {
     const batch=model.batch, wrap=details(prior?'Edit or Reconcile Allocation':'Schedule Requirement'), fields=grid(), feedback=status(), preview=node('div');
     wrap.append(fields,feedback,preview);
     if(prior && prior.snapshot_id!==batch.snapshotId) wrap.append(node('p','This allocation uses an earlier snapshot. Saving explicitly reassigns this allocation to the selected current requirement.'));
     const selected=input(fields,'Current forecast requirement','select',[['','Choose requirement'],...batch.requirements
       .filter(row=>row.forecast!=null || !row.needsReconciliation).map(row=>[row.id,row.name])],
     batch.requirements.some(row=>row.id===req.id && row.forecast!=null)?req.id:'');
-    const date=input(fields,'Work date','date',null,prior?.work_date);
+    const date=input(fields,'Work date','date',null,targetDate||prior?.work_date);
     const amount=input(fields,'Allocated person-hours','number',null,prior?prior.minutes/60:'');
     const worker=input(fields,'Assigned employee','select',[['','Open labor'],...people.filter(person=>person.active).map(person=>[person.id,person.name])],prior?.employee_id||'');
     const legacy=input(fields,'Reviewed legacy task ID (optional)','text',null,prior?.legacy_task_id);
@@ -294,13 +294,43 @@ window.OutstandingProduction=(()=>{
       }
     }
   }
+  async function moveAllocation(row,targetDate) {
+    const model=await request(root+'/batches/'+row.batchId);
+    const req=model.batch.requirements.find(req=>req.id===row.requirementId);
+    const prior=req?.allocations.find(allocation=>allocation.allocation_id===row.allocationId);
+    if(!prior)throw new Error('This allocation changed. Refresh the calendar before retrying.');
+    const roster=await request('/admin/employees');
+    const dialog=node('dialog'),close=node('button','Close');
+    close.type='button';close.onclick=()=>dialog.close();
+    const form=allocationForm(model,req,roster,async()=>{dialog.close();await loadAdminCalendar();},prior,targetDate);
+    form.open=true;
+    dialog.append(node('h3',req.name+' · '+model.batch.name),close,form);
+    dialog.addEventListener('close',()=>dialog.remove());
+    document.body.append(dialog);dialog.showModal();
+  }
   function calendar(container,from,sequence) {
     const key=from+':'+sequence;
-    if(calendarLoad?.key!==key)calendarLoad={key,promise:request(root+'/overview?'+new URLSearchParams({from,to:shift(from,41)}))};
+    if(calendarLoad?.key!==key)calendarLoad={key,promise:request(root+'/calendar-work?'+new URLSearchParams({from,to:shift(from,41)}))};
     const pending=calendarLoad;
-    const target=container.querySelector('[data-outstanding-overview]');
-    pending.promise.then(result=>{if(calendarLoad===pending&&target)workload(result,target,true);})
-      .catch(()=>{if(calendarLoad===pending&&target)target.textContent='Outstanding production summaries unavailable.';});
+    pending.promise.then(rows=>{
+      if(calendarLoad!==pending)return;
+      for(const target of container.querySelectorAll('[data-outstanding-work-date]'))target.replaceChildren();
+      for(const row of rows) {
+        const target=container.querySelector('[data-outstanding-work-date="'+row.date+'"]');
+        if(!target)continue;
+        const card=node('div',row.requirement+' · '+row.product+' · Batch '+row.number);
+        card.className='calendar-active-allocation';
+        setupCalendarEventDrag(card,{...row,id:row.allocationId,kind:'allocation'});
+        const feedback=status();
+        card.append(button('Move Task',()=>moveAllocation(row),feedback),feedback);
+        target.append(card);
+      }
+    }).catch(()=>{
+      if(calendarLoad===pending) {
+        const target=container.querySelector('[data-outstanding-work-date]');
+        if(target)target.textContent='Scheduled manufacturing work unavailable.';
+      }
+    });
   }
   async function capacitySummary(container,from,to) {
     try{workload(await request(root+'/overview?'+new URLSearchParams({from,to})),container,false);}
@@ -334,5 +364,5 @@ window.OutstandingProduction=(()=>{
     summary.addEventListener('toggle',()=>{if(summary.open&&!results.children.length)load();});
   }
 
-  return {open,calendar,capacitySummary,daily};
+  return {open,calendar,moveAllocation,capacitySummary,daily};
 })();

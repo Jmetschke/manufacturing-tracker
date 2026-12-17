@@ -1,3 +1,4 @@
+const workState=require('./production-work-state');
 const { randomUUID, createHash } = require('node:crypto');
 const { uuid,batches,generatedTasks } = require('./production-identity');
 const { date,fail,text } = require('./production-requirement-config');
@@ -616,6 +617,19 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return employeeProgress(id);
   }
 
+  async function calendarWork(query) {
+    const from=date(query.from,false),to=date(query.to,false);
+    if(to<from||Date.parse(to)-Date.parse(from)>42*86400000)throw fail('Choose up to six weeks.');
+    const rows=(await catalog()).filter(batch=>!batch.closed&&!batch.missingCalendar&&!batch.duplicate&&
+      batch.requirements.some(req=>workState.outstanding(req)&&req.allocations.some(row=>row.work_date>=from&&row.work_date<=to)));
+    const summary=await progressSummaries(rows);
+    return rows.filter(batch=>workState.started(batch,summary.get(batch.id))).flatMap(batch=>
+      batch.requirements.filter(workState.outstanding).flatMap(req=>req.allocations
+        .filter(row=>row.work_date>=from&&row.work_date<=to)
+        .map(row=>({batchId:batch.id,requirementId:req.id,allocationId:row.allocation_id,
+          date:row.work_date,product:batch.name,requirement:req.name,number:batch.number,cookDate:batch.cookDate}))));
+  }
+
   async function schedule(rawDate,employeeId=null,employee=false) {
     const day=date(rawDate,false);
     const [rows,people]=await Promise.all([catalog(),allSql('SELECT id,name FROM employee_choices')]);
@@ -714,6 +728,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     app.get('/admin/production-performance/requirements',wrap(true,req=>requirementPerformance(req.query)));
     app.get('/admin/production-performance/planning',wrap(true,req=>planning(req.query.from,req.query.to)));
     app.get(root+'/overview',wrap(true,req=>overview(req.query.from,req.query.to)));
+    app.get(root+'/calendar-work',wrap(true,req=>calendarWork(req.query)));
     app.get(root+'/schedule',wrap(true,req=>schedule(req.query.date)));
     app.get(root+'/batches/:id',wrap(true,async req=>{
       const data=await details(req.params.id);

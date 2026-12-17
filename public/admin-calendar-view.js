@@ -105,21 +105,9 @@ function renderAdminCalendar(gridStart, options = {}) {
     return;
   }
 
-  if (globalThis.OutstandingProduction) {
-    const summary = document.createElement("div");
-    summary.className = "forecast-week";
-    summary.dataset.outstandingOverview = "";
-    calendar.appendChild(summary);
-  }
   for (let index = 0; index < 42; index += 1) {
     const date = addDays(gridStart, index);
     const isoDate = toIsoDate(date);
-    if (index % 7 === 0 && globalThis.ProductionCardForecasts) {
-      const week = document.createElement("div");
-      week.className = "forecast-week";
-      week.dataset.generatedWeek = isoDate;
-      calendar.appendChild(week);
-    }
     const cell = document.createElement("div");
     cell.className = "admin-calendar-day";
     cell.dataset.scheduleDate = isoDate;
@@ -143,16 +131,14 @@ function renderAdminCalendar(gridStart, options = {}) {
     appendEventList(cell, activeEvents, true);
 
     appendBatchList(cell, scheduleDay, isoDate);
-    if (globalThis.ProductionCardForecasts && (scheduleDay.batchHijnx.length || scheduleDay.batchSb.length)) {
-      const generated = document.createElement("div");
-      generated.dataset.generatedDate = isoDate;
-      generated.addEventListener("click", event => event.stopPropagation());
-      cell.appendChild(generated);
-    }
+    appendCalendarTaskSummary(cell,scheduleDay.tasks.filter(task=>!task.sourceBatchKey&&!task.batch_id),"calendar-ordinary-tasks");
+    appendCalendarTaskSummary(cell,scheduleDay.processingTasks.filter(task=>!task.sourceBatchKey&&!task.batch_id),"calendar-ordinary-tasks","Processing");
     appendTestPickupList(cell, scheduleDay);
     cell.addEventListener("click", event => {
       if (event.target.closest("[draggable=true], button")) return;
-      renderAdminFocusedScheduleDay(isoDate, scheduleDay, activeDeliveries);
+      if(!scheduleDay.batchHijnx.length&&!scheduleDay.batchSb.length&&!activeEvents.length&&!activeDeliveries.length&&
+        !scheduleDay.tasks.length&&!scheduleDay.testPickups.length&&!scheduleDay.processingTasks.length) addCalendarBatch(isoDate);
+      else renderAdminFocusedScheduleDay(isoDate, scheduleDay, activeDeliveries);
     });
     cell.addEventListener("keydown", event => {
       if (event.target !== cell) return;
@@ -162,7 +148,7 @@ function renderAdminCalendar(gridStart, options = {}) {
       }
     });
 
-    if (globalThis.ProductionCapacity) {
+    if (document.getElementById("calendarCapacityToggle").checked && globalThis.ProductionCapacity) {
       const capacity = document.createElement("div");
       capacity.className = "calendar-capacity-summary";
       capacity.dataset.capacityCalendar = "";
@@ -186,8 +172,7 @@ function renderAdminCalendar(gridStart, options = {}) {
 
     calendar.appendChild(cell);
   }
-  globalThis.ProductionCardForecasts?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
-  globalThis.ProductionCapacity?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
+  if (calendar.querySelector("[data-capacity-calendar]")) globalThis.ProductionCapacity?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
   globalThis.OutstandingProduction?.calendar(calendar,toIsoDate(gridStart),adminCalendarLoadSequence);
 }
 
@@ -206,10 +191,10 @@ function setupCalendarEventDrag(item, event) {
     item.classList.add("calendar-card-selected");
     item.setAttribute("aria-pressed", "true");
   };
-  item.addEventListener("click", click => { click.stopPropagation(); select(); });
+  item.addEventListener("click", click => { click.stopPropagation(); select(); event.open?.(); });
   item.addEventListener("keydown", key => {
     key.stopPropagation();
-    if (key.key === "Enter" || key.key === " ") { key.preventDefault(); select(); }
+    if (key.key === "Enter" || key.key === " ") { key.preventDefault(); select(); event.open?.(); }
   });
   item.tabIndex = 0;
   item.title = event.kind === "batch" ? "Select and drag this production batch to another date." : "Select and drag this event to another day. The drop date becomes the new start date.";
@@ -257,6 +242,11 @@ async function moveAdminCalendarEvent(event, targetDate) {
     showMessage("Save or cancel the open day editor before moving an event.", "error");
     return;
   }
+  if(event.kind==="allocation") {
+    try { await globalThis.OutstandingProduction.moveAllocation(event,targetDate); }
+    catch(error){showMessage(error.message,"error");}
+    return;
+  }
   if (event.kind === "batch" && event.batch_id && globalThis.ProductionRescheduling) {
     calendarEventMovePending = true;
     try { await globalThis.ProductionRescheduling.drop(event,targetDate); }
@@ -292,4 +282,16 @@ async function moveAdminCalendarEvent(event, targetDate) {
   } catch (err) {
     showMessage(`Could not confirm the move: ${err.message} Refresh the calendar before retrying.`, "error");
   } finally { calendarEventMovePending = false; }
+}
+
+
+async function addCalendarBatch(date) {
+  if(!adminScheduleRevisions.has(date)) {
+    const response=await adminFetch('/schedule?from='+date+'&to='+date);
+    if(!response.ok){showMessage('Could not open the selected date.','error');return;}
+    const [row]=await response.json();
+    if(row){adminScheduleRevisions.set(date,row.revision);adminScheduleRows.set(date,row.tasks);}
+  }
+  editScheduleDay(date);
+  if(document.getElementById('scheduleEditor').classList.contains('active')&&getBatchRows('hijnx').querySelector('.batch-input')?.value) addBatchEntry('hijnx');
 }

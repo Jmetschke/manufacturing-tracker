@@ -997,11 +997,11 @@ function appendBatchList(container, payload, sourceDate = "") {
   batches.forEach(([label, batch, batchType, batchIndex]) => {
     const item = document.createElement("div");
     item.className = "admin-batch-item";
-    if (sourceDate) setupCalendarEventDrag(item, { kind: "batch", batch_id: batch.batch_id, batchType, batchIndex: batch.legacyIndex ?? batchIndex, item: batch.item, sourceDate, date: sourceDate });
-    item.textContent = batch.units
-      ? `${label}: ${batch.item} - ${batch.units} units - ${getBatchProgress(batch).percent}%`
-      : `${label}: ${batch.item} - ${getBatchProgress(batch).percent}%`;
-    globalThis.ProductionCardForecasts?.chip(item,batch);
+    if (sourceDate) setupCalendarEventDrag(item, { kind: "batch", batch_id: batch.batch_id, batchType, batchIndex: batch.legacyIndex ?? batchIndex,
+      item: batch.item, sourceDate, date: sourceDate,
+      open:()=>renderAdminFocusedDay(sourceDate,{batchHijnx:batchType==="hijnx"?[batch]:[],batchSb:batchType==="sb"?[batch]:[],testPickups:[]},[],[],[],[]) });
+    item.textContent=[batch.item,batch.units&&batch.units+" units",batchType==="hijnx"?"Hijnx":"Snackbar",
+      "Batch "+(batchIndex+1)].filter(Boolean).join(" · ");
     batchList.appendChild(item);
     if (sourceDate && batch.batch_id && globalThis.ProductionRescheduling) {
       const move = document.createElement("button");
@@ -2360,13 +2360,13 @@ function appendTaskCompletionControl(item, task) {
   item.classList.toggle("task-completed", checkbox.checked);
 }
 
-function appendCalendarTaskSummary(container, tasks, className) {
+function appendCalendarTaskSummary(container, tasks, className, title="Kitchen Tasks") {
   const lines = Array.isArray(tasks) ? tasks : getScheduleTasks(tasks);
   if (!lines.length) return;
 
   const heading = document.createElement("div");
   heading.className = "calendar-kitchen-heading";
-  heading.textContent = "Kitchen Tasks";
+  heading.textContent = title;
   container.appendChild(heading);
 
   const list = document.createElement("ol");
