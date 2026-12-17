@@ -12,6 +12,8 @@ async function fixture(t) {
     INSERT INTO items VALUES (1,'Alpha',20,'Hijnx'),(2,'Beta',40,'Hijnx'),(3,'Swag',NULL,NULL);
     CREATE TABLE tasks(id INTEGER PRIMARY KEY,name TEXT);
     INSERT INTO tasks VALUES (1,'Portion'),(2,'Sealing'),(3,'Duplicate'),(4,'duplicate'),(5,'Counting (5''s)');
+    CREATE TABLE item_task_assignments(item_id INTEGER,task_id INTEGER);
+    INSERT INTO item_task_assignments VALUES(1,1);
     CREATE TABLE time_logs(id INTEGER PRIMARY KEY, duration_seconds INTEGER,quantity INTEGER);
     INSERT INTO time_logs VALUES (1,300,20);
     CREATE TABLE schedule_days(schedule_date TEXT,tasks TEXT);
@@ -21,7 +23,7 @@ async function fixture(t) {
     const exact = { ...row, secondsPerUnit: row.seconds / row.quantity, products: ['Alpha'], first: '2026-01-01', last: '2026-01-02' };
     return { warnings:['Potential ambiguous alias'], requirements: [
       { id:taskId || 1, name:"Portion", sources:['Calendar template','Historical log'], phase:'Packaging',
-        mapping:[], exact, warnings:['Small sample'], family:[{...exact,name:'Existing pool',warnings:['Small sample']}],
+        mapping:[], exact:taskId===2?{}:exact, warnings:['Small sample'], family:[{...exact,name:'Existing pool',warnings:['Small sample']}],
         taskWide:{...exact,warnings:['Small sample']}, references:[{task_name:"Portion",average_seconds_per_unit:30,source_file_name:'old.pdf'}] },
       { id:3, name:'Duplicate', sources:['Item-task assignment'], phase:'Other or Unclassified',
         mapping:['Multiple task IDs share this name'], exact:{},warnings:[],family:[],references:[] }
@@ -57,6 +59,28 @@ const requirement = (values = {}) => ({
   taskId:1,timingTaskId:1,taskBasis:basis('other: groups of five'),timingBasis:basis('piece'),outputBasis:basis('retail unit'),
   scheduleConversion:conversion('group',5,'up'),timingConversion:conversion('ratio',5),
   labor:{method:'setup-plus-quantity',setupSeconds:30,waitingSeconds:90},rateState:'unresolved',unresolvedReason:'Pending approval', ...values
+});
+
+test('ordinary assignments publish a distinct ordered version with missing timing and preserve historical versions', async t => {
+  const {db,service}=await fixture(t);
+  const starting=await service.assignments(1);
+  assert.deepEqual(starting.rows.map(row=>[row.key,row.historicalSeconds]),[['task:1',15]]);
+  const command=request({versionId:null,keys:['task:2','task:1']});
+  const saved=await service.saveAssignments(1,command);
+  assert.equal(saved.status,'published');
+  assert.deepEqual(await service.saveAssignments(1,command),saved);
+  assert.equal(saved.requirements[0].approval,null);
+  const current=await service.assignments(1);
+  assert.deepEqual(current.rows.map(row=>[row.taskId,row.historicalSeconds]),[[2,null],[1,15]]);
+  assert.equal(current.incomplete,true);
+  const preview=await service.forecastPreview(saved.id,{batchQuantity:20,apply:[]});
+  assert.equal(preview.totalLaborSeconds,null);
+  const second=await service.saveAssignments(1,request({versionId:saved.id,keys:[saved.requirements[1].id]}));
+  assert.equal(second.requirements[0].id,saved.requirements[1].id);
+  assert.deepEqual((await service.find(saved.id)).requirements,saved.requirements);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM time_logs').get().n,1);
+  await assert.rejects(service.saveAssignments(1,request({versionId:saved.id,keys:[]})),{status:409});
+  await assert.rejects(service.saveAssignments(1,request({versionId:second.id,keys:['task:1',second.requirements[0].id]})),/distinct/);
 });
 
 test('diagnostic imports require review and do not duplicate a draft or change legacy data', async t => {

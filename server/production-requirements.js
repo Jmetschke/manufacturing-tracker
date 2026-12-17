@@ -317,6 +317,76 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     return choices;
   }
 
+  async function assignmentSource(itemId, tx) {
+    const item = await getSql('SELECT id,name,batch_size FROM items WHERE id=?', [itemId], tx);
+    if (!item || nonproduction.has(normalized(item.name))) throw fail('Choose a manufacturing item.', 404);
+    const current = versionFrom(await getSql(profileQuery + ` WHERE v.item_id=? AND v.status='published'
+      AND v.effective_date<=? AND NOT EXISTS (SELECT 1 FROM production_profile_events e
+        WHERE e.version_id=v.id AND e.action='archive') ORDER BY v.effective_date DESC,v.version DESC LIMIT 1`,
+    [itemId, centralDay(clock())], tx));
+    const assigned = current ? current.requirements.filter(row=>row.disposition==='included') :
+      (await allSql(`SELECT t.id AS taskId,t.name FROM item_task_assignments a JOIN tasks t ON t.id=a.task_id
+        WHERE a.item_id=? ORDER BY a.rowid`, [itemId], tx)).map(row=>({...row, id:'task:'+row.taskId}));
+    return {item,current,assigned};
+  }
+
+  async function assignments(itemId) {
+    const {current,assigned} = await assignmentSource(itemId);
+    const rows = await Promise.all(assigned.map(async row=>{
+      const timingTask = row.timingTaskId ?? row.taskId;
+      const history = timingTask ? await candidates(itemId,timingTask) : [];
+      const exact = history.find(value=>value.source==='exact');
+      return { key:row.id, name:row.name, taskId:row.taskId, historicalSeconds:exact?.seconds ?? null,
+        unit:row.timingBasis?.confirmed ? row.timingBasis.unit : null,
+        warnings:exact?.warnings || (history.length ? ['Other timing candidates require review.'] : []),
+        approvedSeconds:row.approval?.seconds ?? null,
+        approvedBasis:row.approval?.basis ?? ({'fixed-batch':'batch','fixed-occurrence':'occurrence','manual':'manual estimate'})[row.approval?.mode],
+        designation:row.designation || 'required' };
+    }));
+    return { versionId:current?.id ?? null, rows, incomplete:!current || !response(current).review.forecastReady };
+  }
+
+  async function saveAssignments(itemId, body) {
+    return mutate('assign-tasks',itemId,body,async(tx, now)=>{
+      const {item,current,assigned}=await assignmentSource(itemId,tx);
+      if (body.versionId!==(current?.id ?? null)) throw fail('The assigned tasks changed. Reload before saving.',409);
+      const keys=body.keys;
+      if (!Array.isArray(keys) || keys.length>150 || new Set(keys).size!==keys.length) throw fail('Choose a distinct list of up to 150 tasks.');
+      const tasks=new Map((await allSql('SELECT id,name FROM tasks',[],tx)).map(row=>[row.id,row.name]));
+      const existing=new Map(assigned.map(row=>[row.id,row]));
+      const retainedTasks=new Set(keys.map(key=>existing.get(key)?.taskId).filter(Boolean));
+      const usedTasks=new Set();
+      const requirements=keys.map(key=>{
+        const row=existing.get(key);
+        if (row && uuid(key)) {
+          if (row.taskId) usedTasks.add(row.taskId);
+          return copyRequirement(row,{},false);
+        }
+        const taskId=typeof key==='string' && /^task:[1-9]\d*$/.test(key) ? Number(key.slice(5)) : null;
+        if (!tasks.has(taskId) || usedTasks.has(taskId) || (!row && retainedTasks.has(taskId))) throw fail('Choose distinct existing tasks.');
+        usedTasks.add(taskId);
+        return {...config.normalizeRequirement({id:randomUUID(),name:tasks.get(taskId),taskId,timingTaskId:taskId,
+          phase:'Other or Unclassified',designation:'required',disposition:'included'}),
+          provenance:['Assigned in Production Requirements'],approval:null};
+      });
+      if (current) requirements.push(...current.requirements.filter(row=>row.disposition!=='included'));
+      let identity=await getSql('SELECT id FROM production_profiles WHERE item_id=?',[itemId],tx);
+      if (!identity) {
+        identity={id:randomUUID()};
+        await runSql('INSERT INTO production_profiles VALUES (?,?,?)',[identity.id,itemId,now],tx);
+      }
+      const last=await getSql('SELECT MAX(version) AS version FROM production_profile_versions WHERE profile_id=?',[identity.id],tx);
+      const versionId=randomUUID(), effectiveDate=centralDay(clock());
+      const settings={...(current?.config ?? config.profile({batchQuantity:item.batch_size>0 ? item.batch_size : null})),effectiveDate};
+      await runSql(`INSERT INTO production_profile_versions
+        (id,profile_id,item_id,product_name,version,status,revision,effective_date,source_version_id,config_json,requirements_json,created_at,updated_at,published_at)
+        VALUES (?,?,?,?,?,'published',1,?,?,?,?,?,?,?)`,
+      [versionId,identity.id,itemId,item.name,(last.version || 0)+1,effectiveDate,current?.id || null,
+        JSON.stringify(settings),JSON.stringify(requirements),now,now,now],tx);
+      return {version:await find(versionId,tx),reason:'Ordered task assignments updated'};
+    });
+  }
+
   async function approve(versionId, body) {
     const replay = await priorReplay('approve', versionId, body);
     if (replay) return replay;
@@ -442,6 +512,8 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       }
     });
     route('get', '', catalog);
+    route('get', '/items/:item/assignments', req => assignments(Number(req.params.item)));
+    route('post', '/items/:item/assignments', req => saveAssignments(Number(req.params.item),req.body || {}));
     route('get', '/items/:item/versions', req => versions(Number(req.params.item)));
     route('post', '/items/:item/versions', req => create(Number(req.params.item), req.body || {}));
     route('get', '/versions/:version', async req => response(await find(req.params.version), await groupingIssue()));
@@ -455,5 +527,5 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     route('get', '/items/:item/rates/:task', req => candidates(Number(req.params.item), Number(req.params.task), req.query));
   }
   return { initialize, register, summaries, catalog, versions, audit, find, create, save, candidates, approve, publish, archive, preview,
-    forecastPreview, calculateForecast };
+    forecastPreview, calculateForecast, assignments, saveAssignments };
 };

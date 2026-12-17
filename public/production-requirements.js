@@ -24,7 +24,10 @@ window.ProductionRequirements = (() => {
     return element;
   }
   const feedback = status(), filters = node('div', null, 'requirements-grid'), portfolio = node('div'), workspace = node('div');
-  panel.append(node('h3', 'Production Requirements'), feedback, filters, portfolio, workspace);
+  const assignmentEditor = node('div');
+  const advanced = node('details');
+  advanced.append(node('summary','Advanced Settings'), filters, portfolio, workspace);
+  panel.append(node('h3', 'Production Requirements'), feedback, assignmentEditor, advanced);
 
   function message(text) { feedback.textContent = text || ''; }
   function list(values) {
@@ -52,6 +55,90 @@ window.ProductionRequirements = (() => {
   const brand = field(filters, 'Production company', { choices: [['','All companies']], onChange: renderList });
   const state = field(filters, 'Profile status', { choices: [['','All statuses'], ['draft','Has draft'],
     ['published','Published'], ['archived','Archived'], ['none','No profile']], onChange: renderList });
+
+  let activeAssignments, activeAssignmentItem, assignmentLoad=0;
+  function renderAssignments() {
+    assignmentEditor.replaceChildren();
+    const choices=data.items.map(entry=>[entry.id,entry.name]);
+    const product=field(assignmentEditor,'Search production items',{type:'search'});
+    const select=field(assignmentEditor,'Production item',{choices:[['','Choose production item'],...choices],value:activeAssignmentItem || ''});
+    const area=node('div'), notice=status();
+    assignmentEditor.append(notice,area);
+    product.oninput=()=>{
+      const term=product.value.trim().toLowerCase();
+      select.replaceChildren(new Option('Choose production item',''),...choices
+        .filter(([,name])=>name.toLowerCase().includes(term))
+        .map(([id,name])=>new Option(name,id)));
+      select.value=activeAssignmentItem || '';
+    };
+    select.onchange=async()=>{
+      try { await loadAssignments(Number(select.value)); }
+      catch(error) { message(error.message); }
+    };
+    if (!activeAssignments) return;
+    const model=activeAssignments, rows=model.rows.slice();
+    const description=node('p',model.incomplete
+      ? 'Forecast incomplete. Assign or reorder tasks now and review missing forecast information in Advanced Settings.'
+      : 'Historical timing and the currently approved forecast rate are shown separately.');
+    const available=field(area,'Task library',{choices:[['','Choose task'],...data.tasks.map(task=>[task.id,task.name])]});
+    const listing=node('ol');
+    const redraw=()=>{
+      listing.replaceChildren();
+      rows.forEach((row,index)=>{
+        const entry=node('li');
+        const unit=row.unit || 'recorded unit (basis unconfirmed)';
+        const timing=row.historicalSeconds==null?'No data available':number(row.historicalSeconds)+' seconds per '+unit;
+        entry.append(node('strong',row.name),node('p','Historical average · '+timing),
+          node('p',row.approvedSeconds==null?'Forecast rate unavailable':
+            'Approved forecast rate · '+number(row.approvedSeconds)+' seconds per '+row.approvedBasis));
+        if(row.warnings?.length) entry.append(node('p','History needs review · '+row.warnings.join(' ')));
+        if(row.designation && row.designation!=='required') entry.append(node('p',row.designation));
+        for(const [step,label] of [[-1,'Move up'],[1,'Move down']]) {
+          const move=action(label,()=>{
+            [rows[index],rows[index+step]]=[rows[index+step],rows[index]];
+            redraw();
+          });
+          move.setAttribute('aria-label',label+' '+row.name);
+          move.disabled=index+step<0 || index+step>=rows.length;
+          entry.append(move);
+        }
+        const remove=action('Remove',()=>{rows.splice(index,1);redraw();});
+        remove.setAttribute('aria-label','Remove '+row.name);
+        entry.append(remove);
+        listing.append(entry);
+      });
+    };
+    area.prepend(node('h4','Assigned Tasks'),description);
+    area.append(action('Add task',()=>{
+      const task=data.tasks.find(value=>String(value.id)===available.value);
+      if(!task) throw Error('Choose a task from the library.');
+      if(rows.some(row=>row.taskId===task.id)) throw Error('This task is already assigned.');
+      rows.push({key:'task:'+task.id,name:task.name,taskId:task.id});
+      redraw();
+    }),listing,action('Save task assignments',async()=>{
+      area.inert=true;
+      try {
+        await write('/items/'+activeAssignmentItem+'/assignments',{
+          versionId:model.versionId,keys:rows.map(row=>row.key)
+        });
+        await load();
+        await loadAssignments(activeAssignmentItem);
+        message('Task assignments saved.');
+      } finally { area.inert=false; }
+    }));
+    redraw();
+  }
+
+  async function loadAssignments(id) {
+    const sequence=++assignmentLoad;
+    if(!id) { activeAssignments=null;activeAssignmentItem=null;renderAssignments();return; }
+    message('Loading historical timing…');
+    const result=await api('/items/'+id+'/assignments');
+    if(sequence!==assignmentLoad) return;
+    activeAssignmentItem=id;activeAssignments=result;
+    renderAssignments();
+    message('');
+  }
   async function api(path, { method = 'GET', body } = {}) {
     const response = await fetch(path.startsWith('/admin/') ? path : url + path, { cache: 'no-store', method,
       headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body && JSON.stringify(body) });
@@ -712,8 +799,10 @@ window.ProductionRequirements = (() => {
       if (itemId && itemId !== item?.id && (!canLeave() || busy)) return;
       message('Loading production requirements…');
       await load();
+      await loadAssignments(Number(itemId || activeAssignmentItem));
       if (itemId) {
         const target = data.items.find(row => row.id === Number(itemId));
+        if (taskId) advanced.open=true;
         if (target) await selectProduct(target, null, taskId);
       }
       message('');
