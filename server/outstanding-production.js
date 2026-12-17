@@ -505,10 +505,15 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return capacity.allocation(body);
   }
 
-  async function employeeProgress(id) {
+  async function employeeProgress(id,admin=false) {
     const batch=await findBatch(id);
     if(batch.duplicate||batch.missingCalendar||batch.forecastStatus==='stale')throw fail('This batch needs administrative review.',409);
-    return employeeChecklist(batch,await readChecklistRevision?.(batch.cookDate));
+    const model=employeeChecklist(batch,await readChecklistRevision?.(batch.cookDate));
+    if(!admin)return model;
+    const detail=await details(id);
+    const people=await allSql('SELECT id,name FROM employee_choices WHERE active=1 ORDER BY name');
+    return {...model,people,quantity:batch.quantity,basis:batch.basis,progress:detail.progress,
+      audit:await confirmations.history(id),reviews:detail.reviews};
   }
 
   function employeeChecklist(batch,calendarRevision) {
@@ -516,7 +521,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const rows=batch.requirements.map(row=>{
       const open=!terminal.has(row.status);
       const active=open && Boolean(row.measurementScope);
-      const model={id:row.id,name:row.name,phase:row.phase,status:row.status,progress:row.progress,
+      const model={id:row.id,name:row.name,phase:row.phase,status:row.status,progress:row.progress,designation:row.designation,
         sequenceStatus:active?(preceding.length?'pending':'ready'):row.status,
         preceding:active?preceding.slice():[],revision:row.review?.revision??0,checklistKey:row.review?.checklistKey??null,
         editable:Boolean(row.measurementScope)&&(!batch.closed&&open||row.completion?.source==='reviewed checklist link')};
@@ -527,7 +532,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return {id:batch.id,product:batch.name,cookDate:batch.cookDate,closed:batch.closed,calendarRevision,sequenceRevision,rows};
   }
 
-  async function confirmSequence(id,body,key) {
+  async function confirmSequence(id,body,key,admin) {
     const replay=await confirmations.get(body.requestId);
     if(replay) {
       if(replay.batchId!==id||replay.digest!==key)throw fail('This request ID has already been used.',409);
@@ -536,13 +541,16 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const batch=await findBatch(id);
     const calendarRevision=await readChecklistRevision(batch.cookDate);
     const model=employeeChecklist(batch,calendarRevision);
-    const row=model.rows.find(line=>line.id===body.requirementId);
+    const bulk=admin && body.markAll===true;
+    const eligible=model.rows.filter(line=>line.editable&&!terminal.has(line.status)&&
+      line.designation==='required'&&line.checklistKey!=='finalCountEnteredMetrc');
+    const row=bulk?eligible.at(-1):model.rows.find(line=>line.id===body.requirementId);
     if(batch.duplicate||batch.missingCalendar||batch.closed||batch.forecastStatus==='stale'||
-        !batch.profileVersionId||!row?.editable||terminal.has(row.status)||row.revision!==body.revision||
+        !batch.profileVersionId||!row?.editable||row.id!==body.requirementId||terminal.has(row.status)||row.revision!==body.revision||
         body.sequenceRevision!==model.sequenceRevision||body.calendarRevision!==calendarRevision) {
       throw fail('The checklist changed. Refresh it before confirming.',409);
     }
-    const preceding=row.preceding.map(line=>line.id);
+    const preceding=bulk?eligible.slice(0,-1).map(line=>line.id):row.preceding.map(line=>line.id);
     if(JSON.stringify(body.confirmedPreceding ?? [])!==JSON.stringify(preceding)) {
       throw fail('Confirm the preceding incomplete tasks before continuing.',409);
     }
@@ -554,19 +562,19 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     });
     try { await saveConfirmation({operationId:body.requestId,digest:key,batchId:id,cookDate:batch.cookDate,
       profileVersionId:batch.profileVersionId,snapshotId:batch.snapshotId,employeeId:body.employeeId,
-      recordedAt:clock().toISOString(),directTaskId:row.id,precedingTaskIds:preceding,tasks},calendarRevision); }
+      recordedAt:clock().toISOString(),actor:admin?'administrator':'employee',directTaskId:row.id,precedingTaskIds:preceding,tasks},calendarRevision); }
     catch(error) {
       if(error.status!==409 || (await confirmations.get(body.requestId))?.digest!==key) throw error;
     }
     return employeeProgress(id);
   }
 
-  async function saveEmployeeProgress(id,body) {
-    if(!uuid(body.requestId)||!Number.isSafeInteger(body.employeeId)||body.employeeId<1||
+  async function saveEmployeeProgress(id,body,admin=false) {
+    if((body.markAll===true&&(!admin||body.progress!==100||body.reopen))||!uuid(body.requestId)||!Number.isSafeInteger(body.employeeId)||body.employeeId<1||
         ![0,25,50,75,100].includes(body.progress))throw fail('Select an employee and a progress milestone.');
     if(!await getSql('SELECT id FROM employee_choices WHERE id=? AND active=1',[body.employeeId]))throw fail('Select an active employee.');
-    const key=digest([id,'employee',body]);
-    if(confirmations && body.progress===100 && !body.reopen) return confirmSequence(id,body,key);
+    const key=digest([id,admin?'administrator':'employee',body]);
+    if(confirmations && body.progress===100 && !body.reopen) return confirmSequence(id,body,key,admin);
     const replay=await getSql('SELECT * FROM production_work_reviews WHERE request_id=?',[body.requestId]);
     if(replay) {
       if(replay.digest!==key)throw fail('This request ID has already been used.',409);
@@ -721,6 +729,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     app.post(root+'/allocations/preview',wrap(true,req=>allocationPreview(req.body || {})));
     app.post(root+'/allocations',wrap(true,req=>saveAllocation(req.body || {})));
     if(confirmations) app.get('/admin/checklist-audit-status',wrap(true,()=>confirmations.status()));
+    app.get('/admin/production-progress/:id',wrap(true,req=>employeeProgress(req.params.id,true)));
+    app.post('/admin/production-progress/:id',wrap(true,req=>saveEmployeeProgress(req.params.id,req.body||{},true)));
     app.get('/production-progress/:id',wrap(false,req=>employeeProgress(req.params.id)));
     app.post('/production-progress/:id',wrap(false,req=>saveEmployeeProgress(req.params.id,req.body||{})));
     app.get('/production-scheduled-work',wrap(false,req=>{

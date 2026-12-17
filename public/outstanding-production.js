@@ -188,6 +188,7 @@ window.OutstandingProduction=(()=>{
       const section=details('Manufacturing Progress');
       section.append(ProductionProgress.render(model.progress));container.append(section);
     }
+    globalThis.ProductionProgress?.admin(container,batch.id).open();
     const forecasts=details('Forecast and Review History');
     forecasts.append(list(model.history.map((row,index)=>'Revision '+row.revision+(index===model.history.length-1?' · Original':'')+' · '+
       hours(row.estimate.totalLaborSeconds==null?null:row.estimate.totalLaborSeconds/3600)+' · '+row.purpose)),

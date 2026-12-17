@@ -101,11 +101,14 @@ window.ProductionProgress=(()=>{
       }catch(error){message.textContent=error.message;}
     });
   }
-  function employee(parent,employee,target,checklistBatch) {
+  function employee(parent,employee,target,checklistBatch,admin=false,readOnly=false,onLoaded) {
     const box=detail('Production Checklist'),content=el('div');
     const dailyLink=el("a","Open Today’s Production for calendar checklists");
     dailyLink.href="#section=daily";
-    box.append(content,dailyLink);parent.append(box);
+    box.append(content);
+    if(!admin)box.append(dailyLink);
+    parent.append(box);
+    if(admin)box.addEventListener('click',event=>event.stopPropagation());
     const confirmation=el('dialog');
     confirmation.setAttribute('aria-label','Confirm production tasks');
     parent.append(confirmation);
@@ -113,26 +116,67 @@ window.ProductionProgress=(()=>{
     async function load() {
       const token=++sequence,id=checklistBatch();
       if(!box.open)return;
+      const selected=employee?.value;
       content.textContent=id?'Loading manufacturing requirements…':'Choose a production batch.';
       if(!id)return;
       try {
-        const model=await json('/production-progress/'+id);
+        const url=(admin?'/admin':'')+'/production-progress/'+id;
+        const model=await json(url,null,admin);
         if(sequence!==token)return;
         content.replaceChildren(el('p',model.product+' · '+model.cookDate));
+        onLoaded?.(model);
+        if(admin) {
+          content.append(el('p','Batch '+model.id+' · Quantity '+(model.quantity??'Unavailable')+' '+(model.basis||'')+
+            ' · '+words(model.progress?.classification||(model.closed?'Closed':'Active'))));
+          if(model.progress)content.append(render(model.progress,{detailed:false}));
+          if(!readOnly) {
+            employee=field(content,'Confirmation employee',null,[['','Choose employee'],...model.people.map(person=>[person.id,person.name])]);
+            employee.value=selected||'';
+            employee.onchange=load;
+          }
+          const names=new Map(model.people.map(person=>[person.id,person.name]));
+          const history=detail('Confirmation and Correction History');
+          history.append(list([
+            ...model.audit.map(record=>new Date(record.recordedAt).toLocaleString()+' · '+(names.get(record.employeeId)||'Employee '+record.employeeId)+
+              ' · '+words(record.actor||'employee')+' · '+record.tasks.map(task=>task.name).join(', ')),
+            ...model.reviews.map(record=>new Date(record.recordedAt).toLocaleString()+' · '+words(record.status)+' · '+record.reason)
+          ]));
+          content.append(history);
+          const required=model.rows.filter(step=>step.designation==='required'&&step.editable&&
+            ['ready','pending'].includes(step.sequenceStatus)&&step.checklistKey!=='finalCountEnteredMetrc');
+          if(employee?.value&&required.length) {
+            const notice=el('p');notice.setAttribute('role','status');
+            content.append(button('Mark All Complete',()=>{
+              const last=required.at(-1);
+              const feedback=el('p');feedback.setAttribute('role','status');
+              confirmation.replaceChildren(el('h3','Confirm remaining manufacturing tasks'),
+                el('p','Only the listed manufacturing tasks will be confirmed. Regulatory milestones and batch closure are separate.'),
+                list(required.map(step=>step.name)),feedback,
+                button('Confirm All Required Tasks',async()=>{
+                  await json(url,{employeeId:Number(employee.value),requirementId:last.id,revision:last.revision,
+                    calendarRevision:model.calendarRevision,sequenceRevision:model.sequenceRevision,
+                    confirmedPreceding:required.slice(0,-1).map(step=>step.id),requestId:crypto.randomUUID(),progress:100,markAll:true},true);
+                  confirmation.close();
+                  await load();
+                },feedback),button('Cancel',()=>confirmation.close(),feedback));
+              confirmation.showModal();
+            },notice),notice);
+          }
+        }
         if(!model.rows.length)content.append(el('p','No manufacturing requirements are available.'));
         for(const step of model.rows) {
           const state=words(step.sequenceStatus);
           const row=detail(step.phase+' · '+step.name+' · '+state[0].toUpperCase()+state.slice(1)),message=el('p');
           row.append(message);content.append(row);
-          if(!step.editable||!employee.value)continue;
+          if(readOnly||!step.editable||!employee?.value)continue;
           const persist=(progress,reopen=false,confirmedPreceding=[])=>async()=>{
-            await json('/production-progress/'+id,{employeeId:Number(employee.value),requirementId:step.id,
+            await json(url,{employeeId:Number(employee.value),requirementId:step.id,
               revision:step.revision,calendarRevision:model.calendarRevision,sequenceRevision:model.sequenceRevision,
-              confirmedPreceding,requestId:crypto.randomUUID(),progress,reopen});
+              confirmedPreceding,requestId:crypto.randomUUID(),progress,reopen},admin);
             await load();
           };
           if(step.status==='completed') {
-            if(step.checklistKey)row.append(button('Correct Checklist Completion',persist(0,true),message));
+            if(step.checklistKey&&!admin)row.append(button('Correct Checklist Completion',persist(0,true),message));
             continue;
           }
           const progress=field(row,'Approximate progress','select',[[0,'Not started'],[25,'About 25%'],[50,'About 50%'],[75,'About 75%']]);
@@ -155,9 +199,10 @@ window.ProductionProgress=(()=>{
         }
       }catch(error){if(sequence===token)content.textContent=error.message;}
     }
-    box.addEventListener('toggle',load);target.addEventListener('change',load);
-    return { refresh: load, open() { box.open = true; box.querySelector('summary').focus(); } };
+    box.addEventListener('toggle',load);target?.addEventListener('change',load);
+    return { box, refresh: load, open() { box.open = true; box.querySelector('summary').focus(); } };
   }
+  function admin(parent,id,{readOnly=false,onLoaded}={}) { return employee(parent,null,null,()=>id,true,readOnly,onLoaded); }
   function planning(parent,from,to) {
     const box=detail('Remaining Work and Future Allocations');parent.append(box);
     box.addEventListener('toggle',async()=>{
@@ -333,5 +378,5 @@ window.ProductionProgress=(()=>{
     notice.before(el('p','Reporting uses the current scheduled cook date in Central Time.'));
     await load();
   }
-  return {render,card,employee,planning,performance,summary,hours,pct};
+  return {render,card,employee,admin,planning,performance,summary,hours,pct};
 })();

@@ -1093,6 +1093,7 @@ function appendBatchDetail(container, batch) {
   units.textContent = batch.units ? `${batch.units} units` : "Units not set";
   item.appendChild(units);
 
+  appendActiveProductionChecklist(item,batch,true);
   window.ProductionEvidence?.appendProgress(item, batch, true);
   globalThis.ProductionCardForecasts?.append(item,batch);
   container.appendChild(item);
@@ -4739,7 +4740,7 @@ function renderDailyWorkingBatches(batches) {
     window.ProductionEvidence?.appendProgress(card, batch, true);
     globalThis.ProductionCardForecasts?.chip(card,batch);
     globalThis.ProductionCardForecasts?.append(card,batch);
-    appendDailyBatchCompletion(card, batch);
+    appendActiveProductionChecklist(card,batch);
     container.appendChild(card);
   });
   globalThis.ProductionCardForecasts?.cards(container);
@@ -4814,84 +4815,70 @@ function createBatchTrackerCard(batch, completed) {
   progressRow.appendChild(status);
   card.appendChild(progressRow);
 
-  const controls = document.createElement("div");
-  controls.className = "batch-tracker-controls";
-  const checkAllButton = document.createElement("button");
-  checkAllButton.type = "button";
-  checkAllButton.textContent = "Check All";
-  checkAllButton.disabled = progress.completed === progress.total;
-  checkAllButton.addEventListener("click", () => {
-    const checklist = Object.fromEntries(batchChecklistItems.map(check => [check.key, true]));
-    updateBatchTrackerChecklist(batch, checklist);
-  });
-  controls.appendChild(checkAllButton);
-  card.appendChild(controls);
-
   const checklist = document.createElement("ul");
-  checklist.className = "batch-tracker-checklist";
-  batchChecklistItems.forEach(check => {
-    const line = document.createElement("li");
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = Boolean(batch.checklist && batch.checklist[check.key]);
-    input.addEventListener("change", () => {
-      updateBatchTrackerChecklist(batch, {
-        ...(batch.checklist || {}),
-        [check.key]: input.checked
-      });
-    });
-
-    label.appendChild(input);
-    label.append(document.createTextNode(check.label));
-    line.appendChild(label);
-    checklist.appendChild(line);
-  });
+  for(const check of batchChecklistItems) {
+    const row=document.createElement("li");
+    row.textContent=check.label+(batch.checklist?.[check.key]?" · Complete":" · Open");
+    checklist.append(row);
+  }
   card.appendChild(checklist);
-
+  if(batch.batch_id) window.ProductionProgress?.admin(card,batch.batch_id,{readOnly:true});
   return card;
 }
 
-async function updateBatchTrackerChecklist(batch, nextChecklist) {
-  const scheduleRes = await fetch(`/schedule?from=${batch.scheduleDate}&to=${batch.scheduleDate}`);
-
-  if (!scheduleRes.ok) {
-    showMessage("Could not load the calendar day for this batch.", "error");
-    await loadBatchTracker();
-    return;
-  }
-
-  const rows = await scheduleRes.json();
-  const row = rows.find(item => item.schedule_date === batch.scheduleDate);
-  const payload = parseSchedulePayload(row && row.tasks);
-  const batchList = batch.batchType === "hijnx" ? payload.batchHijnx : payload.batchSb;
-  const currentBatch = batchList[batch.batchIndex];
-
-  if (!currentBatch) {
-    showMessage("That batch is no longer on the calendar.", "error");
-    await loadBatchTracker();
-    return;
-  }
-
-  currentBatch.checklist = Object.fromEntries(
-    batchChecklistItems.map(check => [check.key, Boolean(nextChecklist[check.key])])
-  );
-
-  const saveRes = await adminFetch(`/admin/schedule/${batch.scheduleDate}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tasks: JSON.stringify(payload), base_revision: row ? row.revision : "missing" })
-  });
-
-  if (!saveRes.ok) {
-    const text = await saveRes.text();
-    showMessage("Batch update failed: " + text, "error");
-    await loadBatchTracker();
-    return;
-  }
-
-  showMessage("Batch progress updated.", "success");
-  await loadBatchTracker();
+function appendActiveProductionChecklist(card,batch,open=false) {
+  const legacy=document.createElement("details");
+  const heading=document.createElement("summary");
+  heading.textContent="Calendar and Regulatory Milestones";
+  legacy.append(heading);
+  const fields=document.createElement("div");
+  legacy.append(fields);
+  const status=document.createElement("p");
+  status.setAttribute("role","status");
+  legacy.append(status);
+  const render=linked=>{
+    fields.replaceChildren();
+    for(const check of batchChecklistItems) {
+      if(linked.has(check.key))continue;
+      const label=document.createElement("label");
+      const input=document.createElement("input");
+      input.type="checkbox";
+      input.checked=Boolean(batch.checklist?.[check.key]);
+      label.append(input,document.createTextNode(check.label));
+      fields.append(label);
+      input.onchange=async()=>{
+        input.disabled=true;
+        try {
+          const response=await fetch("/schedule/batch-checklist",{method:"PUT",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({sourceDate:batch.scheduleDate,base_revision:batch.revision,batch_id:batch.batch_id,
+              batchType:batch.batchType,batchIndex:batch.batchIndex,item:batch.item,key:check.key,completed:input.checked,manual:true})});
+          if(!response.ok)throw new Error(await response.text());
+          await loadDailyReport(batch.batch_id);
+        } catch(error) {
+          input.checked=!input.checked;
+          status.textContent=error.message;
+        } finally {input.disabled=false;}
+      };
+    }
+  };
+  const compatibility=document.createElement("div");
+  const renderLegacyCompletion=()=>{
+    if(compatibility.childElementCount)return;
+    appendDailyBatchCompletion(compatibility,batch);
+  };
+  const current=batch.batch_id&&window.ProductionProgress?.admin(card,batch.batch_id,{onLoaded:model=>{
+    render(new Set(model.rows.map(row=>row.checklistKey).filter(Boolean)));
+    if(!model.rows.length)renderLegacyCompletion();
+    else compatibility.replaceChildren();
+  }});
+  if(current) {
+    fields.textContent="Open the Production Checklist to identify any reviewed calendar links.";
+    legacy.addEventListener("toggle",()=>{if(legacy.open)current.open();});
+    if(open)current.open();
+  } else {render(new Set());renderLegacyCompletion();}
+  legacy.append(compatibility);
+  legacy.addEventListener("click",event=>event.stopPropagation());
+  card.append(legacy);
 }
 
 function formatBatchTrackerDayHeading(isoDate) {
@@ -4945,12 +4932,14 @@ async function loadBatchTracker() {
   const scheduleRes = await fetch(`/schedule?from=${from}&to=${to}`);
 
   if (!scheduleRes.ok) {
-    showMessage("Could not load batch tracker.", "error");
+    showMessage("Could not load production completion history.", "error");
     return;
   }
 
   const rows = await scheduleRes.json();
-  const batches = getBatchesFromScheduleRows(rows);
+  const search=document.getElementById("completionHistorySearch").value.trim().toLowerCase();
+  const batches = getBatchesFromScheduleRows(rows).filter(batch=>[batch.item,batch.batch_id,batch.scheduleDate,batch.label]
+    .some(value=>String(value||"").toLowerCase().includes(search)));
   const workingBatches = batches
     .filter(batch => {
       const progress = getBatchProgress(batch);

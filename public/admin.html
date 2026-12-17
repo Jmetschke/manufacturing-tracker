@@ -2237,7 +2237,7 @@
 <details>
   <summary>History &amp; Tools</summary>
   <div class="admin-tabs">
-    <button class="admin-tab-button" type="button" data-section="batches">Batch Checklist History</button>
+    <button class="admin-tab-button" type="button" data-section="batches">Production Completion History</button>
   </div>
 </details>
 <details class="app-connected">
@@ -2555,11 +2555,15 @@
 
 <section id="batchTrackerPanel" class="admin-panel">
   <div class="daily-report-header">
-    <h3>Batch Tracker</h3>
+    <h3>Production Completion History</h3>
     <button type="button" onclick="loadBatchTracker()">Refresh</button>
   </div>
+  <form onsubmit="event.preventDefault(); loadBatchTracker()">
+    <label>Product, batch ID or cook date <input type="search" id="completionHistorySearch"></label>
+    <button type="submit">Search</button>
+  </form>
   <section class="batch-tracker-section">
-    <h3>Working Batches</h3>
+    <h3>Open Calendar Milestones</h3>
     <div id="batchTrackerWorking" class="batch-tracker-list"></div>
   </section>
   <section class="batch-tracker-section">
