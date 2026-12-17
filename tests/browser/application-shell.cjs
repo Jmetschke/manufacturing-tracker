@@ -477,6 +477,11 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await mobile.request.post("/access", { data: { code: employeeCode } });
   assert.equal((await mobile.request.get("/admin/shared-schedule")).status(), 403);
   assert.equal((await mobile.request.get("/admin/operations-overview/production")).status(), 403);
+  const dailyLabor = await (await mobile.request.get("/daily-labor-overview")).json();
+  assert.equal(dailyLabor.location, location);
+  assert.equal(typeof dailyLabor.neededHours, "number");
+  assert.equal(Object.hasOwn(dailyLabor, "workers"), false);
+  assert.equal((await mobile.request.post("/daily-labor-overview", { data: {} })).status(), 404);
   assert.equal((await mobile.request.get("/ADMIN.HTML")).status(), 403);
   assert.equal((await mobile.request.get("/%61dmin.html")).status(), 403);
   const phone = await mobile.newPage();
@@ -484,13 +489,13 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await phone.goto("/");
   await phone.locator(".app-heading-brand strong").waitFor();
   assert.equal(await phone.locator(".app-heading-brand strong").textContent(), expected);
-  assert.equal(await phone.locator("[data-section]").count(), 11);
+  assert.equal(await phone.locator("[data-section]").count(), 12);
   assert.equal(await phone.locator("#appNavigation").isVisible(), false);
   await phone.getByRole("button", { name: "Menu", exact: true }).click();
-  assert.equal(await phone.locator("dialog").evaluate(el => el.open), true);
+  assert.equal(await phone.locator(".app-nav-dialog").evaluate(el => el.open), true);
   await phone.screenshot({ path: path.join(artifacts, location + "-mobile-menu.png") });
   await phone.keyboard.press("Escape");
-  await phone.locator("dialog").waitFor({ state: "hidden" });
+  await phone.locator(".app-nav-dialog").waitFor({ state: "hidden" });
   assert.equal(await phone.locator(".app-menu-button").evaluate(el => document.activeElement === el), true);
   await phone.screenshot({ path: path.join(artifacts, location + "-mobile.png") });
 
@@ -624,7 +629,7 @@ async function verify(browser, fixture, location, mode, artifacts) {
     await recordDetailedTimer(phone, false);
   }
   for (const [section, panel] of Object.entries({
-    daily: "dailyTab", schedule: "scheduleTab", ordered: "orderedTab", storage: "storagePanel",
+    daily: "dailyTab", dailyLaborOverview: "dailyLaborOverviewTab", schedule: "scheduleTab", ordered: "orderedTab", storage: "storagePanel",
     bulkInventory: "bulkInventoryPanel", activeSkus: "activeSkusTab", deliveryAssignments: "deliveryAssignmentsPanel",
     ...(location === "IL" ? {} : { calculator: "calculatorTab" }), phCalculator: "phCalculatorTab"
   })) {

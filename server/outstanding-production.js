@@ -613,6 +613,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       if(allocation.work_date!==day || (employee && allocation.employee_id!=null && allocation.employee_id!==employeeId)) continue;
       published.push({id:allocation.allocation_id,batchId:batch.id,itemId:batch.itemId,product:batch.name,cookDate:batch.cookDate,workDate:day,
         requirementId:req.id,requirement:req.name,phase:req.phase,status:req.status,hours:allocation.minutes/60,
+        quantity:batch.quantity,batchNumber:batch.number,
+        sharedWithOtherDates:req.allocations.some(row=>row.work_date!==day),
         employee:names.get(allocation.employee_id) || (allocation.employee_id?'Unresolved employee':null),
         warning:!employee && (req.needsReconciliation||batch.forecastStatus==='stale')?'Forecast reconciliation required':null});
     }
@@ -624,6 +626,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       return {...row,cookDate:model?.schedule.pending?null:row.cookDate,overdue:step?.overdue??false,planning:!model?null:{
         cookDate:model.schedule.cookDate,originalCookDate:model.schedule.originalCookDate,pending:model.schedule.pending,
         finalizedSeconds:model.expected.actualSeconds,expectedFraction:model.expected.laborFraction,
+        confirmed:model.confirmed,
         remainingSeconds:step?.remaining.uncertain?null:step?.remaining.seconds??null,
         warning:step?.remaining.uncertain||!model.currentForecast||model.scopeChanges?'Some forecast or progress information needs review.':null}};
     });

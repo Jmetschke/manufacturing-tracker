@@ -337,6 +337,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         } else unassigned+=amount;
       }
       const replacements = new Set();
+      const creditedAllocations = [], creditedLegacy=[];
       for (const entry of dayAllocations) {
         const planned = byBatch.get(entry.batch_id), amount = entry.minutes/60;
         const line = planned?.estimate?.rows.find(row=>row.id===entry.requirement_id);
@@ -347,6 +348,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         else {
           creditedForecast += amount;
           credit(amount,entry.employee_id,line?.phase);
+          creditedAllocations.push(entry.allocation_id);
         }
         if (!planned || planned.stale || planned.snapshotId!==entry.snapshot_id) warn('Scheduled allocation references an unavailable, stale, or superseded forecast.');
         if (line?.laborSeconds == null) warn('An allocated requirement has incomplete forecast demand.');
@@ -368,6 +370,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
           continue;
         }
         for (const item of entry.assignments) credit(item.hours,item.employeeId,null,Boolean(item.name));
+        creditedLegacy.push({name:entry.name,hours:entry.hours,batchId:entry.batchId,unresolved:entry.unresolved});
       }
 
       const cooks = catalog.filter(row=>(projectedCookDates.get(row.id)||row.date)===day);
@@ -432,7 +435,8 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
         available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
-        scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,cooks:cooks.map(({estimate,...cook})=>cook)};
+        scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedLegacy,
+        cooks:cooks.map(({estimate,...cook})=>cook)};
     });
     const complete=results.every(row=>row.capacity.complete);
     const available=results.some(row=>row.available!=null) ? results.reduce((sum,row)=>sum+(row.available??0),0) : null;

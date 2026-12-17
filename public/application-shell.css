@@ -165,3 +165,20 @@ body:not([data-app-location="IL"]) [data-il-only] {
   padding: 8px 12px;
   font-weight: 700;
 }
+
+#dailyLaborOverviewTab section {
+  margin-block: 1rem;
+  padding: 1rem;
+  border: 1px solid #d6dfe9;
+  border-radius: 8px;
+}
+
+#dailyLaborOverviewTab dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .5rem 1rem;
+  max-width: 40rem;
+}
+
+#dailyLaborOverviewTab dd { margin: 0; font-weight: 700; }
+#dailyLaborOverviewTab meter { width: min(100%, 24rem); }

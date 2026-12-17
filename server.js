@@ -6053,6 +6053,18 @@ app.get("/admin/shared-schedule",async (req,res)=>{
   catch {res.status(503).json({message:"Shared schedule status unavailable"});}
 });
 
+const dailyLaborOverview=require("./server/daily-labor-overview")({
+  capacity:productionCapacity,outstanding:outstandingProduction,labor:productionLabor,location:identity?.code ?? null
+});
+app.get("/daily-labor-overview",async (_req,res)=>{
+  res.set("Cache-Control","no-store");
+  try { res.json(await dailyLaborOverview()); }
+  catch(error) {
+    console.error("Daily labor overview unavailable:",error.message);
+    res.status(503).json({message:"Daily labor overview is temporarily unavailable."});
+  }
+});
+
 app.get("/admin/operations-overview/:section", async (req, res) => {
   if (!requireAdminAccessRoute(req, res)) return;
   res.set("Cache-Control", "no-store");

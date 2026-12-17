@@ -2075,6 +2075,8 @@ function showTab(tabName) {
   phCalculatorTab.classList.toggle("active", tabName === "phCalculator");
   scheduleTab.classList.toggle("active", tabName === "schedule");
   dailyTab.classList.toggle("active", tabName === "daily");
+  document.getElementById("dailyLaborOverviewTab").classList.toggle("active", tabName === "dailyLaborOverview");
+  window.DailyLaborOverview?.open(tabName === "dailyLaborOverview");
   orderedTab.classList.toggle("active", tabName === "ordered");
   activeSkusTab.classList.toggle("active", tabName === "activeSkus");
 

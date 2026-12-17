@@ -23,6 +23,7 @@ async function verify(directory,location,mode,browser) {
   const worker=employee?.request ?? await request.newContext({baseURL:fixture.baseURL});
   const login=(client,role)=>client.post('/access',{data:{code:'synthetic-stage1-'+role}}).then(read);
   try {
+    assert.equal((await worker.get('/daily-labor-overview')).status(),401);
     await login(admin,'admin');await login(worker,'employee');
     await configureChecklist(admin,{sequence:true});
     const [person]=await read(await worker.get('/production-labor/roster'));
@@ -74,6 +75,11 @@ async function verify(directory,location,mode,browser) {
     assert.equal(model.progress.expected.actualSeconds,null);
     assert.equal(model.progress.requirements.find(row=>row.id===direct.id).remaining.seconds,0);
     assert.equal(model.batch.requirements.find(row=>row.id===direct.id).completion.confirmation,'direct');
+    const employeeLabor=await read(await worker.get('/daily-labor-overview'));
+    const capacity=await read(await admin.get('/admin/operations-overview/capacity'));
+    assert.equal(employeeLabor.neededHours,capacity.data.scheduled);
+    assert.equal(employeeLabor.availableHours,capacity.data.available);
+    assert.equal(employeeLabor.cooks.find(row=>row.id===id).confirmed.count,2);
     const authority=new DatabaseSync(mode==='split'?fixture.shared:fixture.primary,{timeout:5000});
     const receipt=authority.prepare('SELECT payload FROM production_checklist_receipts').get();
     authority.close();
