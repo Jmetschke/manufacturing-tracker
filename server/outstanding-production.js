@@ -617,6 +617,25 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return employeeProgress(id);
   }
 
+  async function dailyWork() {
+    const today=centralDay(clock());
+    const rows=(await catalog()).filter(batch=>!batch.missingCalendar&&!batch.duplicate&&!batch.historical&&
+      (batch.cookDate<=today||batch.requirements.some(req=>req.allocations.some(row=>row.work_date===today))));
+    const summaries=await progressSummaries(rows.filter(batch=>!batch.closed));
+    return {today,batches:rows.map(batch=>{
+      const required=batch.requirements.filter(req=>req.designation==='required'&&
+        !['not_applicable','cancelled'].includes(req.status));
+      const assigned=batch.requirements.filter(req=>workState.outstanding(req)&&req.allocations.some(row=>row.work_date===today));
+      const next=required.find(workState.outstanding);
+      return {id:batch.id,priority:batch.priority,closed:batch.closed,started:workState.started(batch,summaries.get(batch.id)),
+        modern:batch.requirements.some(req=>req.measurementScope)&&batch.forecastStatus!=='stale',
+        coveredTaskIds:[...new Set(batch.requirements.flatMap(req=>req.allocations.map(row=>row.legacy_task_id).filter(Boolean)))],
+        oldestWork:required.filter(workState.outstanding).flatMap(req=>req.allocations.map(row=>row.work_date)).sort()[0]||batch.cookDate,
+        assigned:assigned.map(req=>req.name),complete:required.filter(req=>req.status==='completed').length,
+        total:required.length,next:next?.name??null};
+    })};
+  }
+
   async function calendarWork(query) {
     const from=date(query.from,false),to=date(query.to,false);
     if(to<from||Date.parse(to)-Date.parse(from)>42*86400000)throw fail('Choose up to six weeks.');
@@ -748,6 +767,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     app.post('/admin/production-progress/:id',wrap(true,req=>saveEmployeeProgress(req.params.id,req.body||{},true)));
     app.get('/production-progress/:id',wrap(false,req=>employeeProgress(req.params.id)));
     app.post('/production-progress/:id',wrap(false,req=>saveEmployeeProgress(req.params.id,req.body||{})));
+    app.get('/production-daily-work',wrap(false,dailyWork));
     app.get('/production-scheduled-work',wrap(false,req=>{
       const employee=Number(req.query.employee);
       if(req.query.employee && (!Number.isSafeInteger(employee)||employee<1)) throw fail('Choose an employee.');

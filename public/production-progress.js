@@ -101,7 +101,7 @@ window.ProductionProgress=(()=>{
       }catch(error){message.textContent=error.message;}
     });
   }
-  function employee(parent,employee,target,checklistBatch,admin=false,readOnly=false,onLoaded) {
+  function employee(parent,employee,target,checklistBatch,admin=false,readOnly=false,onLoaded,onSaved) {
     const box=detail('Production Checklist'),content=el('div');
     const dailyLink=el("a","Open Today’s Production for calendar checklists");
     dailyLink.href="#section=daily";
@@ -174,6 +174,7 @@ window.ProductionProgress=(()=>{
               revision:step.revision,calendarRevision:model.calendarRevision,sequenceRevision:model.sequenceRevision,
               confirmedPreceding,requestId:crypto.randomUUID(),progress,reopen},admin);
             await load();
+            await onSaved?.();
           };
           if(step.status==='completed') {
             if(step.checklistKey&&!admin)row.append(button('Correct Checklist Completion',persist(0,true),message));

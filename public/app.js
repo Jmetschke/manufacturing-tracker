@@ -1334,71 +1334,95 @@ function getBatchesFromScheduleRows(rows) {
   });
 }
 
-function renderDailyWorkingBatches(batches) {
-  dailyMetrcBatches = [];
-  const working = batches.filter(isBatchInProgress);
-  const completed = batches.filter(batch => !isBatchInProgress(batch));
-  document.getElementById("dailyCompletedBatchCount").textContent = `Completed Batches (${completed.length})`;
-  [["dailyWorkingBatches", working, "No working batches."],
-    ["dailyCompletedBatches", completed, "No completed batches."]].forEach(([id, list, emptyText]) => {
-    const container = document.getElementById(id);
-    container.replaceChildren();
-    if (!list.length) {
-      container.appendChild(createFocusEmpty(emptyText));
-      return;
-    }
-    list.forEach(batch => container.appendChild(createDailyBatchTrackerCard(batch)));
+let dailyBatchStatusPending = false;
+let dailyChecklistEmployee="";
+
+function renderDailyWorkingBatches(batches,models,today,employee) {
+  dailyMetrcBatches=[];
+  const compare=(a,b)=>(models.get(a.batch_id)?.priority||a.priority||2)-(models.get(b.batch_id)?.priority||b.priority||2)||
+    (models.get(a.batch_id)?.oldestWork||a.scheduleDate).localeCompare(models.get(b.batch_id)?.oldestWork||b.scheduleDate)||a.batchIndex-b.batchIndex||a.batchType.localeCompare(b.batchType);
+  const ordered=batches.slice().sort(compare).filter(batch=>{
+    const model=models.get(batch.batch_id);
+    return batch.scheduleDate===today||model?.assigned.length||model?.started||
+      (!model?.modern&&batch.scheduleDate<today&&getBatchProgress(batch).completed>0);
   });
+  const done=batch=>models.get(batch.batch_id)?.modern?models.get(batch.batch_id).closed:!isBatchInProgress(batch);
+  const completed=ordered.filter(done);
+  document.getElementById("dailyCompletedBatchCount").textContent='Completed Batches ('+completed.length+')';
+  for(const [id,list] of [["dailyWorkingBatches",ordered.filter(batch=>!done(batch))],["dailyCompletedBatches",completed]]) {
+    const container=document.getElementById(id);
+    container.replaceChildren(...list.map(batch=>createDailyBatchTrackerCard(batch,models.get(batch.batch_id),today,employee)));
+    if(!list.length)container.append(createFocusEmpty(id==="dailyWorkingBatches"?"No production work to show.":"No completed batches."));
+  }
 }
 
-let dailyBatchStatusPending = false;
-let dailyReportBatchRows = [];
-function createDailyBatchTrackerCard(batch) {
-  const card = document.createElement("article");
-  card.className = "daily-working-batch daily-batch-tracker";
-  appendBatchPriority(card, batch);
-  const title = document.createElement("h4");
-  title.textContent = `${batch.label}: ${batch.item}`;
-  const meta = document.createElement("p");
-  meta.textContent = `Scheduled: ${formatDisplayDate(batch.scheduleDate)} · ${batch.units || "Unspecified"} units`;
-  const progress = getBatchProgress(batch);
-  const summary = document.createElement("p");
-  summary.textContent = `${progress.completed} of ${progress.total} steps complete (${progress.percent}%) — ${getBatchStatusText(batch)}`;
-  card.append(title, meta, summary);
-  if (!batch.batch_id) {
-    const notice = document.createElement("p");
-    notice.textContent = "This batch can use the checklist. Batch-linked Production Tracking requires a permanent batch ID.";
-    card.appendChild(notice);
+function createDailyBatchTrackerCard(batch,model,today,employee) {
+  const card=document.createElement("article");
+  card.className="daily-batch-tracker production-worklist-card";
+  const title=document.createElement("h4");
+  title.textContent=batch.item;
+  const meta=document.createElement("p");
+  const priority=["","High priority","Normal priority","Low priority"][model?.priority||batch.priority||2];
+  const schedule=batch.scheduleDate===today?"Scheduled today":model?.assigned.length?"Assigned today · Cook "+formatDisplayDate(batch.scheduleDate):
+    "Carryover · Cook "+formatDisplayDate(batch.scheduleDate);
+  meta.textContent=[batch.label,'Batch '+(batch.batchIndex+1),batch.units?batch.units+' units':'Quantity unavailable',priority,schedule].join(' · ');
+  const summary=document.createElement("p");
+  const counter=document.createElement("progress");
+  counter.setAttribute("aria-label","Required task count");
+  const setSummary=(complete,total,next)=>{
+    summary.textContent=total?complete+' of '+total+' required tasks complete'+(next?' · Next: '+next:''):'No applicable requirements available.';
+    counter.hidden=!total;counter.max=total||1;counter.value=complete;
+  };
+  if(model?.modern)setSummary(model.complete,model.total,model.next);
+  else {
+    const legacy=getBatchProgress(batch);
+    summary.textContent=legacy.completed+' of '+legacy.total+' calendar milestones complete';
+    counter.hidden=true;
   }
-  appendBatchMetrc(card, batch);
-  appendBatchNotes(card, batch);
-  const status = document.createElement("p");
-  status.setAttribute("role", "status");
-  const list = document.createElement("div");
-  list.className = "daily-batch-checklist";
-  batchChecklistItems.forEach(check => {
-    const label = document.createElement("label");
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = Boolean(batch.checklist?.[check.key]);
-    const text = document.createElement("span");
-    text.textContent = `${check.label} — ${input.checked ? "Complete" : "Not complete"}`;
-    input.addEventListener("change", () => saveDailyBatchStep(batch, check.key, input, status));
-    label.append(input, text);
-    list.appendChild(label);
-  });
-  card.append(list, status);
-  window.ProductionEvidence?.appendProgress(card, batch);
-  if (isBatchInProgress(batch)) {
-    const complete = document.createElement("button");
-    complete.type = "button";
-    complete.textContent = "All tasks completed";
-    complete.addEventListener("click", () => {
-      if (!confirm(`Mark all tasks and checklist steps complete for ${batch.item}? This includes the final count entered in Metrc.`)) return;
-      saveDailyBatchStep(batch, null, { checked: true }, status);
-    });
-    card.appendChild(complete);
+  card.append(title,meta,summary,counter);
+  if(model?.assigned.length) {
+    const assigned=document.createElement("p");
+    assigned.textContent='Assigned today: '+model.assigned.join(', ');
+    card.append(assigned);
   }
+  const details=document.createElement("details");
+  const label=document.createElement("summary");
+  label.textContent="Batch Details";
+  details.append(label);
+  appendBatchMetrc(details,batch);
+  appendBatchPriority(details,batch);
+  appendBatchNotes(details,batch);
+  const status=document.createElement("p"),list=document.createElement("div");
+  status.setAttribute("role","status");
+  list.className="daily-batch-checklist";
+  const legacy=linked=>{
+    list.replaceChildren();
+    for(const check of batchChecklistItems) {
+      if(linked.has(check.key))continue;
+      const label=document.createElement("label"),input=document.createElement("input");
+      input.type="checkbox";input.checked=Boolean(batch.checklist?.[check.key]);
+      label.append(input,document.createTextNode(check.label));
+      input.addEventListener("change",()=>saveDailyBatchStep(batch,check.key,input,status));
+      list.appendChild(label);
+    }
+  };
+  if(model?.modern) {
+    const checklist=window.ProductionProgress?.employee(card,employee,employee,()=>batch.batch_id,false,false,view=>{
+      legacy(new Set(view.rows.map(row=>row.checklistKey).filter(Boolean)));
+      const relevant=view.rows.filter(row=>row.designation==='required'&&!['cancelled','not_applicable'].includes(row.status));
+      setSummary(relevant.filter(row=>row.status==='completed').length,relevant.length,relevant.find(row=>['ready','pending'].includes(row.sequenceStatus))?.name);
+    },()=>{if(counter.max===counter.value)return loadDailyReport();});
+    if(checklist) {
+      checklist.box.querySelector("summary").textContent="View Checklist";
+      details.addEventListener("toggle",()=>{if(details.open&&!list.children.length)checklist.open();});
+    }
+  } else {
+    legacy(new Set());
+    if(isBatchInProgress(batch))appendDailyBatchCompletion(details,batch);
+  }
+  details.append(list,status);
+  window.ProductionEvidence?.appendProgress(details,batch);
+  card.append(details);
   return card;
 }
 
@@ -1418,8 +1442,7 @@ async function saveDailyBatchStep(batch, key, input, status) {
     });
     if (!res.ok) throw new Error(await res.text());
     const saved = await res.json();
-    dailyReportBatchRows = dailyReportBatchRows.map(row => row.schedule_date === saved.schedule_date ? saved : row);
-    renderDailyWorkingBatches(getBatchesFromScheduleRows(dailyReportBatchRows));
+    await loadDailyReport();
     if (saved.checklistEvidencePending) alert("The checklist saved. Ask an administrator to review its completion evidence.");
 
   } catch (err) {
@@ -1432,10 +1455,11 @@ async function saveDailyBatchStep(batch, key, input, status) {
 }
 
 async function loadDailyReport() {
-  const today = toIsoDate(new Date());
-  const todayDate = dateOnly(new Date());
-  const from = toIsoDate(addDays(todayDate, -3650));
-  const scheduleRes = await fetch(`/schedule?from=${from}&to=${today}`);
+  const work=await fetch('/production-daily-work').then(response=>response.ok?response.json():null).catch(()=>null);
+  const today=work?.today||toIsoDate(new Date());
+  const todayDate=dateOnly(new Date(today+'T12:00:00'));
+  const from=toIsoDate(addDays(todayDate,-3650)),to=toIsoDate(addDays(todayDate,42));
+  const scheduleRes=await fetch(`/schedule?from=${from}&to=${to}`);
 
   if (!scheduleRes.ok) {
     return;
@@ -1451,36 +1475,27 @@ async function loadDailyReport() {
     testPickups: [],
     processingTasks: []
   };
-  const batches = [
-    ...(scheduleDay.batchHijnx || []).map(batch => ({ label: "Hijnx", ...batch })),
-    ...(scheduleDay.batchSb || []).map(batch => ({ label: "SB", ...batch }))
-  ].filter(isBatchInProgress);
-  dailyReportBatchRows = rows;
-  const workingBatches = getBatchesFromScheduleRows(rows);
-  scheduleDay.tasks = filterDailyIncompleteTasks(scheduleDay.tasks || [], workingBatches);
-  scheduleDay.processingTasks = filterDailyIncompleteTasks(scheduleDay.processingTasks || [], workingBatches);
+  const models=new Map((work?.batches||[]).map(batch=>[batch.id,batch]));
+  const workingBatches=getBatchesFromScheduleRows(rows);
+  const represented=new Set((work?.batches||[]).flatMap(batch=>batch.coveredTaskIds));
+  scheduleDay.tasks=filterDailyIncompleteTasks(scheduleDay.tasks||[],workingBatches).filter(task=>!represented.has(task.batch_task_id));
+  scheduleDay.processingTasks=filterDailyIncompleteTasks(scheduleDay.processingTasks||[],workingBatches).filter(task=>!represented.has(task.batch_task_id));
 
   document.getElementById("dailyReportTitle").textContent = `Today’s Production · ${formatDisplayDate(today)}`;
   closeDailyReportFocus();
-
-  const grid = document.getElementById("dailyReportGrid");
-  grid.innerHTML = "";
-  globalThis.ScheduledProductionWork?.attach(grid,document.querySelector("#productionTracking [data-employee]"));
+  const grid=document.getElementById("dailyReportGrid");
+  grid.replaceChildren();
+  grid.classList.add("employee-daily-compact");
+  const employee=document.createElement("select"),label=document.createElement("label");
+  label.textContent="Checklist employee ";
+  employee.add(new Option("Choose employee",""));
+  const people=await fetch('/production-labor/roster').then(response=>response.ok?response.json():[]).catch(()=>[]);
+  for(const person of people)employee.add(new Option(person.name,person.id));
+  employee.value=dailyChecklistEmployee||document.querySelector("#productionTracking [data-employee]")?.value||"";
+  employee.addEventListener("change",()=>{dailyChecklistEmployee=employee.value;});
+  label.append(employee);grid.append(label);
 
   const cards = [
-    createDailyReportCard({
-      title: "Production Batches",
-      count: batches.length,
-      note: batches.length ? "Tap to review batch details" : "No batches scheduled",
-      className: "batches",
-      onFocus: () => showDailyReportFocus("Production Batches", body => {
-        if (!batches.length) {
-          body.appendChild(createFocusEmpty("No production batches."));
-          return;
-        }
-        batches.forEach(batch => appendBatchDetail(body, batch));
-      })
-    }),
     createDailyReportCard({
       title: "Kitchen Tasks",
       count: countGroupedTasks(scheduleDay.tasks || []),
@@ -1517,7 +1532,7 @@ async function loadDailyReport() {
   ];
 
   cards.forEach(card => grid.appendChild(card));
-  renderDailyWorkingBatches(workingBatches);
+  renderDailyWorkingBatches(workingBatches,models,today,employee);
 }
 
 function renderFocusedScheduleDay(isoDate, scheduleDay, deliveries) {

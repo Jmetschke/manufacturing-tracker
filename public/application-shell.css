@@ -263,3 +263,9 @@ body[data-app-shell] .admin-calendar-grid .admin-batch-item { overflow-wrap: any
   body[data-app-shell] .admin-calendar-grid { grid-template-columns: minmax(0,1fr); }
   .admin-calendar-grid .admin-day-name { display: none; }
 }
+
+.employee-daily-compact { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.employee-daily-compact button { min-height: 2.75rem; padding: .35rem .65rem; }
+.production-worklist-card { display: block; padding: .8rem; min-width: 0; overflow-wrap: anywhere; }
+.production-worklist-card h4 { margin: 0; }
+.production-worklist-card progress { max-width: 100%; }
