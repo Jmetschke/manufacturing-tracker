@@ -182,3 +182,47 @@ body:not([data-app-location="IL"]) [data-il-only] {
 
 #dailyLaborOverviewTab dd { margin: 0; font-weight: 700; }
 #dailyLaborOverviewTab meter { width: min(100%, 24rem); }
+
+/* Let workspace grids respond to the space left by the navigation sidebar. */
+body[data-app-shell] :is(.admin-panel,.tab-panel,.ordered-workspace,.ordered-card,.ordered-section,.item-task-section) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+body[data-app-shell] :is(.ordered-entry-grid,.ordered-status-grid,.item-task-management,.alert-recipient-management) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+}
+body[data-app-shell] :is(.ordered-review-card,.new-item-form,.batch-plan-task) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+body[data-app-shell] .master-task-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+}
+body[data-app-shell] .ordered-review-meta { display: grid; }
+body[data-app-shell] :is(.ordered-review-meta,.delivery-details) {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr));
+  gap: .25rem .75rem;
+}
+body[data-app-shell] :is(.ordered-entry-grid,.ordered-status-grid,.item-task-management,.master-task-row,.ordered-review-card) > * {
+  min-width: 0;
+}
+body[data-app-shell] :is(.admin-panel,.tab-panel,dialog) :is(input,select,textarea,button,img) {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+body[data-app-shell] :is(.master-task-form,.ordered-section-header,.ordered-review-actions) { flex-wrap: wrap; }
+body[data-app-shell] .master-task-average { white-space: normal; }
+body[data-app-shell] :is(.ordered-modal-dialog,.item-task-focus-dialog,dialog) { box-sizing: border-box; overflow-wrap: anywhere; }
+
+@media (max-width: 820px) {
+  body[data-app-shell] :is(.ordered-entry-grid,.ordered-status-grid,.item-task-management,.alert-recipient-management) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+body[data-app-shell] :is(.item-master-import-panel,.task-average-import-panel) {
+  grid-template-columns: minmax(0,1fr);
+}
+body[data-app-shell] :is(.item-master-import-actions,.task-average-import-actions) input[type="file"] {
+  min-width: 0;
+  width: min(100%, 22rem);
+}
