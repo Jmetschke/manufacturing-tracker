@@ -102,7 +102,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const base = row ? json(row) : null;
       if (!scenario || day!==date) return base;
       if (base?.mode==='off') return base;
-      const combined = {mode:base?.mode==='replace' ? 'replace' : 'adjust'};
+      const combined = { ...base, mode:base?.mode==='replace' ? 'replace' : 'adjust' };
       for (const kind of ['shifts','breaks','commitments','absences']) combined[kind]=[...(base?.[kind] || []),...(scenario[kind] || [])];
       return combined;
     };
@@ -115,20 +115,27 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     if (!Array.isArray(employeeIds) || !employeeIds.length || employeeIds.length > 150 ||
       employeeIds.some(id=>!positiveId(id)) || new Set(employeeIds).size!==employeeIds.length) throw fail('Select distinct employees.');
     const day = date(body.date,false), kind = body.kind;
-    if (!['weekly','exception'].includes(kind) || (kind==='exception' && employeeIds.length!==1)) throw fail('Choose a weekly schedule or one daily exception.');
-    const payload = kind === 'weekly' ? weekly(body.payload) : exception(body.payload);
-    const [people,events] = await Promise.all([roster(tx),eventsThrough(addDay(day,7),tx)]);
+    if (!['weekly','exception','absence'].includes(kind) || (kind!=='weekly' && employeeIds.length!==1)) throw fail('Choose a weekly schedule or one employee exception.');
+    const absence = kind === 'absence';
+    if (absence && typeof body.employeeAbsent !== 'boolean') throw fail('Choose whether the employee is absent.');
+    const days = kind === 'weekly' ? daysBetween(day,addDay(day,6)) : absence ? daysBetween(day,body.through || day,366) : [day];
+    const payload = absence ? null : kind === 'weekly' ? weekly(body.payload) : exception(body.payload);
+    const [people,events] = await Promise.all([roster(tx),eventsThrough(addDay(days.at(-1),1),tx)]);
     const selected = employeeIds.map(id=>people.find(person=>person.id===id && person.active));
     if (selected.some(person=>!person)) throw fail('Select active employees.');
-    const edits = employeeIds.map(id => ({
-      employee_id:id,kind,effective_date:day,payload:JSON.stringify(payload),notes:text(body.notes,1000),
-      revision:(events.find(row=>row.employee_id===id && row.kind===kind && row.effective_date===day)?.revision || 0)+1
+    const recordKind = absence ? 'exception' : kind;
+    const edits = employeeIds.flatMap(id => (absence ? days : [day]).map(effective => {
+      const prior = events.find(row=>row.employee_id===id && row.kind===recordKind && row.effective_date===effective);
+      const data = prior ? json(prior) : {mode:'inherit'};
+      if (absence && data.mode === 'off') data.mode = 'inherit';
+      const value = absence ? exception({ ...data, employeeAbsent:body.employeeAbsent, absenceReason:body.absenceReason }) : payload;
+      return { employee_id:id,kind:recordKind,effective_date:effective,payload:JSON.stringify(value),
+        notes:absence ? prior?.notes || '' : text(body.notes,1000),revision:(prior?.revision || 0)+1 };
     }));
     const token = hash([edits,events.filter(row=>employeeIds.includes(row.employee_id))]);
     const keys = new Set(edits.map(row=>key(row.employee_id,row.kind,row.effective_date)));
     const next = [...events.filter(row=>!keys.has(key(row.employee_id,row.kind,row.effective_date))),...edits]
       .sort((a,b)=>b.effective_date.localeCompare(a.effective_date));
-    const days = kind === 'weekly' ? daysBetween(day,addDay(day,6)) : [day];
     return { token,edits,preview:selected.map(person=>{
       const rows = days.map(date=>({date,...views(next,person.id,date)}));
       return { ...person,days:rows,total:rows.every(row=>row.net!=null) ? rows.reduce((sum,row)=>sum+row.net,0) : null };
@@ -418,7 +425,8 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         person.remaining=person.net==null ? null : person.net-person.assigned;
         person.overAllocated=person.remaining!=null && person.remaining < -1e-9;
       }
-      const total = property=>known.length || !workers.length ? known.reduce((sum,person)=>sum+person[property],0) : null;
+      const total = property=>!workers.length ? 0 : known.length && known.every(person=>person[property]!=null)
+        ? known.reduce((sum,person)=>sum+person[property],0) : null;
       const capacity = compare(available,scheduled,known.length===workers.length,!unresolved);
       return {date:day,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),

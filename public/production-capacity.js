@@ -51,9 +51,9 @@ window.ProductionCapacity = (() => {
   }
   function grid() { const el=node('div');el.className='capacity-grid';return el; }
   function status() { const el=node('p');el.setAttribute('role','status');return el; }
-  function intervals(parent,value={}) {
+  function intervals(parent,value={}, kinds=Object.keys(groups)) {
     const block=grid(), fields={};
-    for(const [kind,name] of Object.entries(groups)) fields[kind]=field(block,name,'textarea',null,
+    for(const kind of kinds) fields[kind]=field(block,groups[kind],'textarea',null,
       (value[kind]||[]).map(interval=>interval.start+'-'+interval.end).join('\n'));
     parent.append(block);
     return ()=>Object.fromEntries(Object.entries(fields).map(([kind,input])=>[kind,input.value.split('\n').filter(line=>line.trim()).map(raw=>{
@@ -62,9 +62,61 @@ window.ProductionCapacity = (() => {
       return {start:parts[1],end:parts[2]};
     })]));
   }
-  const help='Enter one HH:MM-HH:MM interval per line in Central Time. Use 26:00 for 2 a.m. the following day. Example: 08:00-16:30, with a separate 12:00-12:30 break.';
+  const help='Advanced intervals use Central Time. Enter one HH:MM-HH:MM interval per line. Use 26:00 for 2 a.m. the next day.';
+  const asMinutes=value=>Number(value.slice(0,2))*60+Number(value.slice(3));
+  const asTime=minutes=>String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+  const timeLabel=value=>((Math.floor(asMinutes(value)/60)%12)||12)+value.slice(2)+' '+(asMinutes(value)<720?'AM':'PM');
+  const timeOptions=Array.from({length:96},(_,index)=>asTime(index*15));
+  function weeklyDay(parent, value={}, message) {
+    const dayOff=field(parent,'Scheduled day off','checkbox',null,!value.shifts?.length);
+    const body=node('div'), shifts=node('div'), summary=node('output'), rows=[];
+    parent.append(body);
+    body.append(shifts);
+    function update() {
+      body.hidden=dayOff.checked;
+      const minutes=rows.reduce((sum,row)=>sum+row.minutes(),0);
+      summary.textContent='Scheduled shift duration · '+fmt(dayOff.checked?0:minutes/60);
+    }
+    function addShift(value={start:'08:00',end:'16:30'}) {
+      const block=grid();
+      shifts.append(block);
+      const time=(label,initial)=>field(block,label,'select',
+        [...new Set([...timeOptions,initial])].sort().map(value=>[value,timeLabel(value)]),initial);
+      const start=time('Shift start',value.start), end=time('Shift end',asTime(asMinutes(value.end)%1440));
+      const overnight=field(block,'Ends the next day','checkbox',null,asMinutes(value.end)>=1440);
+      const row={read:()=>({start:start.value,end:asTime(asMinutes(end.value)+(overnight.checked?1440:0))}),
+        minutes:()=>Math.max(0,asMinutes(end.value)+(overnight.checked?1440:0)-asMinutes(start.value))};
+      rows.push(row);
+      start.onchange=end.onchange=()=>{overnight.checked=end.value<=start.value;update();};
+      overnight.onchange=update;
+      block.append(button('Remove shift',()=>{rows.splice(rows.indexOf(row),1);block.remove();update();},message));
+      update();
+    }
+    for(const shift of value.shifts || []) addShift(shift);
+    dayOff.onchange=()=>{if(!dayOff.checked && !rows.length) addShift();update();};
+    body.append(button('Add another shift',()=>addShift(),message),summary);
+    const breaks=field(body,'Total daily break','select',[
+      ['0','No break'],...Array.from({length:24},(_,i)=>[String((i+1)*10),((i+1)*10)+' minutes']),
+      ['timed','Use exact break times']
+    ],value.breakMinutes ?? (value.breaks?.length?'timed':'0'));
+    const advanced=detail('Advanced deductions and exact break times');
+    const read=intervals(advanced,value,['breaks','commitments','absences']);
+    body.append(advanced);
+    update();
+    return ()=>{
+      if(dayOff.checked) return {shifts:[]};
+      if(!rows.length) throw new Error('Add a shift or select Scheduled day off.');
+      const deductions=read();
+      if(breaks.value!=='timed') deductions.breaks=[];
+      return {...deductions,shifts:rows.map(row=>row.read()),
+        ...(breaks.value==='timed'?{}:{breakMinutes:Number(breaks.value)})};
+    };
+  }
   function availabilityRow(employee) {
-    return employee.name+(employee.active?'':' · Retired')+' · '+fmt(employee.net)+(employee.warnings.length?' · '+employee.warnings.join(' '):'');
+    const planned=employee.employeeAbsent?'Absent · '+fmt(employee.scheduledWorking)+' scheduled working time'
+      : !employee.configured?'Schedule unconfigured': employee.gross===0?'Scheduled day off':fmt(employee.gross)+' scheduled';
+    return employee.name+(employee.active?'':' · Retired')+' · '+planned+' · '+fmt(employee.net)+' available'+
+      (employee.warnings.length?' · '+employee.warnings.join(' '):'');
   }
   let staffDate, staffVersion=0;
   async function availability(date=staffDate||today(),selectedEmployee) {
@@ -98,37 +150,45 @@ window.ProductionCapacity = (() => {
       body.append(form);form.append(selectors,node('p',help),editor,preview);
       const active=result.people.filter(employee=>employee.active);
       const employee=field(selectors,'Copy or edit employee schedule','select',[['','Choose employee'],...active.map(row=>[row.id,row.name])],selectedEmployee);
-      const kind=field(selectors,'Availability record','select',[['weekly','Weekly recurring schedule'],['exception','Single date exception']]);
+      const kind=field(selectors,'Availability record','select',[['weekly','Weekly recurring schedule'],['absence','Employee absence'],['exception','Advanced single date exception']]);
       const effective=field(selectors,'Effective or exception date','date',null,date);
       const notes=field(selectors,'Administrator notes','text');
       const targets=detail('Choose employees for a bulk schedule');
       const checks=active.map(person=>[person.id,field(targets,person.name,'checkbox')]);
       form.append(targets);
-      let getPayload;
+      let getPayload, absenceFields;
       function draw() {
         editor.replaceChildren();preview.replaceChildren();
-        const chosen=result.events.find(row=>row.employee_id===Number(employee.value) && row.kind===kind.value &&
+        const chosen=result.events.find(row=>row.employee_id===Number(employee.value) && row.kind===(kind.value==='weekly'?'weekly':'exception') &&
           (kind.value==='weekly' ? row.effective_date<=effective.value : row.effective_date===effective.value));
         notes.value=chosen?.notes || '';
         if(kind.value==='weekly') {
           const fields=weekdays.map((name,index)=>{
-            const row=detail(name);editor.append(row);return intervals(row,chosen?.payload[index]);
+            const row=detail(name);editor.append(row);return weeklyDay(row,chosen?.payload[index],message);
           });
           getPayload=()=>fields.map(read=>read());
+        } else if(kind.value==='absence') {
+          const current=chosen?.payload;
+          const absent=field(editor,'Employee absent','checkbox',null,current ? current.employeeAbsent || current.mode==='off' : true);
+          const through=field(editor,'Through date (optional)','date',null,effective.value);
+          const reason=field(editor,'Absence reason (optional)','text',null,current?.absenceReason);
+          absenceFields=()=>({employeeAbsent:absent.checked,through:through.value,absenceReason:reason.value});
         } else {
           const modes=[['adjust','Add shifts, commitments or absences'],['replace','Replace day shifts and commitments'],
             ['off','Full-day absence'],['inherit','Use recurring schedule']];
           const mode=field(editor,'Exception type','select',modes,chosen?.payload.mode || 'adjust');
           const read=intervals(editor,chosen?.payload);
-          getPayload=()=>({mode:mode.value,...read()});
+          getPayload=()=>({...chosen?.payload,mode:mode.value,...read()});
         }
         targets.hidden=kind.value!=='weekly';
+        notes.parentElement.hidden=kind.value==='absence';
       }
       employee.onchange=kind.onchange=effective.onchange=draw;draw();
       form.append(button('Preview Availability Change',async()=>{
         const bulk=checks.filter(([,input])=>input.checked).map(([employee])=>employee);
         const employeeIds=kind.value==='weekly' && bulk.length ? bulk : [Number(employee.value)];
-        const payload={employeeIds,kind:kind.value,date:effective.value,notes:notes.value,payload:getPayload()};
+        const payload={employeeIds,kind:kind.value,date:effective.value,
+          ...(kind.value==='absence'?absenceFields():{notes:notes.value,payload:getPayload()})};
         const plan=await api('/availability/preview',payload);
         preview.replaceChildren(list(plan.preview.map(person=>person.name+' · '+fmt(person.total)+': '+person.days.map(row=>
           row.date+' '+fmt(row.net)+(row.warnings.length?' '+row.warnings.join(' '):'')).join(' | '))));

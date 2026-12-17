@@ -80,10 +80,44 @@ async function fixture(t) {
   await service.initialize();
   return {service,db,batch,requirement,snapshot,task,calendar,scheduled,estimate};
 }
+
+test('duration breaks calculate working hours without inventing times or double-counting unknown overlap',()=>{
+  const normal=weekly(pattern({shifts:[period('08:00','16:30')],breakMinutes:30}));
+  const regular=sourcesFor(monday,()=>normal,()=>null);
+  assert.deepEqual([regular.gross,regular.breaks,regular.net],[8.5,.5,8]);
+  const absent=sourcesFor(monday,()=>normal,()=>exception({mode:'inherit',employeeAbsent:true,absenceReason:'Test'}));
+  assert.deepEqual([absent.gross,absent.scheduledWorking,absent.absences,absent.net],[8.5,8,8,0]);
+  const overlapping=weekly(pattern({shifts:[period('08:00','16:30')],breakMinutes:30,commitments:[period('12:00','13:00')]}));
+  assert.equal(sourcesFor(monday,()=>overlapping,()=>null).net,null);
+  const overnight=weekly(pattern({shifts:[period('22:00','28:00')],breakMinutes:10}));
+  assert.equal(sourcesFor(monday,()=>overnight,()=>null).net,null);
+  assert.equal(sourcesFor('2026-12-08',()=>overnight,()=>null).net,null);
+  const offQuarter=weekly(pattern({shifts:[period('08:07','16:42')],breaks:[period('12:03','12:18')]}));
+  assert.equal(sourcesFor(monday,()=>offQuarter,()=>null).net,8+1/3);
+});
 async function set(service,body) {
   const preview=await service.setup(body);
   return service.saveAvailability(request({...body,token:preview.token,confirmed:true}));
 }
+
+test('future absence ranges preserve recurring shifts and existing date exceptions when removed',async t=>{
+  const {service,db}=await fixture(t);
+  const days=Array.from({length:7},()=>({shifts:[period('08:00','16:30')],breakMinutes:30}));
+  const future='2026-12-15', through='2026-12-16';
+  await set(service,{employeeIds:[1],kind:'weekly',date:monday,payload:days});
+  await set(service,{employeeIds:[1],kind:'exception',date:future,payload:{mode:'adjust',absences:[]},notes:'existing note'});
+  await set(service,{employeeIds:[1],kind:'absence',date:future,through,employeeAbsent:true,absenceReason:'Training'});
+  let current=await service.availability(future,through);
+  assert.deepEqual(current.dates.map(row=>row.employees[0].net),[0,0]);
+  assert.deepEqual(current.dates.map(row=>row.employees[0].absences),[8,8]);
+  assert.equal(current.events.find(row=>row.effective_date===future).payload.absenceReason,'Training');
+  await set(service,{employeeIds:[1],kind:'absence',date:future,through,employeeAbsent:false});
+  current=await service.availability(future,through);
+  assert.deepEqual(current.dates.map(row=>row.employees[0].net),[8,8]);
+  assert.equal(current.events.find(row=>row.effective_date===future).notes,'existing note');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM production_availability_events WHERE kind='weekly'").get().n,1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM time_logs").get().n,1);
+});
 
 test('versioned schedules, bulk confirmation, individual changes, rename, retirement and stale retries',async t=>{
   const {service,db}=await fixture(t);

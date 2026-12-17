@@ -22,6 +22,14 @@ function cleanDay(data) {
     if (!Array.isArray(values) || values.length > 20) throw fail('Enter up to 20 intervals of each kind.');
     out[kind] = values.map(value=>interval(value,kind));
   }
+  if (data?.breakMinutes != null) {
+    const value = data.breakMinutes;
+    if (!Number.isSafeInteger(value) || value < 0 || value > 240 || value % 10 || (value && out.breaks.length)) {
+      throw fail('Choose a break duration in ten-minute increments or use timed breaks.');
+    }
+    if (value && !out.shifts.length) throw fail('Add a working shift before choosing a break.');
+    out.breakMinutes = value;
+  }
   return out;
 }
 function weekly(data) {
@@ -30,7 +38,12 @@ function weekly(data) {
 }
 function exception(data) {
   if (!['adjust','replace','off','inherit'].includes(data?.mode)) throw fail('Choose an exception type.');
-  return { mode:data.mode,...cleanDay(data) };
+  const result = { mode:data.mode,...cleanDay(data) };
+  if (data.employeeAbsent === true) {
+    result.employeeAbsent = true;
+    result.absenceReason = typeof data.absenceReason === 'string' ? data.absenceReason.trim().slice(0, 500) : '';
+  }
+  return result;
 }
 
 function instant(day,time) {
@@ -46,17 +59,31 @@ function evaluate(day, sources, configured) {
   const hours = { gross:0, breaks:0, commitments:0, absences:0, net:0 };
   const warnings = new Set();
   const events = new Map();
-  for (const source of sources) for (const [kind,values] of Object.entries(source.intervals)) {
-    for (const value of values) {
+  let durationBreak = 0;
+  for (const source of sources) {
+    const { breakMinutes, ...intervals } = source.intervals;
+    if (breakMinutes) {
       try {
-        const left = Math.max(start,instant(source.day,value.start));
-        const right = Math.min(end,instant(source.day,value.end));
-        if (left >= right) continue;
-        for (const [ts,delta] of [[left,1],[right,-1]]) {
-          if (!events.has(ts)) events.set(ts,[]);
-          events.get(ts).push([kind,delta]);
+        const shifts = intervals.shifts.map(shift => [instant(source.day, shift.start), instant(source.day, shift.end)]);
+        if (shifts.some(([left, right]) => left < end && right > start)) {
+          if (shifts.some(([left, right]) => left < start || right > end)) {
+            warnings.add('An overnight shift needs timed breaks to determine the deduction on each date.');
+          } else durationBreak += breakMinutes / 60;
         }
       } catch (error) { warnings.add(error.message); }
+    }
+    for (const [kind,values] of Object.entries(intervals)) {
+      for (const value of values) {
+        try {
+          const left = Math.max(start,instant(source.day,value.start));
+          const right = Math.min(end,instant(source.day,value.end));
+          if (left >= right) continue;
+          for (const [ts,delta] of [[left,1],[right,-1]]) {
+            if (!events.has(ts)) events.set(ts,[]);
+            events.get(ts).push([kind,delta]);
+          }
+        } catch (error) { warnings.add(error.message); }
+      }
     }
   }
   let last = start;
@@ -74,6 +101,16 @@ function evaluate(day, sources, configured) {
     for (const [kind,delta] of changes) active[kind] += delta;
     last = ts;
   }
+  if (durationBreak) {
+    if (hours.breaks || hours.commitments || hours.absences) {
+      warnings.add('Use timed breaks to determine overlap with other unavailable time.');
+    } else if (durationBreak > hours.net + 1e-9) {
+      warnings.add('The break duration exceeds scheduled shift time.');
+    } else {
+      hours.breaks = durationBreak;
+      hours.net = Math.max(0, hours.net - durationBreak);
+    }
+  }
   if (!configured) warnings.add('Employee schedule not configured.');
   return { ...hours, net:configured && !warnings.size ? hours.net : null, configured, warnings:[...warnings] };
 }
@@ -88,15 +125,22 @@ function sourcesFor(day, schedule, exceptions) {
     const regular = planned(value), extra = override(value);
     if (regular && extra?.mode !== 'replace') sources.push({day:value,intervals:regular});
     if (extra && ['adjust','replace'].includes(extra.mode)) {
-      const {mode,...intervals} = extra;
+      const {mode,employeeAbsent,absenceReason,...intervals} = extra;
       sources.push({day:value,intervals});
     }
+  }
+  const configured = Boolean(planned(day) || ['off','replace'].includes(current?.mode) ||
+    (current?.mode === 'adjust' && current.shifts.length));
+  if (current?.employeeAbsent) {
+    const scheduled = evaluate(day, sources.map(source => ({ ...source,
+      intervals: { ...source.intervals, absences: [], commitments: [] } })), configured);
+    return { ...scheduled, commitments: 0, absences: scheduled.net, scheduledWorking: scheduled.net,
+      employeeAbsent: true, net: configured ? 0 : null };
   }
   if (current?.mode === 'off') {
     sources.push({day,intervals:{absences:[{start:'00:00',end:'24:00'}]}});
   }
-  return evaluate(day,sources,Boolean(planned(day) || ['off','replace'].includes(current?.mode) ||
-    (current?.mode === 'adjust' && current.shifts.length)));
+  return evaluate(day,sources,configured);
 }
 
 function daysBetween(rawFrom,rawTo,max=42) {
