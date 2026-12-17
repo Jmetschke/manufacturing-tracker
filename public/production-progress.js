@@ -106,6 +106,9 @@ window.ProductionProgress=(()=>{
     const dailyLink=el("a","Open Today’s Production for calendar checklists");
     dailyLink.href="#section=daily";
     box.append(content,dailyLink);parent.append(box);
+    const confirmation=el('dialog');
+    confirmation.setAttribute('aria-label','Confirm production tasks');
+    parent.append(confirmation);
     let sequence=0;
     async function load() {
       const token=++sequence,id=checklistBatch();
@@ -118,14 +121,15 @@ window.ProductionProgress=(()=>{
         content.replaceChildren(el('p',model.product+' · '+model.cookDate));
         if(!model.rows.length)content.append(el('p','No manufacturing requirements are available.'));
         for(const step of model.rows) {
-          const row=detail(step.phase+' · '+step.name+' · '+words(step.status)),message=el('p');
+          const state=words(step.sequenceStatus);
+          const row=detail(step.phase+' · '+step.name+' · '+state[0].toUpperCase()+state.slice(1)),message=el('p');
           row.append(message);content.append(row);
           if(!step.editable||!employee.value)continue;
-          const persist=(progress,reopen=false)=>async()=>{
-            const data=await json('/production-progress/'+id,{employeeId:Number(employee.value),requirementId:step.id,
-              revision:step.revision,calendarRevision:model.calendarRevision,requestId:crypto.randomUUID(),progress,reopen});
+          const persist=(progress,reopen=false,confirmedPreceding=[])=>async()=>{
+            await json('/production-progress/'+id,{employeeId:Number(employee.value),requirementId:step.id,
+              revision:step.revision,calendarRevision:model.calendarRevision,sequenceRevision:model.sequenceRevision,
+              confirmedPreceding,requestId:crypto.randomUUID(),progress,reopen});
             await load();
-            if(data.checklistEvidencePending)content.prepend(el('p','Checklist saved. Its observation still needs administrative review.'));
           };
           if(step.status==='completed') {
             if(step.checklistKey)row.append(button('Correct Checklist Completion',persist(0,true),message));
@@ -134,7 +138,20 @@ window.ProductionProgress=(()=>{
           const progress=field(row,'Approximate progress','select',[[0,'Not started'],[25,'About 25%'],[50,'About 50%'],[75,'About 75%']]);
           progress.value=step.progress??'0';
           row.append(button('Save Approximate Progress',()=>persist(Number(progress.value))(),message),
-            button('Confirm Requirement Complete',persist(100),message));
+            button('Confirm Requirement Complete',async()=>{
+              if(!step.preceding.length) return persist(100)();
+              const feedback=el('p');
+              feedback.setAttribute('role','status');
+              confirmation.replaceChildren(el('h3','Confirm '+step.name),el('p',
+                'These earlier required tasks are still incomplete. Confirm only if all of these tasks and '+step.name+' are complete:'),
+                list(step.preceding.map(task=>task.name)),feedback,
+                button('Confirm All as Complete',async()=>{
+                  await persist(100,false,step.preceding.map(task=>task.id))();
+                  confirmation.close();
+                },feedback),
+                button('Cancel',()=>confirmation.close(),feedback));
+              confirmation.showModal();
+            },message));
         }
       }catch(error){if(sequence===token)content.textContent=error.message;}
     }

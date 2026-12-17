@@ -7,7 +7,7 @@ function revision(row) {
 function conflict() {
   return Object.assign(new Error('This calendar day changed after you opened it. Reload the saved day before editing again.'), { status: 409 });
 }
-function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved, withTransaction, onCommit }) {
+function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved, withTransaction, onCommit, commitReceipt }) {
   const read = date => getSql('SELECT schedule_date, tasks, updated_at FROM schedule_days WHERE schedule_date = ?', [date], database);
   const mirrors = new Map();
   function queueMirror(date, tasks) {
@@ -30,7 +30,17 @@ function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved
     return { schedule_date: date, tasks, revision: revision({ tasks }) };
   }
   async function commit(date, tasks, previous, context) {
-    if(withTransaction && onCommit) return withTransaction(async tx=>{
+    if (context?.receipt && commitReceipt) {
+      const saved = await withTransaction(async tx=>{
+        const row = await write(date,tasks,previous,tx);
+        await commitReceipt(context.receipt,row,tx);
+        if (!mirrorDatabase) await onCommit?.(previous,row,context,tx);
+        return row;
+      },database);
+      if (mirrorDatabase) queueMirror(date,tasks);
+      return saved;
+    }
+    if(withTransaction && onCommit && !mirrorDatabase) return withTransaction(async tx=>{
       const saved=await write(date,tasks,previous,tx);
       await onCommit(previous,saved,context,tx);
       return saved;

@@ -110,6 +110,10 @@ const OperationsOverview = (() => {
     const message = data.enabled === false ? "Legacy calendar sharing"
       : data.stale ? "Shared calendar publication pending for " + data.pendingDates.length + " dates." : "Shared calendar publication is current.";
     sections.publication.replaceChildren(node("p", message));
+    if(data.checklistAudit?.pending) {
+      sections.publication.append(node("p",data.checklistAudit.pending+" checklist audit receipts awaiting synchronization"+
+        (data.checklistAudit.failed?" · "+data.checklistAudit.failed+" have retried.":".")));
+    }
   }
 
   async function load() {

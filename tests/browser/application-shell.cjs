@@ -13,7 +13,7 @@ const repo = path.resolve(__dirname, "../..");
 const employeeCode = "synthetic-stage1-employee";
 const adminCode = "synthetic-stage1-admin";
 
-async function startFixture(directory, code, mode, { restart = false } = {}) {
+async function startFixture(directory, code, mode, { restart = false, permanent = mode === "primary" } = {}) {
   const reserve = createServer();
   reserve.listen(0, "127.0.0.1");
   await once(reserve, "listening");
@@ -36,12 +36,12 @@ async function startFixture(directory, code, mode, { restart = false } = {}) {
   const date = Object.fromEntries(parts.map(({type, value}) => [type, value]));
   const today = [date.year, date.month, date.day].join("-");
   const batch = { item: "Sample Production Batch", units: "500" };
-  if (mode === "primary") batch.batch_id = "1b8eff29-f331-4c80-8a41-8627c381ec87";
+  if (permanent) batch.batch_id = "1b8eff29-f331-4c80-8a41-8627c381ec87";
   const trackingBatch = { item: "Daytime Focus Micro Pump", units: "250" };
-  if (mode === "primary") trackingBatch.batch_id = "64e690e0-64fc-4d51-9545-cda522edd7f8";
+  if (permanent) trackingBatch.batch_id = "64e690e0-64fc-4d51-9545-cda522edd7f8";
   seed?.exec("CREATE TABLE schedule_days(schedule_date TEXT PRIMARY KEY, tasks TEXT, updated_at TEXT)");
   seed?.prepare("INSERT INTO schedule_days VALUES (?, ?, ?)").run(today, JSON.stringify({ batchHijnx: [batch, trackingBatch] }), today);
-  if (seed && mode === "primary") {
+  if (seed && permanent) {
     const earlier = new Date(today + "T12:00:00Z");
     earlier.setUTCDate(earlier.getUTCDate() - 3);
     const dateKey = earlier.toISOString().slice(0, 10);
@@ -82,7 +82,7 @@ async function revealSection(page, key) {
   await button.click();
 }
 
-async function configureChecklist(admin) {
+async function configureChecklist(admin, { sequence = false } = {}) {
   const root = "/admin/production-requirements";
   async function request(method, route, data) {
     const response = await admin.fetch(root + route, { method, data });
@@ -102,9 +102,14 @@ async function configureChecklist(admin) {
     outputConversion: { method: "group", factor: 5, rounding: "down", confirmed: true }, labor: { method: "quantity" } };
   const config = { batchQuantity: 250, batchBasis: basis, effectiveDate: "2026-01-01",
     processConfirmed: true, processReview: "Fixture" };
-  const saved = await request("PUT", route, { revision: draft.revision, config, requirements: [requirement], requestId: randomUUID() });
-  const approved = await request("POST", route + "/approve", {
-    revision: saved.revision, requirementId: requirement.id, source: "manual", seconds: 4,
+  const earlier = {...requirement, id:randomUUID(), name:"Prepare first", phase:"Cooking"};
+  const optional = {...requirement, id:randomUUID(), name:"Optional work", designation:"optional"};
+  const last = {...requirement, id:randomUUID(), name:"Later work"};
+  const requirements = sequence ? [earlier,optional,requirement,last] : [requirement];
+  const saved = await request("PUT", route, { revision: draft.revision, config, requirements, requestId: randomUUID() });
+  let approved = saved;
+  for(const entry of requirements) approved = await request("POST", route + "/approve", {
+    revision: approved.revision, requirementId: entry.id, source: "manual", seconds: 4,
     estimate: true, reason: "Fixture rate", requestId: randomUUID()
   });
   const profile = await request("POST", route + "/publish", {
@@ -114,7 +119,7 @@ async function configureChecklist(admin) {
   const candidates = await admin.get("/admin/production-forecasts/items/" + item.id + "/batches");
   const batch = (await candidates.json()).find(entry => entry.id === batchId);
   const forecast = await admin.post("/admin/production-forecasts/batches/" + batchId, { data: {
-    versionId: profile.id, previousId: null, batchState: batch.state, basis: "piece", apply: [], skip: [],
+    versionId: profile.id, previousId: null, batchState: batch.state, basis: "piece", apply: sequence?[optional.id]:[], skip: [],
     purpose: "Fixture", requestId: randomUUID()
   } });
   assert.ok(forecast.ok(), await forecast.text());

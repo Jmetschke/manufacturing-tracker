@@ -24,11 +24,15 @@ const { completeBatch } = require("./server/complete-batch");
 const sharedSchedule=sharedScheduleMode ? require("./server/shared-calendar").createSharedCalendar({
   primary:db,shared:db.calendar,url:process.env.TURSO_CALENDAR_URL,withTransaction,allSql,getSql,runSql
 }) : null;
+const checklistConfirmations = require("./server/checklist-confirmations")({
+  primary:db,calendar:calendarDb,location:db.deploymentIdentity?.code ?? 'local',
+  runSql,getSql,allSql,withTransaction
+});
 const calendarStore = createCalendarStore({ database: calendarDb,
   mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql,
-  withTransaction: hasSeparateCalendarDb ? null : withTransaction,
+  withTransaction, commitReceipt:checklistConfirmations.commit,
   onCommit: async (previous,saved,actor,tx)=>{
-    await outstandingProduction.observeChecklist(previous,saved,actor,tx);
+    if (!actor?.receipt) await outstandingProduction.observeChecklist(previous,saved,actor,tx);
     await sharedSchedule?.enqueue(previous,saved,tx);
   },
   onSaved: (previous,saved,actor) => outstandingProduction.observeChecklist(previous,saved,actor) });
@@ -2007,6 +2011,18 @@ const outstandingProduction = require("./server/outstanding-production")({
   rescheduleGuard:(id,tx)=>productionRescheduling.pendingGuard(id,tx),
   scheduleHistory:ids=>productionRescheduling.historyFor(ids),
   readChecklistRevision:async day=>calendarRevision(await calendarStore.read(day)),
+  confirmations:checklistConfirmations,
+  saveConfirmation:async (receipt,expectedRevision)=>calendarStore.save(receipt.cookDate,expectedRevision,previous=>{
+    const payload=parseSchedulePayloadForCleanup(previous?.tasks);
+    const target={batch_id:receipt.batchId};
+    const entry=productionIdentity.findBatch(payload,target).batch;
+    for(const task of receipt.tasks) if(task.checklistKey && !entry.checklist?.[task.checklistKey]) {
+      require("./server/batch-checklist").updateBatchChecklist(payload,{...target,key:task.checklistKey,completed:true,manual:true});
+      task.changedChecklist=true;
+    }
+    entry.progressChecklistRequests={...entry.progressChecklistRequests,sequence:receipt.operationId};
+    return JSON.stringify(payload);
+  },{receipt}),
   setChecklist:async (batch,step,completed,employeeId,requestId,expectedRevision)=>{
     const read=await calendarStore.read(batch.cookDate);
     const saveBatch={batch_id:batch.id,key:step,completed};
@@ -2384,6 +2400,7 @@ async function initializeDatabase() {
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
   await outstandingProduction.initialize();
+  await checklistConfirmations.initialize();
   await productionRescheduling.initialize();
   await seedInitialItems();
   await seedItemProductionCompanies();
@@ -6051,7 +6068,10 @@ app.get("/admin/operations-overview/:section", async (req, res) => {
         capacity, warnings } = day;
       return { generated, scheduled, creditedForecast, available, availabilityComplete, demandComplete, capacity, warnings };
     }; break;
-    case "publication": read = () => sharedSchedule ? sharedSchedule.status() : { enabled: false }; break;
+    case "publication": read = async () => ({
+      ...(sharedSchedule ? await sharedSchedule.status() : { enabled: false }),
+      ...(hasSeparateCalendarDb ? { checklistAudit:await checklistConfirmations.status() } : {})
+    }); break;
     default: return res.status(404).json({ message: "Unknown overview section." });
   }
   try {
@@ -6079,6 +6099,12 @@ initializeDatabase()
         const publish=()=>sharedSchedule.flush().catch(error=>console.warn("Shared schedule remains pending:",error.code||"publication failed"));
         publish();
         setInterval(publish,2500).unref();
+      }
+      if(hasSeparateCalendarDb) {
+        const synchronizeChecklist=()=>checklistConfirmations.flush().catch(error=>
+          console.warn("Checklist audit synchronization remains pending:",error.code || "audit write failed"));
+        synchronizeChecklist();
+        setInterval(synchronizeChecklist,2500).unref();
       }
       checkActivityAlerts();
       setInterval(checkActivityAlerts, 60_000).unref();
