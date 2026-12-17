@@ -155,3 +155,13 @@ body[data-app-shell].app-nav-collapsed { --shell-sidebar: 0px; }
 }
 
 html:has(body[data-app-shell="employee"]) { scroll-padding-top: 110px; }
+
+body[data-app-location="IL"] [data-il-hidden],
+body:not([data-app-location="IL"]) [data-il-only] {
+  display: none !important;
+}
+
+.app-nav-group-heading {
+  padding: 8px 12px;
+  font-weight: 700;
+}

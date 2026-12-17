@@ -16,7 +16,7 @@ const ProductionTracking = (() => {
         <button type="button" data-action="resume">Resume</button>
         <button type="button" data-action="finish">Finish</button>
         <button type="button" data-checklist>View Production Checklist</button>
-        <button type="button" data-detailed-tool>Optional Detailed Task Timer</button>
+        <button type="button" data-detailed-tool data-il-hidden>Optional Detailed Task Timer</button>
       </div>
     </section>
     <label><span data-target-label>Scheduled batch or product</span>

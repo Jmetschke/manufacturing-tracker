@@ -2107,18 +2107,22 @@
 </div>
 <details><summary>Inventory &amp; Logistics</summary>
   <div class="tabs">
-    <button class="tab-button" type="button" data-section="ordered">Ordered Items</button>
+    <button class="tab-button" type="button" data-section="ordered">Ordered Items and Receiving</button>
     <button class="tab-button" type="button" data-section="storage">Received Items &amp; Storage</button>
     <button class="tab-button" type="button" data-section="bulkInventory">Bulk Inventory Locations</button>
     <button class="tab-button" type="button" data-section="activeSkus">Current Packages</button>
     <button class="tab-button" type="button" data-section="deliveryAssignments">Delivery Assignments</button>
   </div>
 </details>
-<details><summary>Additional Tools</summary>
+<div class="app-nav-single-tool" data-il-only>
+  <div class="app-nav-group-heading">Tools</div>
+  <div class="tabs" role="group" aria-label="Tools"></div>
+</div>
+<details data-tools-group><summary>Tools</summary>
   <div class="tabs">
-    <button class="tab-button" type="button" data-section="taskTimer">Optional Detailed Task Timer</button>
-    <button class="tab-button" type="button" data-section="calculator">Quantity Calculator</button>
-    <button class="tab-button" type="button" data-section="phCalculator">Shooters pH Calculator</button>
+    <button class="tab-button" type="button" data-il-hidden data-section="taskTimer">Optional Detailed Task Timer</button>
+    <button class="tab-button" type="button" data-il-hidden data-section="calculator">Quantity Calculator</button>
+    <button class="tab-button" type="button" data-section="phCalculator">pH Calculator</button>
   </div>
 </details>
 <details class="app-connected">
@@ -2246,7 +2250,7 @@
   <div class="ph-calculator">
     <div class="ph-calculator-header">
       <div>
-        <h3>Shooters pH Calculator</h3>
+        <h3>pH Calculator</h3>
         <p class="ph-calculator-note">Use a 100g shooter test sample to find the correction amount, then scale that pH adjustment solution to the full batch size.</p>
       </div>
       <div class="ph-calculator-actions">
@@ -2402,7 +2406,8 @@
   <div data-current-packages data-admin="false"></div>
 </section>
 
-<section id="orderedTab" class="tab-panel">
+<section id="orderedTab" aria-labelledby="orderedTabTitle" class="tab-panel">
+  <h2 id="orderedTabTitle">Ordered Items and Receiving</h2>
   <div class="manual-order-entry-actions" style="display:flex;flex-wrap:wrap;gap:12px;margin:16px 0">
     <button type="button" onclick="ManualOrderEntry.open()">Add ordered item</button>
     <button type="button" onclick="openManualReceivedWindow()">Add received item</button>

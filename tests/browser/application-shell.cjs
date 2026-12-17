@@ -575,7 +575,12 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await phone.reload();
   await production.getByRole("button", { name: "Resume", exact: true }).click();
   await production.locator("[data-current]").filter({ hasText: "Running" }).waitFor();
-  await production.getByRole("button", { name: "Optional Detailed Task Timer", exact: true }).click();
+  if (location === "IL") {
+    assert.equal(await production.locator("[data-detailed-tool]").isVisible(), false);
+    await phone.evaluate(() => { openDetailedTimerForProduction(document.querySelector("#productionTracking [data-employee] option:checked").textContent); });
+  } else {
+    await production.getByRole("button", { name: "Optional Detailed Task Timer", exact: true }).click();
+  }
   await phone.locator("#taskTimerTab.active").waitFor();
   const sessionLink = phone.locator("[data-active-production]");
   await sessionLink.filter({ hasText: "Running" }).waitFor();
@@ -610,25 +615,27 @@ async function verify(browser, fixture, location, mode, artifacts) {
   await production.getByRole("button", { name: "Finish", exact: true }).click();
   await production.getByText("Production activity finished", { exact: true }).waitFor();
   if (mode === "primary") {
-    await phone.getByRole("button", { name: "Menu", exact: true }).click();
-    await revealSection(phone, "taskTimer");
+    await phone.evaluate(() => { location.hash = "section=taskTimer"; });
     await recordDetailedTimer(phone, false);
   }
   for (const [section, panel] of Object.entries({
     daily: "dailyTab", schedule: "scheduleTab", ordered: "orderedTab", storage: "storagePanel",
     bulkInventory: "bulkInventoryPanel", activeSkus: "activeSkusTab", deliveryAssignments: "deliveryAssignmentsPanel",
-    calculator: "calculatorTab", phCalculator: "phCalculatorTab"
+    ...(location === "IL" ? {} : { calculator: "calculatorTab" }), phCalculator: "phCalculatorTab"
   })) {
     await phone.getByRole("button", { name: "Menu", exact: true }).click();
     await revealSection(phone, section);
     await phone.locator("#" + panel + ".active").waitFor();
+    if (section === "ordered") await phone.getByRole("heading", { name: "Ordered Items and Receiving", exact: true }).waitFor();
   }
-  await phone.goBack();
+  if (location === "IL") await phone.evaluate(() => { location.hash = "section=calculator"; });
+  else await phone.goBack();
   await phone.locator("#calculatorTab.active").waitFor();
   await phone.locator(".calc-bulk-type").first().selectOption({ label: "Mold(10g 1pk)" });
   await phone.locator(".calc-bulk-count").first().fill("2");
   assert.equal(await phone.locator("#calcGrandTotal").textContent(), "80");
-  await phone.goForward();
+  if (location === "IL") await phone.evaluate(() => { location.hash = "section=phCalculator"; });
+  else await phone.goForward();
   await phone.locator("#phCalculatorTab.active").waitFor();
   await phone.locator("#phHighBatchSize").fill("1000");
   await phone.locator("#phHighSolutionAdded").fill("2");

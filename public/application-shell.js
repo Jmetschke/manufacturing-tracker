@@ -7,6 +7,13 @@
   const close = nav.querySelector(".app-close-navigation");
   const sectionLabel = document.querySelector("[data-current-section]");
   const mobile = matchMedia("(max-width: 820px)");
+  if (body.dataset.appLocation === "IL") {
+    const tools = nav.querySelector("[data-tools-group]");
+    if (tools) {
+      nav.querySelector(".app-nav-single-tool .tabs").append(tools.querySelector('[data-section="phCalculator"]'));
+      tools.hidden = true;
+    }
+  }
   const buttons = [...nav.querySelectorAll("[data-section]")];
   const activeKey = () => buttons.find(button => button.hasAttribute("aria-current"))?.dataset.section;
   const defaultKey = body.dataset.appShell === "admin" ? "overview" : "tracker";

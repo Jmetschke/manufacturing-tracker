@@ -21,7 +21,7 @@ const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const eventCompanyOptions = ["Snackbar", "Hijnx", "Snackbar & Hijnx"];
 const alertRecipientGroups = [
   {
-    label: "Ordered Items tab info",
+    label: "Ordered Items and Receiving",
     options: [
       { value: "delivery_added", label: "Delivery Added" },
       { value: "delivery_scheduled", label: "Delivery Scheduled" },
@@ -6882,7 +6882,7 @@ async function saveOrderedItem() {
     await loadAdminCalendar();
     window.productionTrackerAlerts?.load();
   } catch (err) {
-    const message = saved ? "Items were saved, but the list could not refresh. Refresh Ordered Items before adding anything again." : "Ordered delivery save failed: " + err.message;
+    const message = saved ? "Items were saved, but the list could not refresh. Refresh Ordered Items and Receiving before adding anything again." : "Ordered delivery save failed: " + err.message;
     setOrderedAddStatus(message, "error");
     showMessage(message, "error");
   } finally {

@@ -2217,7 +2217,7 @@
 <details>
   <summary>Inventory &amp; Logistics</summary>
   <div class="admin-tabs">
-    <button class="admin-tab-button" type="button" data-section="ordered">Ordered Items</button>
+    <button class="admin-tab-button" type="button" data-section="ordered">Ordered Items and Receiving</button>
     <button class="admin-tab-button" type="button" data-section="storage">Received Items &amp; Storage</button>
     <button class="admin-tab-button" type="button" data-section="bulkInventory">Bulk Inventory Locations</button>
     <button class="admin-tab-button" type="button" data-section="activeSkus">Current Packages</button>
@@ -2289,15 +2289,15 @@
     </section>
     <section><h2>Inventory &amp; Tools</h2>
       <ul class="operations-shortcuts">
-        <li><a href="#section=ordered">Ordered Items</a></li>
+        <li><a href="#section=ordered">Ordered Items and Receiving</a></li>
         <li><button type="button" data-operations-link="invoice">Import invoice PDFs</button></li>
         <li><button type="button" data-operations-link="receiving">Inventory intake</button></li>
         <li><a href="#section=storage">Received Items &amp; Storage</a></li>
         <li><a href="#section=bulkInventory">Bulk Inventory Locations</a></li>
         <li><a href="#section=activeSkus">Current Packages</a></li>
         <li><a href="#section=deliveryAssignments">Delivery Assignments</a></li>
-        <li><a href="/#section=phCalculator">Shooters pH Calculator</a></li>
-        <li><a href="/#section=calculator">Quantity Calculator</a></li>
+        <li><a href="/#section=phCalculator">pH Calculator</a></li>
+        <li data-il-hidden><a href="/#section=calculator">Quantity Calculator</a></li>
       </ul>
     </section>
   </div>
@@ -2681,7 +2681,8 @@
   </section>
 </section>
 
-<section id="orderedPanel" class="admin-panel">
+<section id="orderedPanel" aria-labelledby="orderedPanelTitle" class="admin-panel">
+  <h2 id="orderedPanelTitle">Ordered Items and Receiving</h2>
   <div class="manual-order-entry-actions" style="display:flex;flex-wrap:wrap;gap:12px;margin:16px 0">
     <button type="button" onclick="ManualOrderEntry.open()">Add ordered item</button>
     <button type="button" onclick="openAdminManualReceivedWindow()">Add received item</button>
@@ -2793,7 +2794,7 @@
             <input type="text" id="ordered_department">
           </div>
           <div class="ordered-field ordered-items-field">
-            <label>Ordered Items</label>
+            <label>Ordered Items and Receiving</label>
             <div id="orderedItemRows" class="ordered-item-rows"></div>
             <button type="button" onclick="addOrderedItemRow()">Add Another Item</button>
           </div>
