@@ -202,3 +202,14 @@ test('operations activity separates running and paused labor from the finalized 
   assert.equal(overview.activeCount, 1);
   assert.equal(overview.finalizedMs, 1800000);
 });
+
+test('correction local times resolve overnight and require a choice in the repeated DST hour',()=>{
+  const {correctionTimestamp}=require('../server/production-labor');
+  const unchanged='2026-11-01T07:30:00.234Z';
+  assert.equal(correctionTimestamp(unchanged),unchanged);
+  assert.equal(correctionTimestamp(null,{date:'2026-12-09',time:'23:45'}),'2026-12-10T05:45:00.000Z');
+  assert.throws(()=>correctionTimestamp(null,{date:'2026-03-08',time:'02:30'}),/does not exist/);
+  assert.throws(()=>correctionTimestamp(null,{date:'2026-11-01',time:'01:30'}),/occurs twice/);
+  assert.equal(correctionTimestamp(null,{date:'2026-11-01',time:'01:30',occurrence:'first'}),'2026-11-01T06:30:00.000Z');
+  assert.equal(correctionTimestamp(null,{date:'2026-11-01',time:'01:30',occurrence:'second'}),'2026-11-01T07:30:00.000Z');
+});

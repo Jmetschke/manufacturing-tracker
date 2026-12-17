@@ -71,21 +71,40 @@ const ProductionLaborAdmin = (() => {
     if (parent.querySelector('.production-correction')) return;
     const form = element('form');
     form.className = 'production-correction';
-    const fields = [
-      ['started_at', 'Start (UTC ISO timestamp)', session.started_at, true],
-      ['finished_at', 'Finish (UTC ISO timestamp)', session.finished_at, true],
-      ['notes', 'Notes', session.notes, false], ['reason', 'Correction or review reason', '', true]
-    ];
-    for (const [name, label, value, required] of fields) {
-      const wrapper = element('label', label);
-      const input = element(name === 'reason' || name === 'notes' ? 'textarea' : 'input');
-      input.name = name;
-      input.setAttribute('aria-label', label);
-      input.value = value;
-      input.required = required;
-      input.maxLength = name.endsWith('_at') ? 24 : 2000;
-      wrapper.append(input);
-      form.append(wrapper);
+    const localFormatter=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',
+      day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    const inputs={};
+    function field(name,label,type,value,required=false) {
+      const wrapper=element('label',label),input=element(type==='textarea'?'textarea':type==='select'?'select':'input');
+      input.name=name;input.setAttribute('aria-label',label);input.required=required;
+      if(type==='select') {
+        for(const [key,text] of [['','Choose only if the time repeats'],['first','First occurrence'],['second','Second occurrence']]) input.add(new Option(text,key));
+      } else if(type!=='textarea') input.type=type;
+      if(type==='time') input.step='1';
+      if(type==='textarea') input.maxLength=2000;
+      input.value=value || '';
+      wrapper.append(input);form.append(wrapper);inputs[name]=input;
+    }
+    const original={};
+    for(const [key,label,stamp] of [['start','Start',session.started_at],['finish','Finish',session.finished_at]]) {
+      const parts=Object.fromEntries(localFormatter.formatToParts(new Date(stamp)).map(({type,value})=>[type,value]));
+      original[key]={stamp,date:[parts.year,parts.month,parts.day].join('-'),time:[parts.hour,parts.minute,parts.second].join(':')};
+      field(key+'_date',label+' date','date',original[key].date,true);
+      field(key+'_time',label+' time (Central)','time',original[key].time,true);
+      field(key+'_occurrence',label+' repeated time','select','');
+    }
+    field('notes','Notes','textarea',session.notes);
+    field('reason','Correction or review reason','textarea','',true);
+    function values() {
+      const body={revision:session.revision,notes:inputs.notes.value,reason:inputs.reason.value};
+      for(const [key,utc] of [['start','started_at'],['finish','finished_at']]) {
+        const date=inputs[key+'_date'].value;
+        const time=inputs[key+'_time'].value.padEnd(8,':00');
+        const occurrence=inputs[key+'_occurrence'].value;
+        if(date===original[key].date&&time===original[key].time&&!occurrence)body[utc]=original[key].stamp;
+        else body[key+'_local']={date,time,occurrence};
+      }
+      return body;
     }
     const save = element('button', 'Save Correction');
     const cancel = element('button', 'Cancel');
@@ -93,17 +112,38 @@ const ProductionLaborAdmin = (() => {
     cancel.addEventListener('click', () => form.remove());
     const feedback = element('p');
     feedback.setAttribute('role', 'status');
-    form.append(save, cancel, feedback);
+    let previewKey;
+    const preview=element('button','Preview Correction');
+    preview.type='button';
+    save.disabled=true;
+    form.addEventListener('input',()=>{save.disabled=true;previewKey=null;});
+    preview.onclick=async()=>{
+      if(!form.reportValidity()) return;
+      const body=values(), key=JSON.stringify(body);
+      preview.disabled=true;save.disabled=true;
+      try {
+        const result=await send('/'+session.id+'/correction-preview',body);
+        if(JSON.stringify(values())!==key)return;
+        feedback.replaceChildren(element('p',dateTime(result.start)+' → '+dateTime(result.finish)),
+          element('p','Duration '+minutes(result.duration_ms)+' · Active '+minutes(result.active_ms)+' · Paused '+minutes(result.paused_ms)),
+          element('p',result.conflicts.length?'The correction still overlaps. Saving will retain the original interval for review.':'No session overlap found.'),
+          conflictList(result.conflicts));
+        previewKey=key;save.disabled=false;
+      } catch(error) {feedback.textContent=error.message;}
+      finally {preview.disabled=false;}
+    };
+    form.append(preview, save, cancel, feedback);
     let pending;
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (save.disabled) return;
       save.disabled = true;
-      const values = Object.fromEntries(new FormData(form));
-      const key = JSON.stringify(values);
+      const body = values();
+      const key = JSON.stringify(body);
+      if(key!==previewKey)return;
       if (pending?.key !== key) pending = { key, id: crypto.randomUUID() };
       try {
-        const result = await send('/' + session.id + '/correct', { ...values, revision: session.revision, request_id: pending.id });
+        const result = await send('/' + session.id + '/correct', { ...body, request_id: pending.id });
         await query(result.review_status === 'pending'
           ? 'Overlapping correction recorded for review. The original interval remains unchanged.'
           : 'Correction saved with the original activity history.');
@@ -111,6 +151,16 @@ const ProductionLaborAdmin = (() => {
       finally { save.disabled = false; }
     });
     parent.append(form);
+  }
+
+  function conflictList(conflicts) {
+    const list=element('ul');
+    for(const row of conflicts) {
+      const batch=row.batch_snapshot?JSON.parse(row.batch_snapshot):null;
+      list.append(element('li',[row.employee_name,row.item_name,batchLabel(batch),row.status,
+        dateTime(row.started_at)+' → '+dateTime(row.finished_at),minutes(row.overlap_ms)+' overlap'].join(' · ')));
+    }
+    return list;
   }
 
   function renderSession(session, serverNow) {
@@ -125,9 +175,17 @@ const ProductionLaborAdmin = (() => {
       element('p', `${batchLabel(batch)} · ${session.phase || 'Unclassified'}`),
       element('p', `${dateTime(session.started_at)} → ${dateTime(session.finished_at)}`),
       element('p', `${minutes(session.active_ms + runningDelta)} ${open ? 'provisional active' : 'recorded active'} · ${minutes(session.paused_ms + pausedDelta)} paused · ${session.status}`),
-      element('p', session.review_status === 'pending' ? 'Needs overlap review. Excluded from finalized totals.'
+      element('p', session.review_status === 'pending' ? 'Needs review. Excluded from finalized totals.'
         : open ? 'Open session. Excluded from finalized totals.' : `${minutes(session.report_active_ms)} in the selected date range`)
     );
+    if(session.review_status==='pending') {
+      const context=element('div');
+      context.setAttribute('role','status');
+      context.textContent='Loading review reason…';
+      card.append(context);
+      send('/'+session.id+'/review-context').then(value=>context.replaceChildren(element('p',value.reason),
+        conflictList(value.conflicts))).catch(error=>{context.textContent=error.message;});
+    }
     if (session.batch_id && batch) {
       const links = element('div');
       links.className = 'labor-review-links';

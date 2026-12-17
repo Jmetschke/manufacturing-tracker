@@ -115,7 +115,7 @@ window.ProductionCapacity = (() => {
   function availabilityRow(employee) {
     const planned=employee.employeeAbsent?'Absent · '+fmt(employee.scheduledWorking)+' scheduled working time'
       : !employee.configured?'Schedule unconfigured': employee.gross===0?'Scheduled day off':fmt(employee.gross)+' scheduled';
-    return employee.name+(employee.active?'':' · Retired')+' · '+planned+' · '+fmt(employee.net)+' available'+
+    return employee.name+(employee.active?'':' · Retired')+' · '+(employee.driving?'Driving · '+fmt(employee.drivingHours)+' deducted · ':'')+planned+' · '+fmt(employee.net)+' available'+
       (employee.warnings.length?' · '+employee.warnings.join(' '):'');
   }
   let staffDate, staffVersion=0;
@@ -268,14 +268,62 @@ window.ProductionCapacity = (() => {
     }
   }
 
+  function renderRoster(day, parent, feedback) {
+    const roster=detail('Daily Labor Roster · '+day.date);
+    roster.id='dailyLaborRoster';
+    const totals=grid();
+    for(const [label,value] of [
+      ['Scheduled working time after breaks',day.scheduledWorking],['Absence deductions',day.absences],
+      ['Driving deductions',day.driving],['Other non-production deductions',day.commitments],
+      ['Available production labor',day.available],['Required production labor',day.scheduled]
+    ]) totals.append(node('p',label+' · '+fmt(value)));
+    roster.append(totals,node('p',balance(day)));
+    for(const employee of day.workers) {
+      const row=detail(availabilityRow(employee));
+      const schedule=(employee.shifts || []).map(span=>{
+        const format=value=>timeLabel(asTime(asMinutes(value)%1440))+(asMinutes(value)>=1440?' next day':'');
+        return span.anchor+' · '+format(span.start)+'–'+format(span.end);
+      });
+      row.append(node('p',schedule.join(' / ') || (employee.configured?'Scheduled day off':'Schedule unconfigured')),
+        node('p','Break '+fmt(employee.scheduledBreaks)+' · Working '+fmt(employee.scheduledWorking)+
+          ' · Available '+fmt(employee.net)));
+      const controls=grid();
+      const status=field(controls,'Daily status','select',[['working','Working'],['absent','Absent'],['driving','Driving']],
+        employee.employeeAbsent?'absent':employee.driving?'driving':'working');
+      const reason=field(controls,'Absence reason (optional)','text',null,employee.absenceReason);
+      const duration=field(controls,'Driving duration','select',[['all','All Day'],['half','½ Day'],['custom','Custom']],employee.driving?.mode);
+      const hours=field(controls,'Driving hours','number',null,employee.driving?.hours);
+      hours.min='0.25';hours.max=String(employee.scheduledWorking??24);hours.step='0.25';
+      function fields() {
+        reason.parentElement.hidden=status.value!=='absent';
+        duration.parentElement.hidden=status.value!=='driving';
+        hours.parentElement.hidden=status.value!=='driving'||duration.value!=='custom';
+      }
+      status.onchange=duration.onchange=fields;fields();
+      const saved=button('Save daily status',async()=>{
+        const payload={employeeIds:[employee.id],kind:'staffing',date:day.date,status:status.value,
+          ...(status.value==='absent'?{absenceReason:reason.value}:{}),
+          ...(status.value==='driving'?{driving:{mode:duration.value,...(duration.value==='custom'?{hours:hours.valueAsNumber}:{})}}:{})};
+        const plan=await api('/availability/preview',payload);
+        await write('/availability',{...payload,token:plan.token,confirmed:true});
+        await open(day.date,true);
+        first('productionCapacityPanel').querySelector('[data-roster-confirmation]').textContent='Daily status saved for '+employee.name+'.';
+      },feedback);
+      row.append(controls,saved);roster.append(row);
+    }
+    parent.append(roster);
+    return roster;
+  }
+
   let capacityDate, mode='weekly', capacityVersion=0, calendarData;
-  async function open(date=capacityDate||today()) {
+  async function open(date=capacityDate||today(),showRoster=false) {
     capacityDate=date;
     const version=++capacityVersion;
     const panel=first('productionCapacityPanel'), toolbar=grid(), message=status(), output=node('div');
     panel.replaceChildren(node('h3','Production Capacity'), toolbar,message,output);
     const input=field(toolbar,'Capacity date','date',null,date);
-    input.onchange=()=>open(input.value);
+    toolbar.append(button('Today',()=>open(today(),showRoster),message));
+    input.onchange=()=>open(input.value,showRoster);
     const view=field(toolbar,'Capacity view','select',[['weekly','Weekly'],['daily','Daily']],mode);
     view.onchange=()=>{mode=view.value;open(input.value);};
     toolbar.append(button('Previous Period',()=>open(shift(input.value,mode==='daily'?-1:-7)),message),
@@ -286,6 +334,11 @@ window.ProductionCapacity = (() => {
       const result=await api('/dashboard'+range(from,to));
       if(version!==capacityVersion) return;
       message.textContent='';
+      const rosterMessage=status();rosterMessage.dataset.rosterConfirmation='';
+      panel.insertBefore(rosterMessage,output);
+      const rosterHost=node('div');panel.insertBefore(rosterHost,output);
+      const rosterDay=result.days.find(day=>day.date===date);
+      if(rosterDay)renderRoster(rosterDay,rosterHost,rosterMessage).open=showRoster;
       const outstanding=node('div');
       panel.insertBefore(outstanding,output);
       globalThis.OutstandingProduction?.capacitySummary(outstanding,from,to);

@@ -6076,9 +6076,9 @@ app.get("/admin/operations-overview/:section", async (req, res) => {
     case "activity": read = () => productionLabor.operationsActivity(today); break;
     case "capacity": read = async () => {
       const { days: [day] } = await productionCapacity.dashboard(today, today);
-      const { generated, scheduled, creditedForecast, available, availabilityComplete, demandComplete,
+      const { generated, scheduled, creditedForecast, available, driving, scheduledWorking, availabilityComplete, demandComplete,
         capacity, warnings } = day;
-      return { generated, scheduled, creditedForecast, available, availabilityComplete, demandComplete, capacity, warnings };
+      return { generated, scheduled, creditedForecast, available, driving, scheduledWorking, availabilityComplete, demandComplete, capacity, warnings };
     }; break;
     case "publication": read = async () => ({
       ...(sharedSchedule ? await sharedSchedule.status() : { enabled: false }),

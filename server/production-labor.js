@@ -45,6 +45,21 @@ function timestamp(value) {
       new Date(value).toISOString() !== value) throw fail('Enter a valid start and finish time.');
   return value;
 }
+function correctionTimestamp(utc, local) {
+  if (!local) return timestamp(utc);
+  const workday=day(local.date);
+  if (!/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(local.time || '')) throw fail('Enter a valid local time.');
+  const time=local.time.length===5?local.time+':00':local.time;
+  const target=Date.parse(workday+'T'+time+'Z');
+  const matching=[5,6].map(hours=>new Date(target+hours*3600000)).filter(value=>{
+    const parts=Object.fromEntries(centralClock.formatToParts(value).map(({type,value})=>[type,value]));
+    return [parts.year,parts.month,parts.day].join('-')===workday &&
+      [parts.hour,parts.minute,parts.second].join(':')===time;
+  });
+  if(!matching.length) throw fail('This local time does not exist because the clocks move forward.');
+  if(matching.length>1 && !['first','second'].includes(local.occurrence)) throw fail('This time occurs twice. Choose its first or second occurrence.');
+  return matching[matching.length>1&&local.occurrence==='second'?1:0].toISOString();
+}
 function notes(value, limit = 2000) {
   if (value == null) return '';
   if (typeof value !== 'string' || value.length > limit) throw fail(`Text must be at most ${limit} characters.`);
@@ -241,31 +256,56 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     return totals;
   }
 
+  async function conflicts(session,start,finish,tx) {
+    const rows=await allSql(`SELECT id,employee_name,item_name,batch_id,batch_snapshot,started_at,finished_at,status
+      FROM production_labor_sessions WHERE employee_id=? AND id<>? AND started_at<?
+        AND (finished_at IS NULL OR finished_at>?) ORDER BY started_at,id`,[session.employee_id,session.id,finish,start],tx);
+    return rows.map(row=>({...row,overlap_ms:duration(row.started_at>start?row.started_at:start,
+      row.finished_at&&row.finished_at<finish?row.finished_at:finish)}));
+  }
+  async function correctionPreview(session,body,tx) {
+    const start=correctionTimestamp(body.started_at,body.start_local), finish=correctionTimestamp(body.finished_at,body.finish_local);
+    if(start>=finish || finish>clock().toISOString()) throw fail('Enter a valid finished interval.');
+    if(!session || session.status!=='finished' || session.revision!==body.revision) throw fail('Only an unchanged, finished session can be corrected.',409);
+    const intervals=await pauses(session,tx);
+    if(intervals.some(([from,to])=>from<start||to>finish)) throw fail('Corrected boundaries must preserve every recorded pause.');
+    const paused=intervals.reduce((sum,[from,to])=>sum+duration(from,to),0);
+    return {start,finish,duration_ms:duration(start,finish),paused_ms:paused,
+      active_ms:duration(start,finish)-paused,conflicts:await conflicts(session,start,finish,tx)};
+  }
+  async function reviewContext(id) {
+    const session=await byId(id);
+    if(!session) throw fail('Session not found.',404);
+    const event=await getSql(`SELECT details FROM production_activity_events WHERE session_id=? AND action='correction_review'
+      ORDER BY id DESC LIMIT 1`,[id]);
+    const evidence=event?JSON.parse(event.details):null;
+    const interval=evidence?.proposed || session;
+    const matches=interval.started_at&&interval.finished_at?await conflicts(session,interval.started_at,interval.finished_at):[];
+    const reason=evidence?.overlapping_session_id ? 'A proposed correction overlapped another session. The saved interval was retained.' :
+      matches.length ? 'This interval overlaps another session for the same employee.' :
+      'This record was flagged for review. Its audit history does not identify a conflicting session or specific condition.';
+    return {reason,conflicts:matches};
+  }
+
   async function correct(id, body) {
-    const start = timestamp(body.started_at), finish = timestamp(body.finished_at);
+    const start = correctionTimestamp(body.started_at,body.start_local), finish = correctionTimestamp(body.finished_at,body.finish_local);
     const reason = notes(body.reason), entryNotes = notes(body.notes);
     if (!reason || start >= finish || finish > clock().toISOString()) throw fail('Enter a correction reason and a valid finished interval.');
     const hash = requestIdentity(body, ['correction', id, body.revision, start, finish, reason, entryNotes]);
     return withTransaction(async tx => {
       if (await replay(body, hash, tx)) return byId(id, tx);
       const session = await byId(id, tx);
-      if (!session || session.status !== 'finished' || body.revision !== session.revision) {
-        throw fail('Only an unchanged, finished session can be corrected.', 409);
-      }
-      const intervals = await pauses(session, tx);
-      if (intervals.some(([from, to]) => from < start || to > finish)) throw fail('Corrected boundaries must preserve every recorded pause.');
-      const overlap = await getSql(`SELECT id FROM production_labor_sessions WHERE employee_id = ? AND id <> ?
-        AND started_at < ? AND (finished_at IS NULL OR finished_at > ?) LIMIT 1`, [session.employee_id, id, finish, start], tx);
+      const preview=await correctionPreview(session,body,tx);
+      const [overlap]=preview.conflicts;
       const now = clock().toISOString();
       const details = { prior: session, proposed: { started_at: start, finished_at: finish, notes: entryNotes }, reason,
         overlapping_session_id: overlap?.id ?? null };
       if (overlap) {
         await runSql(`UPDATE production_labor_sessions SET review_status = 'pending', updated_at = ?, revision = revision + 1 WHERE id = ?`, [now, id], tx);
       } else {
-        const paused = intervals.reduce((sum, [from, to]) => sum + duration(from, to), 0);
         await runSql(`UPDATE production_labor_sessions SET started_at = ?, finished_at = ?, active_ms = ?, paused_ms = ?,
           notes = ?, review_status = 'corrected', updated_at = ?, revision = revision + 1 WHERE id = ?`,
-          [start, finish, duration(start, finish) - paused, paused, entryNotes, now, id], tx);
+          [start, finish, preview.active_ms, preview.paused_ms, entryNotes, now, id], tx);
       }
       await record(id, null, overlap ? 'correction_review' : 'correction', start, now, 'admin', body.request_id, hash, details, tx);
       return byId(id, tx);
@@ -372,6 +412,9 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     }));
     route('get', '/admin/production-labor/:id/history', req => allSql(`SELECT id,action,effective_at,recorded_at,actor,next_session_id,details
       FROM production_activity_events WHERE session_id = ? OR next_session_id = ? ORDER BY id`, [req.params.id, req.params.id]));
+    route('get', '/admin/production-labor/:id/review-context', req => reviewContext(req.params.id));
+    route('post', '/admin/production-labor/:id/correction-preview', async req =>
+      correctionPreview(await byId(req.params.id),req.body || {}));
     route('post', '/admin/production-labor/:id/correct', req => correct(req.params.id, req.body || {}));
   }
 
@@ -423,3 +466,5 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
 module.exports.centralMidnight = centralMidnight;
 module.exports.nextDay = nextDay;
 module.exports.centralDay = centralDay;
+
+module.exports.correctionTimestamp=correctionTimestamp;

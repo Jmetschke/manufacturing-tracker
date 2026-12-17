@@ -115,22 +115,28 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     if (!Array.isArray(employeeIds) || !employeeIds.length || employeeIds.length > 150 ||
       employeeIds.some(id=>!positiveId(id)) || new Set(employeeIds).size!==employeeIds.length) throw fail('Select distinct employees.');
     const day = date(body.date,false), kind = body.kind;
-    if (!['weekly','exception','absence'].includes(kind) || (kind!=='weekly' && employeeIds.length!==1)) throw fail('Choose a weekly schedule or one employee exception.');
+    if (!['weekly','exception','absence','staffing'].includes(kind) || (kind!=='weekly' && employeeIds.length!==1)) throw fail('Choose a weekly schedule or one employee exception.');
+    const staffing=kind==='staffing';
     const absence = kind === 'absence';
+    const dailyEdit=absence||staffing;
+    if(staffing&&!['working','absent','driving'].includes(body.status)) throw fail('Choose a daily staffing status.');
     if (absence && typeof body.employeeAbsent !== 'boolean') throw fail('Choose whether the employee is absent.');
     const days = kind === 'weekly' ? daysBetween(day,addDay(day,6)) : absence ? daysBetween(day,body.through || day,366) : [day];
-    const payload = absence ? null : kind === 'weekly' ? weekly(body.payload) : exception(body.payload);
+    const payload = dailyEdit ? null : kind === 'weekly' ? weekly(body.payload) : exception(body.payload);
     const [people,events] = await Promise.all([roster(tx),eventsThrough(addDay(days.at(-1),1),tx)]);
     const selected = employeeIds.map(id=>people.find(person=>person.id===id && person.active));
     if (selected.some(person=>!person)) throw fail('Select active employees.');
-    const recordKind = absence ? 'exception' : kind;
+    const recordKind = dailyEdit ? 'exception' : kind;
     const edits = employeeIds.flatMap(id => (absence ? days : [day]).map(effective => {
       const prior = events.find(row=>row.employee_id===id && row.kind===recordKind && row.effective_date===effective);
       const data = prior ? json(prior) : {mode:'inherit'};
-      if (absence && data.mode === 'off') data.mode = 'inherit';
-      const value = absence ? exception({ ...data, employeeAbsent:body.employeeAbsent, absenceReason:body.absenceReason }) : payload;
+      if (dailyEdit && data.mode === 'off') data.mode = 'inherit';
+      const value=staffing?exception({...data,employeeAbsent:body.status==='absent',absenceReason:body.absenceReason,
+        driving:body.status==='driving'?body.driving:null}):absence
+        ?exception({...data,employeeAbsent:body.employeeAbsent,absenceReason:body.absenceReason}):payload;
+      if(staffing&&body.status==='driving'&&!value.driving) throw fail('Choose a driving duration.');
       return { employee_id:id,kind:recordKind,effective_date:effective,payload:JSON.stringify(value),
-        notes:absence ? prior?.notes || '' : text(body.notes,1000),revision:(prior?.revision || 0)+1 };
+        notes:dailyEdit ? prior?.notes || '' : text(body.notes,1000),revision:(prior?.revision || 0)+1 };
     }));
     const token = hash([edits,events.filter(row=>employeeIds.includes(row.employee_id))]);
     const keys = new Set(edits.map(row=>key(row.employee_id,row.kind,row.effective_date)));
@@ -161,7 +167,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const value = await setup(body,tx);
       if (body.token!==value.token) throw fail('Availability changed. Preview the current changes before saving.',409);
       if (body.confirmed!==true) throw fail('Confirm the availability preview before saving.');
-      if (value.preview.some(person=>person.days.some(day=>day.warnings.some(message=>message.includes('Overlapping') || message.includes('nonexistent'))))) {
+      if (value.preview.some(person=>person.days.some(day=>day.warnings.some(message=>message.includes('Overlapping') || message.includes('nonexistent') || message.includes('Driving duration exceeds'))))) {
         throw fail('Resolve overlapping shifts and invalid local times before saving.');
       }
       for (const row of value.edits) await runSql('INSERT INTO production_availability_events VALUES (?,?,?,?,?,?,?)',
@@ -433,6 +439,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const capacity = compare(available,scheduled,known.length===workers.length,!unresolved);
       return {date:day,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
+        driving:total('drivingHours'),scheduledWorking:total('scheduledWorking'),
         available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
         scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedLegacy,

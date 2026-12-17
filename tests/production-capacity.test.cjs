@@ -220,3 +220,35 @@ test('overview capacity distinguishes configured shortage, unknown availability 
   assert.equal(day.demandComplete, false);
   assert.deepEqual(day.capacity, {complete:false, shortage:25, unused:null, balance:null});
 });
+
+test('daily staffing deductions use actual scheduled shift length and preserve existing notes and labor',async t=>{
+  const {service,db}=await fixture(t);
+  const weekly={employeeIds:[1],kind:'weekly',date:monday,payload:pattern({shifts:[period('08:00','16:30')],breakMinutes:30})};
+  await set(service,weekly);
+  await set(service,{employeeIds:[1],kind:'exception',date:monday,payload:{mode:'adjust'},notes:'Existing'});
+  const body={employeeIds:[1],kind:'staffing',date:monday,status:'driving'};
+  const get=async()=>(await service.availability(monday,monday)).dates[0].employees[0];
+  for(const [driving,expected] of [[{mode:'all'},0],[{mode:'half'},4],[{mode:'custom',hours:2.5},5.5]]) {
+    await set(service,{...body,driving});
+    const day=await get();
+    assert.equal(day.net,expected);
+    assert.equal(day.scheduledWorking,8);
+    assert.equal(day.absences,0);
+    assert.equal(day.drivingHours,8-expected);
+  }
+  await assert.rejects(set(service,{...body,driving:{mode:'custom',hours:8.25}}));
+  await set(service,{...body,status:'absent',absenceReason:'Fixture absence'});
+  assert.equal((await get()).absences,8);
+  assert.equal((await get()).drivingHours,0);
+  await set(service,{...body,status:'working'});
+  assert.equal((await get()).net,8);
+  const availability=await service.availability(monday,monday);
+  assert.equal(availability.events.find(row=>row.kind==='exception').notes,'Existing');
+  assert.equal(db.prepare('SELECT quantity FROM time_logs').get().quantity,5000);
+  const six=sourcesFor(monday,()=>pattern({shifts:[period('08:00','14:00')]}),
+    ()=>exception({mode:'inherit',driving:{mode:'half'}}));
+  assert.equal(six.net,3);
+  const conflict=sourcesFor(monday,()=>pattern({shifts:[period('08:00','14:00')],commitments:[period('10:00','11:00')]}),
+    ()=>exception({mode:'inherit',driving:{mode:'half'}}));
+  assert.equal(conflict.net,null);
+});

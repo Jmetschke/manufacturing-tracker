@@ -33,7 +33,7 @@ module.exports=function dailyLaborOverview({capacity,outstanding,labor,location,
     const remainingSeconds=day.demandComplete&&work.every(row=>row.remainingSeconds!=null)
       ?work.reduce((sum,row)=>sum+row.remainingSeconds,0):null;
     return {date,location,neededHours:day.scheduled,scheduledHours:day.gross,absenceHours:day.absences,
-      breakHours:day.breaks,commitmentHours:day.commitments,availableHours:day.available,
+      drivingHours:day.driving,breakHours:day.breaks,commitmentHours:day.commitments,availableHours:day.available,
       demandComplete:day.demandComplete,availabilityComplete:day.availabilityComplete,
       comparison:{complete:day.capacity.complete,shortage:day.capacity.shortage,unused:day.capacity.unused},
       actualFinalizedHours:activity.finalizedMs/3600000,remainingHours:remainingSeconds==null?null:remainingSeconds/3600,

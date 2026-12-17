@@ -84,6 +84,7 @@ const OperationsOverview = (() => {
       ["Scheduled demand" + (data.demandComplete ? "" : " (known subtotal)"), hours(data.scheduled)],
       ["Forecast allocations included in demand", hours(data.creditedForecast)],
       ["Forecast labor for today’s cooks (all work dates)", hours(data.generated)],
+      ["Driving deductions", hours(data.driving)],
       ["Available employee hours" + (!data.availabilityComplete && data.available != null ? " (known subtotal)" : ""), hours(data.available)],
       [data.capacity.complete ? "Capacity shortfall" : "Minimum known shortfall", shortfall]
     ]));
@@ -150,6 +151,8 @@ const OperationsOverview = (() => {
     }
   }
 
+  const rosterShortcut=destination("Daily Labor Roster", "productionCapacity", {roster:true});
+  refresh.after(rosterShortcut);
   refresh.addEventListener("click", load);
   panel.querySelector('[data-operations-link="invoice"]').addEventListener("click", () =>
     showAdminTab("ordered", { focus: "ordered_import_pdf" }));

@@ -7019,7 +7019,7 @@ async function loadActiveAdminTabData(context, { refresh = false } = {}) {
       }
       return loadFlaggedEntryReview();
     case "entries": return loadReport();
-    case "productionCapacity": return ProductionCapacity.open(context?.date);
+    case "productionCapacity": return ProductionCapacity.open(context?.date,context?.roster);
     case "employeeAvailability": return ProductionCapacity.availability(context?.date, context?.employeeId);
     case "productionPerformance": return ProductionProgress.performance();
     case "ordered": return loadOrderedAdminData(context);

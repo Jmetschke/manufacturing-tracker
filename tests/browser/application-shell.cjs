@@ -263,6 +263,8 @@ async function verifyLaborWorkspace(browser, fixture, location, mode, artifacts)
       const record = sessions.locator(".production-session").filter({hasText:"Synthetic review fixture"});
       await record.getByRole("button",{name:"Review Correction"}).click();
       await record.getByLabel("Correction or review reason").fill("Synthetic reviewed original interval");
+      await record.getByRole("button",{name:"Preview Correction"}).click();
+      await record.getByText("No session overlap found.",{exact:true}).waitFor();
       await record.getByRole("button",{name:"Save Correction"}).click();
       await sessions.getByText(/Correction saved with the original activity history/).waitFor();
       await page.goto("/admin.html#section=review");
@@ -314,6 +316,11 @@ async function verify(browser, fixture, location, mode, artifacts) {
   assert.equal(await page.locator(".app-heading-brand strong").textContent(), expected);
   const status = await (await desktop.request.get("/admin/shared-schedule")).json();
   assert.deepEqual(status, mode === "primary" ? { stale: false, pendingDates: [] } : { enabled: false });
+  await page.goto("/admin.html#section=overview");
+  await page.getByRole("link",{name:"Daily Labor Roster",exact:true}).click();
+  await page.getByText(/Daily Labor Roster · /).waitFor();
+  await page.getByText("Driving deductions · Unknown",{exact:true}).waitFor();
+  await page.goto("/admin.html#section=calendar");
   const database = await (await desktop.request.get("/admin/database-status")).json();
   assert.equal(database.database.url, undefined);
   assert.equal(database.database.path, undefined);
