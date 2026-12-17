@@ -92,6 +92,67 @@ const StorageLocations = (() => {
     if(receipt.notes) card.append(element('p',receipt.notes));
     return card;
   }
+  function setupSearch() {
+    const form=document.getElementById('storageInventorySearch');
+    if(!form) return;
+    const input=form.querySelector('input'),submit=form.querySelector('button');
+    const dialog=element('dialog');
+    dialog.className='storage-search-results';
+    dialog.setAttribute('aria-labelledby','inventorySearchResultsTitle');
+    form.after(dialog);
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();
+      const keyword=input.value.trim();
+      if(!keyword) { input.reportValidity();return; }
+      const search=keyword.toLowerCase();
+      submit.disabled=true;
+      try {
+        const current=await request('/storage-locations?view=current');
+        const groups=current.map(location=>({location,matches:location.items.filter(item=>
+          [item.item_name,item.original_description,item.standard_item_name,item.original_supplier,item.category || 'Needs classification',item.notes]
+            .some(value=>String(value ?? '').toLowerCase().includes(search)))})).filter(group=>group.matches.length);
+        const count=groups.reduce((sum,group)=>sum+group.matches.length,0);
+        const title=element('h2','Inventory Search Results');title.id='inventorySearchResultsTitle';
+        const close=element('button','Close Results');close.type='button';close.onclick=()=>dialog.close();
+        dialog.replaceChildren(title,element('p',keyword+' · '+count+' matching records · '+groups.length+' locations'),close);
+        if(!count)dialog.append(element('p','No current inventory matches this keyword.'));
+        for(const {location,matches} of groups) {
+          const group=element('section');group.append(element('h3',location.name));
+          for(const item of matches) {
+            const card=element('article');
+            const name=item.standard_item_name || item.item_name;
+            card.append(element('h4',name),element('p',location.name+' · '+(item.quantity ?? 'Quantity unavailable')+' '+(item.unit || '')+
+              (item.units_per_package==null?'':' · '+item.units_per_package+' items per package')));
+            if(item.original_description && item.original_description!==name) card.append(element('p','Original description: '+item.original_description));
+            card.append(element('p',item.category || 'Needs classification'));
+            if(item.source==='delivery' && item.placed_at)card.append(element('p','Received '+item.placed_at));
+            if(item.original_supplier)card.append(element('p','Supplier: '+item.original_supplier));
+            if(item.notes)card.append(element('p',item.notes));
+            const view=element('button','View in Location');view.type='button';
+            view.setAttribute('aria-label','View in Location: '+name+' · '+location.name);
+            view.onclick=()=>{
+              dialog.close();
+              locations=current;
+              expanded.add(location.id+':'+(item.category || 'unclassified'));
+              render();
+              const row=[...document.querySelectorAll('#storageCards [data-storage-record]')]
+                .find(row=>row.dataset.storageRecord===location.id+':'+item.source+':'+item.id);
+              if(row) {
+                row.classList.add('storage-search-highlight');
+                row.scrollIntoView({block:'center'});
+                row.focus({preventScroll:true});
+              }
+            };
+            card.append(view);group.append(card);
+          }
+          dialog.append(group);
+        }
+        dialog.showModal();
+        close.focus();
+      }catch(error){document.getElementById('storageStatus').textContent=error.message;}
+      finally {submit.disabled=false;}
+    });
+  }
   function render() {
     const container = document.getElementById('storageCards');
     if (!container) return;
@@ -135,6 +196,8 @@ const StorageLocations = (() => {
       });
       location.items.forEach(item => {
         const row = element('li');
+        row.dataset.storageRecord=location.id+':'+item.source+':'+item.id;
+        row.tabIndex=-1;
         if (!item.category) { row.className='storage-unclassified-item'; row.append(element('strong','Needs classification')); }
         const categoryLabel=element('label','Classification');
         const categorySelect=element('select');
@@ -286,6 +349,7 @@ const StorageLocations = (() => {
     try { await refresh(); render(); status.textContent = ''; }
     catch (error) { status.textContent = error.message; }
   }
+  setupSearch();
   document.querySelectorAll('[data-storage-location]').forEach(bind);
   function prepare() {
     return refresh().catch(error => { document.getElementById('storageStatus').textContent = error.message; });

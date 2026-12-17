@@ -2946,7 +2946,10 @@
 </section>
 
 <script src="employees.js"></script>
-<section id="storagePanel" class="admin-panel"><h2>Received Items &amp; Storage</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
+<section id="storagePanel" class="admin-panel"><h2>Received Items &amp; Storage</h2><p>Items placed in each location from received deliveries and manual entries.</p><button type="button" onclick="StorageLocations.addLocation()">Add location</button><button type="button" onclick="StorageLocations.load()">Refresh</button><form id="storageInventorySearch">
+  <label>Inventory keyword <input type="search" required maxlength="180" placeholder="Item, supplier, classification or notes"></label>
+  <button type="submit">Search</button>
+</form><p id="storageStatus" role="status"></p><button type="button" onclick="StorageLocations.print()">Print room inventory</button><div id="storageCards"></div></section>
 <section id="bulkInventoryPanel" class="admin-panel"></section>
 <section id="productionLaborPanel" class="admin-panel"></section>
 <section id="productionReadinessPanel" class="admin-panel"></section>

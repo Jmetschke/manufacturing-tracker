@@ -5940,7 +5940,7 @@ currentPackages.register(app, express.raw({ type: ["application/vnd.openxmlforma
 // Shared storage endpoints are available to signed-in users and administrators.
 app.get("/storage-locations", async (req, res) => {
   try {
-    await runSql(`INSERT OR IGNORE INTO storage_locations (name)
+    if(req.query.view!=='current') await runSql(`INSERT OR IGNORE INTO storage_locations (name)
       SELECT DISTINCT trim(received_location) FROM ordered_items
       WHERE received_date IS NOT NULL AND trim(coalesce(received_location, '')) <> ''`);
     const locations = await allSql("SELECT * FROM storage_locations WHERE deleted = 0 ORDER BY id");

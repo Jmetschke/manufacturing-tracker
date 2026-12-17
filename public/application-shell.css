@@ -226,3 +226,15 @@ body[data-app-shell] :is(.item-master-import-actions,.task-average-import-action
   min-width: 0;
   width: min(100%, 22rem);
 }
+
+#storageInventorySearch {
+  display: flex;
+  gap: .5rem;
+  align-items: end;
+  flex-wrap: wrap;
+  margin-block: 1rem;
+}
+#storageInventorySearch label { display: grid; flex: 1 1 16rem; min-width: 0; }
+.storage-search-results { width: min(46rem, calc(100% - 2rem)); max-height: 85dvh; overflow: auto; }
+.storage-search-results article { border-top: 1px solid #dce2e9; padding: .75rem 0; }
+.storage-search-highlight { outline: 2px solid var(--shell-accent); outline-offset: 2px; }
