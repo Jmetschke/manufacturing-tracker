@@ -42,30 +42,64 @@ function centralDates(now = new Date()) {
   return { today, tomorrow };
 }
 
+const DELIVERY_HEADERS = ['STORE', 'DELIVERY DATE', 'PICK-UP TIME', 'DELIVERY TIME', 'DRIVERS', 'VAN'];
+
+function deliveryHeader(rows) {
+  let closest = { columns: new Map(), duplicates: new Set(), rowIndex: -1 };
+  let identified;
+  for (const [rowIndex, row] of rows.entries()) {
+    const columns = new Map();
+    const duplicates = new Set();
+    row.forEach((value, index) => {
+      let header = cellText(value).replace(/\s+/g, ' ').toUpperCase();
+      if (header === 'DRIVER') header = 'DRIVERS';
+      if (!DELIVERY_HEADERS.includes(header)) return;
+      if (columns.has(header)) duplicates.add(header);
+      else columns.set(header, index);
+    });
+    const candidate = { columns, duplicates, rowIndex };
+    if (columns.size > closest.columns.size) closest = candidate;
+    if (columns.size !== DELIVERY_HEADERS.length) continue;
+    if (duplicates.size) throw new Error('Ambiguous delivery headers: ' + [...duplicates].join(', ') + '.');
+    if (identified && DELIVERY_HEADERS.some(header => identified.columns.get(header) !== columns.get(header))) {
+      throw new Error('Multiple delivery header rows have different column mappings.');
+    }
+    identified ??= candidate;
+  }
+  if (identified) return identified;
+  const missing = DELIVERY_HEADERS.filter(header => !closest.columns.has(header));
+  const errors = [];
+  if (missing.length) errors.push('Missing delivery headers: ' + missing.join(', '));
+  if (closest.duplicates.size) errors.push('Ambiguous delivery headers: ' + [...closest.duplicates].join(', '));
+  if (errors.length) throw new Error(errors.join('. ') + '.');
+  return closest;
+}
+
 function parseDeliveryAssignments(rows, now = new Date()) {
   const { today, tomorrow } = centralDates(now);
+  const { columns, rowIndex } = deliveryHeader(rows);
   const groups = new Map();
   let missingDriver = 0;
   let conflictingDetails = 0;
-  for (const row of rows) {
-    const date = isoDate(row[15]);
+  for (const row of rows.slice(rowIndex + 1)) {
+    const date = isoDate(row[columns.get('DELIVERY DATE')]);
     if (!date || date < today) continue;
-    const name = cellText(row[0]);
+    const name = cellText(row[columns.get('STORE')]);
     if (!name) continue;
-    const driver = cellText(row[18]).replace(/\s+/g, ' ');
+    const driver = cellText(row[columns.get('DRIVERS')]).replace(/\s+/g, ' ');
     if (!driver) {
       missingDriver++;
       continue;
     }
     const key = `${date}:${driver.toLowerCase()}`;
-    const departureTime = deliveryTime(row[16]);
-    const van = cellText(row[19]);
+    const departureTime = deliveryTime(row[columns.get('PICK-UP TIME')]);
+    const van = cellText(row[columns.get('VAN')]);
     const assignment = groups.get(key) ?? { date, driver, departureTime: '', van: '', stops: [] };
     if ((assignment.departureTime && departureTime && assignment.departureTime !== departureTime) ||
         (assignment.van && van && assignment.van.toLowerCase() !== van.toLowerCase())) conflictingDetails++;
     assignment.departureTime ||= departureTime;
     assignment.van ||= van;
-    assignment.stops.push({ name, time: deliveryTime(row[17]) });
+    assignment.stops.push({ name, time: deliveryTime(row[columns.get('DELIVERY TIME')]) });
     groups.set(key, assignment);
   }
   const assignments = [...groups.values()].sort((a, b) => a.date.localeCompare(b.date));
@@ -103,15 +137,22 @@ function register(app, { raw, readWorkbook, runSql, allSql, getSql, withTransact
     try {
       if (!Buffer.isBuffer(req.body) || !req.body.length) throw new Error();
       rows = await readWorkbook(req.body, { sheet: SHEET });
-      if (!rows.some(row => cellText(row[15]).toUpperCase() === 'DELIVERY DATE' &&
-          /^DRIVERS?$/i.test(cellText(row[18])))) throw new Error();
     } catch {
-      return res.status(400).json({ message: 'Choose a delivery workbook with the ORDERS TO DELIVER sheet and its delivery date and driver columns.' });
+      return res.status(400).json({ message: 'Choose a delivery workbook with the ORDERS TO DELIVER sheet. Existing assignments were preserved.' });
+    }
+    const now = clock();
+    let parsed;
+    try {
+      parsed = parseDeliveryAssignments(rows, now);
+    } catch (error) {
+      return res.status(400).json({ message: error.message + ' Existing assignments were preserved.' });
+    }
+    const { today, assignments, missingDriver, conflictingDetails } = parsed;
+    if (!assignments.length) {
+      return res.status(400).json({ message: 'No valid deliveries for today or upcoming dates were found. Existing assignments were preserved.' });
     }
     try {
       const { added, ...result } = await withTransaction(async tx => {
-        const now = clock();
-        const { today, assignments, missingDriver, conflictingDetails } = parseDeliveryAssignments(rows, now);
         const existing = await allSql('SELECT delivery_date, card FROM delivery_assignments WHERE delivery_date >= ?', [today], tx);
         const keys = new Set(existing.map(row => cardKey({ date: row.delivery_date, driver: JSON.parse(row.card).driver })));
         await runSql('DELETE FROM delivery_assignments WHERE delivery_date >= ?', [today], tx);
