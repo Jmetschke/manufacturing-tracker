@@ -297,6 +297,10 @@ app.post("/logout", (req, res) => {
   res.json({ message: "Access cleared" });
 });
 
+// Dedicated peer authentication is checked before the browser login middleware.
+app.get("/internal/production-rates/v1/catalog", (req,res) => productionRateExchange.response(req,res,'catalog'));
+app.get("/internal/production-rates/v1/rates", (req,res) => productionRateExchange.response(req,res,'rates'));
+
 app.use((req, res, next) => {
   if (isAdminPath(req.path)) {
     if (hasAdminAccess(req)) return next();
@@ -2039,6 +2043,12 @@ const outstandingProduction = require("./server/outstanding-production")({
 });
 outstandingProduction.register(app);
 
+const productionRateExchange = require("./server/production-rate-exchange").createProductionRateExchange({
+  location:db.deploymentIdentity?.code,env:process.env,allSql,getSql,runSql,withTransaction,
+  outstanding:outstandingProduction,requireAdmin:requireAdminAccessRoute
+});
+productionRateExchange.register(app);
+
 const productionRescheduling = require("./server/production-rescheduling")({
   allSql,getSql,runSql,withTransaction,calendarDb,primaryDb:db,split:hasSeparateCalendarDb,
   parseCalendar:parseSchedulePayloadForCleanup,capacity:productionCapacity,outstanding:outstandingProduction,
@@ -2401,6 +2411,7 @@ async function initializeDatabase() {
   await productionCapacity.initialize();
   await outstandingProduction.initialize();
   await checklistConfirmations.initialize();
+  await productionRateExchange.initialize();
   await productionRescheduling.initialize();
   await seedInitialItems();
   await seedItemProductionCompanies();

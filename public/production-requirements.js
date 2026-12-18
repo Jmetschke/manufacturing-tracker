@@ -28,6 +28,7 @@ window.ProductionRequirements = (() => {
   const advanced = node('details');
   advanced.append(node('summary','Advanced Settings'), filters, portfolio, workspace);
   panel.append(node('h3', 'Production Requirements'), feedback, assignmentEditor, advanced);
+  window.ProductionRateMatches?.mount(panel);
 
   function message(text) { feedback.textContent = text || ''; }
   function list(values) {
