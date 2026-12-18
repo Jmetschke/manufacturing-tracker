@@ -112,9 +112,8 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
       const page=await context.newPage();
       page.on('pageerror',error=>console.warn('Page error',error.message));
       page.setDefaultTimeout(10000);
-      await page.goto('/admin.html');
+      await page.goto('/admin.html#section=calendar');
       const activate=locator=>mobile ? locator.tap() : locator.click();
-      await activate(page.getByRole('button',{name:'Calendar',exact:true}));
       const source=page.locator('[data-schedule-date="'+(mobile?monday:date)+'"]');
       await source.locator('.admin-batch-item').waitFor();
       if(mobile) {
@@ -145,6 +144,7 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
       assert.equal(history[0].option,mobile?'B':'A');
       const scheduled=await (await context.request.get('/admin/outstanding-production/schedule?date='+tuesday)).json();
       assert.equal(scheduled.find(row=>row.batchId===batch.id).cookDate,history[0].target);
+      if(process.env.MT_COOK_MOVE_ONLY==='1'){await context.close();continue;}
       const currentDay=page.locator('[data-schedule-date="'+history[0].target+'"]');
       await activate(currentDay.locator('.admin-calendar-date'));
       const card=page.locator('details').filter({has:page.locator('summary', {hasText:/^Manufacturing Progress$/})}).last();
@@ -199,6 +199,6 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
       }
       await context.close();
     }
-    console.log('Passed desktop and emulated iPhone production card, performance, scheduling, plus direct-touch employee partial progress, completion and correction.');
+    console.log(process.env.MT_COOK_MOVE_ONLY==='1'?'Passed desktop drag-and-drop and emulated iPhone Move Cook with retained allocation history.':'Passed desktop and emulated iPhone production card, performance, scheduling, plus direct-touch employee partial progress, completion and correction.');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

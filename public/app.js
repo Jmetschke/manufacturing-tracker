@@ -1387,10 +1387,15 @@ function createDailyBatchTrackerCard(batch,model,today,employee) {
   }
   const details=document.createElement("details");
   const label=document.createElement("summary");
-  label.textContent="Batch Details";
+  label.textContent=model?.modern?"Batch Details":"Batch Details & Calendar Checklist";
   details.append(label);
   appendBatchMetrc(details,batch);
-  appendBatchPriority(details,batch);
+  appendBatchPriority(details,batch,loadDailyReport);
+  if(model?.reviewPriority) {
+    const note=document.createElement("p");
+    note.textContent="An administrative priority review controls the effective priority.";
+    details.append(note);
+  }
   appendBatchNotes(details,batch);
   const status=document.createElement("p"),list=document.createElement("div");
   status.setAttribute("role","status");
@@ -1408,6 +1413,8 @@ function createDailyBatchTrackerCard(batch,model,today,employee) {
   };
   if(model?.modern) {
     const checklist=window.ProductionProgress?.employee(card,employee,employee,()=>batch.batch_id,false,false,view=>{
+      batch.revision=view.calendarRevision;
+      batch.checklist=view.calendarChecklist||batch.checklist;
       legacy(new Set(view.rows.map(row=>row.checklistKey).filter(Boolean)));
       const relevant=view.rows.filter(row=>row.designation==='required'&&!['cancelled','not_applicable'].includes(row.status));
       setSummary(relevant.filter(row=>row.status==='completed').length,relevant.length,relevant.find(row=>['ready','pending'].includes(row.sequenceStatus))?.name);
@@ -1475,7 +1482,11 @@ async function loadDailyReport() {
     testPickups: [],
     processingTasks: []
   };
-  const models=new Map((work?.batches||[]).map(batch=>[batch.id,batch]));
+  if(!work) {
+    document.getElementById("dailyWorkingBatches").textContent="Production checklist information is temporarily unavailable. Refresh to retry.";
+    return;
+  }
+  const models=new Map(work.batches.map(batch=>[batch.id,batch]));
   const workingBatches=getBatchesFromScheduleRows(rows);
   const represented=new Set((work?.batches||[]).flatMap(batch=>batch.coveredTaskIds));
   scheduleDay.tasks=filterDailyIncompleteTasks(scheduleDay.tasks||[],workingBatches).filter(task=>!represented.has(task.batch_task_id));

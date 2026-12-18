@@ -120,6 +120,7 @@ function renderAdminCalendar(gridStart, options = {}) {
 
     const dateLabel = document.createElement("div");
     dateLabel.className = "admin-calendar-date";
+    dateLabel.dataset.weekday=dayNames[date.getDay()];
     dateLabel.textContent = `${date.getMonth() + 1}/${date.getDate()}`;
     cell.appendChild(dateLabel);
 
@@ -197,7 +198,9 @@ function setupCalendarEventDrag(item, event) {
     if (key.key === "Enter" || key.key === " ") { key.preventDefault(); select(); event.open?.(); }
   });
   item.tabIndex = 0;
-  item.title = event.kind === "batch" ? "Select and drag this production batch to another date." : "Select and drag this event to another day. The drop date becomes the new start date.";
+  item.title = event.kind === "batch" ? "Open batch details or drag to move the cook." :
+    event.kind === "allocation" ? "Open the allocation or drag to propose a new work date." :
+      "Select and drag this event to another day. The drop date becomes the new start date.";
   item.addEventListener("dragstart", drag => {
     if (calendarEventMovePending || scheduleDaySavePending) { drag.preventDefault(); return; }
     select();

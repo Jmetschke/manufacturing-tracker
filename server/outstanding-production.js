@@ -269,7 +269,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       if(query.brand && row.brand!==query.brand || from && row.cookDate<from || to && row.cookDate>to) return false;
       if(query.priority && row.priority!==Number(query.priority)) return false;
       if(query.forecast && row.forecastStatus!==query.forecast) return false;
-      if(query.scope==='historical' ? !row.historical : query.scope==='closed' ? !row.closed : query.scope!=='all' && (row.historical||row.closed)) return false;
+      if(query.scope==='historical' ? !row.historical : query.scope==='closed' ? !row.closed : !['all','future'].includes(query.scope) && (row.historical||row.closed)) return false;
       if(query.status || query.phase || query.requirement || work || query.allocation) return row.requirements.some(req=>{
         if(query.status && req.status!==query.status || query.phase && req.phase!==query.phase ||
           query.requirement && !req.name.toLowerCase().includes(String(query.requirement).toLowerCase()) ||
@@ -281,7 +281,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     });
     match.sort((a,b)=>a.priority-b.priority || Number(b.requirements.some(r=>r.overdue))-Number(a.requirements.some(r=>r.overdue)) ||
       (a.target||'9999').localeCompare(b.target||'9999') || a.cookDate.localeCompare(b.cookDate));
-    const summary=await progressSummaries(query.progress?match:match.slice((page-1)*20,page*20));
+    const exception=query.workspace==='exceptions';
+    const summary=await progressSummaries(exception||query.progress?match:match.slice((page-1)*20,page*20));
     const filtered=query.progress?match.filter(row=>{
       const progress=summary.get(row.id);
       if(!progress)return false;
@@ -291,6 +292,26 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         incomplete:!progress.remaining.complete,overdue:progress.schedule.overdueCook||progress.variance.overdueRequirementIds.length>0,
         completed:progress.classification==='completed',closed:progress.classification==='administrative_or_unresolved_closure'}[query.progress];
     }):match;
+    if(exception) {
+      const today=centralDay(clock());
+      const order=Object.keys(workState.exceptionLabels);
+      const assessed=filtered.map(batch=>{
+        const progress=summary.get(batch.id);
+        return {...batch,progress,exception:workState.assess(batch,progress,today)};
+      }).filter(batch=>{
+        if(query.scope==='future')return batch.cookDate>today&&!batch.exception.active;
+        if(['all','historical','closed'].includes(query.scope))return true;
+        return batch.exception.active||batch.exception.issues.includes('overdue');
+      });
+      assessed.sort((a,b)=>order.indexOf(a.exception.group)-order.indexOf(b.exception.group)||a.priority-b.priority||
+        (a.exception.oldest||a.cookDate).localeCompare(b.exception.oldest||b.cookDate)||a.id.localeCompare(b.id));
+      const totals=Object.fromEntries(order.map(key=>[key,assessed.filter(batch=>batch.exception.group===key||batch.exception.issues.includes(key)).length]));
+      const selected=query.exception?assessed.filter(batch=>batch.exception.group===query.exception||batch.exception.issues.includes(query.exception)):assessed;
+      const known=selected.filter(batch=>batch.progress?.remaining.knownSeconds!=null);
+      return {total:selected.length,page,pageSize:20,rows:selected.slice((page-1)*20,page*20),
+        totals,labels:workState.exceptionLabels,knownSeconds:known.length?known.reduce((sum,batch)=>sum+batch.progress.remaining.knownSeconds,0):null,
+        incomplete:selected.filter(batch=>!batch.progress?.remaining.complete).length};
+    }
     return {total:filtered.length,page,pageSize:20,rows:filtered.slice((page-1)*20,page*20).map(row=>({...row,progress:summary.get(row.id)}))};
   }
   async function rescheduleReviewVersion(id,tx) {
@@ -492,6 +513,12 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     if(proposed.days[0].capacity.shortage>0) warning.push('This would exceed known available production capacity.');
     if(terminal.has(line.status)||batch.closed) warning.push('Reopen the reviewed work before scheduling.');
     if(prior && prior.work_date!==work) {
+      const previousLine=batch.requirements.find(row=>row.id===prior.requirement_id);
+      if(batch.closed||terminal.has(previousLine?.status)||terminal.has(line.status))
+        throw fail('Completed or closed work retains its assigned date. Schedule separately reviewed unfinished work.',409);
+      if(previousLine?.progress>0||['partial','in_progress'].includes(previousLine?.status)||prior.work_date<centralDay(clock())) {
+        warning.push('Review the outstanding hours before moving this allocation. Preserve previously performed work on its original date.');
+      }
       const old=await capacity.dashboard(prior.work_date,prior.work_date,null,projection);
       return {before:current.days[0],after:proposed.days[0],originAfter:old.days[0],warning};
     }
@@ -530,7 +557,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       return model;
     });
     const sequenceRevision=digest([batch.id,batch.snapshotId,calendarRevision,rows.map(row=>[row.id,row.status,row.revision,row.preceding.map(r=>r.id)])]);
-    return {id:batch.id,product:batch.name,cookDate:batch.cookDate,closed:batch.closed,calendarRevision,sequenceRevision,rows};
+    return {id:batch.id,product:batch.name,cookDate:batch.cookDate,closed:batch.closed,calendarRevision,sequenceRevision,calendarChecklist:batch.checklist.steps,rows};
   }
 
   async function confirmSequence(id,body,key,admin) {
@@ -627,7 +654,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         !['not_applicable','cancelled'].includes(req.status));
       const assigned=batch.requirements.filter(req=>workState.outstanding(req)&&req.allocations.some(row=>row.work_date===today));
       const next=required.find(workState.outstanding);
-      return {id:batch.id,priority:batch.priority,closed:batch.closed,started:workState.started(batch,summaries.get(batch.id)),
+      return {id:batch.id,priority:batch.priority,reviewPriority:batch.review?.priority??null,closed:batch.closed,started:workState.started(batch,summaries.get(batch.id)),
         modern:batch.requirements.some(req=>req.measurementScope)&&batch.forecastStatus!=='stale',
         coveredTaskIds:[...new Set(batch.requirements.flatMap(req=>req.allocations.map(row=>row.legacy_task_id).filter(Boolean)))],
         oldestWork:required.filter(workState.outstanding).flatMap(req=>req.allocations.map(row=>row.work_date)).sort()[0]||batch.cookDate,

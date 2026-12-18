@@ -999,7 +999,14 @@ function appendBatchList(container, payload, sourceDate = "") {
     item.className = "admin-batch-item";
     if (sourceDate) setupCalendarEventDrag(item, { kind: "batch", batch_id: batch.batch_id, batchType, batchIndex: batch.legacyIndex ?? batchIndex,
       item: batch.item, sourceDate, date: sourceDate,
-      open:()=>renderAdminFocusedDay(sourceDate,{batchHijnx:batchType==="hijnx"?[batch]:[],batchSb:batchType==="sb"?[batch]:[],testPickups:[]},[],[],[],[]) });
+      open:()=>{
+        const focused={...batch,batchType,batchIndex:batch.legacyIndex??batchIndex,scheduleDate:sourceDate,revision:adminScheduleRevisions.get(sourceDate)};
+        renderAdminFocusedDay(sourceDate,{batchHijnx:batchType==="hijnx"?[focused]:[],batchSb:batchType==="sb"?[focused]:[],testPickups:[]},[],[],[],[]);
+        const edit=document.createElement("button");
+        edit.type="button";edit.textContent="Edit Batch";
+        edit.onclick=()=>{closeAdminCalendarDayFocus();editScheduleDay(sourceDate);};
+        document.getElementById("adminCalendarDayFocusBody").prepend(edit);
+      } });
     item.textContent=[batch.item,batch.units&&batch.units+" units",batchType==="hijnx"?"Hijnx":"Snackbar",
       "Batch "+(batchIndex+1)].filter(Boolean).join(" · ");
     batchList.appendChild(item);

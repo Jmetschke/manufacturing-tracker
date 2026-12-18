@@ -569,8 +569,11 @@ async function verify(browser, fixture, location, mode, artifacts) {
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM production_checklist_observations").get().n, 1);
     db.close();
     await production.getByRole("link", { name: /calendar checklists/ }).click();
-    const batchCards = phone.locator("#dailyWorkingBatches .daily-working-batch").filter({ hasText: "250 units" });
-    assert.equal(await batchCards.getByLabel("Packaging — Complete", { exact: true }).isChecked(), true);
+    const batchCard = phone.locator("#dailyCompletedBatches .production-worklist-card").filter({ hasText: "250 units" });
+    await phone.locator("#dailyCompletedBatchCount").click();
+    await batchCard.getByText("1 of 1 required tasks complete",{exact:true}).waitFor();
+    await batchCard.getByText("View Checklist",{exact:true}).click();
+    await batchCard.getByText(/Counting.*Completed/).waitFor();
     const recovered = phone.waitForResponse(response => new URL(response.url()).pathname.startsWith("/production-labor/active/"));
     await phone.locator("[data-active-production]").click();
     await recovered;

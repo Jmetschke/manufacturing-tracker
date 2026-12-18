@@ -7,7 +7,7 @@ function getBatchAge(date, today = new Date()) {
     Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) / 86400000);
   return { days, color: days < 1 ? 'neutral' : days <= 5 ? 'green' : days <= 8 ? 'yellow' : days <= 12 ? 'orange' : 'red' };
 }
-function appendBatchPriority(card, batch) {
+function appendBatchPriority(card, batch, onSaved) {
   const age = getBatchAge(batch.scheduleDate);
   card.classList.add('batch-age-' + age.color);
   const header = document.createElement('div');
@@ -44,6 +44,7 @@ function appendBatchPriority(card, batch) {
       if (!response.ok) throw new Error(await response.text());
       applyDailyBatchMetadata(await response.json());
       status.textContent = 'Priority saved.';
+      await onSaved?.();
     } catch (error) {
       select.value = String(previous);
       status.textContent = `Could not save priority: ${error.message}`;

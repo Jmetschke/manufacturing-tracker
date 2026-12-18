@@ -18,7 +18,7 @@ window.OutstandingProduction=(()=>{
   }
   async function save(path,body) {
     const key=JSON.stringify([path,body]);
-    if(!requests.has(key)) requests.set(key,crypto.randomUUID());
+    if(!requests.has(key)) requests.set(key,window.newProductionRequestId());
     const result=await request(path,{...body,requestId:requests.get(key)});
     requests.delete(key);calendarLoad=null;
     return result;
@@ -120,6 +120,7 @@ window.OutstandingProduction=(()=>{
   }
   function allocationForm(model,req,people,reload,prior,targetDate) {
     const batch=model.batch, wrap=details(prior?'Edit or Reconcile Allocation':'Schedule Requirement'), fields=grid(), feedback=status(), preview=node('div');
+    wrap.dataset.manageAllocation='';
     wrap.append(fields,feedback,preview);
     if(prior && prior.snapshot_id!==batch.snapshotId) wrap.append(node('p','This allocation uses an earlier snapshot. Saving explicitly reassigns this allocation to the selected current requirement.'));
     const selected=input(fields,'Current forecast requirement','select',[['','Choose requirement'],...batch.requirements
@@ -167,7 +168,7 @@ window.OutstandingProduction=(()=>{
     },feedback));
     return wrap;
   }
-  async function renderBatch(container,id,people) {
+  async function renderBatch(container,id,people,afterSave) {
     const model=await request(root+'/batches/'+id), batch=model.batch;
     container.replaceChildren(node('p','Cook date '+batch.cookDate+' · Batch '+batch.id+' · Quantity '+(batch.quantity??'Unknown')+' '+(batch.basis||'basis unresolved')),
       node('p','Saved profile '+(batch.version??'unavailable')+' · Forecast '+batch.forecastStatus+' · Priority '+batch.priority+
@@ -188,7 +189,7 @@ window.OutstandingProduction=(()=>{
       const section=details('Manufacturing Progress');
       section.append(ProductionProgress.render(model.progress));container.append(section);
     }
-    globalThis.ProductionProgress?.admin(container,batch.id).open();
+    globalThis.ProductionProgress?.admin(container,batch.id,{onSaved:afterSave}).open();
     const forecasts=details('Forecast and Review History');
     forecasts.append(list(model.history.map((row,index)=>'Revision '+row.revision+(index===model.history.length-1?' · Original':'')+' · '+
       hours(row.estimate.totalLaborSeconds==null?null:row.estimate.totalLaborSeconds/3600)+' · '+row.purpose)),
@@ -196,7 +197,7 @@ window.OutstandingProduction=(()=>{
     list(model.reviews.map(row=>row.recordedAt+' · '+label(row.status)+' · '+row.reason)));
     if(model.currentPreview)forecasts.append(node('p','Current unsaved preview · '+hours(model.currentPreview.totalLaborSeconds==null?null:model.currentPreview.totalLaborSeconds/3600)));
     container.append(forecasts);
-    const reload=()=>renderBatch(container,id,people);
+    const reload=()=>afterSave?afterSave():renderBatch(container,id,people);
     container.append(reviewForm(model,null,reload,people));
     for(const row of batch.requirements) {
       const entry=details(row.name+' · '+row.phase+' · '+label(row.status));
@@ -220,11 +221,11 @@ window.OutstandingProduction=(()=>{
   }
   async function open(context) {
     const tracked=++generation,panel=document.getElementById('outstandingProductionPanel');
-    const filters=grid(), content=node('div'), message=status();
-    panel.replaceChildren(node('h3','Outstanding Production'),filters,message,content);
+    const filters=grid(), advanced=details('Advanced Filters'), metrics=grid(),content=node('div'), message=status();
+    panel.replaceChildren(node('h3','Outstanding Production'),filters,advanced,metrics,message,content);
     const fields={};
     for(const [name,title,type,choices] of [
-      ['q','Product or permanent batch ID','search'],['brand','Brand','select',[['','All brands'],['hijnx','Hijnx'],['sb','Snackbar']]],
+      ['q','Product or permanent batch ID','search'],['exception','Production exception','select',[['','All'],['overdue','Overdue'],['behind','Behind expected progress'],['unscheduled','Needs scheduling'],['on_track','On track'],['unknown','Unable to assess']]],['brand','Brand','select',[['','All brands'],['hijnx','Hijnx'],['sb','Snackbar']]],
       ['from','Cook date from','date'],['to','Cook date through','date'],['work','Scheduled work date','date'],['requirement','Requirement','search'],
       ['phase','Phase','select',[['','All phases'],...['Cooking','Processing','Packaging','Other or Unclassified'].map(value=>[value,value])]],
       ['status','Status','select',[['','All statuses'],...statuses.map(value=>[value,label(value)])]],
@@ -234,44 +235,90 @@ window.OutstandingProduction=(()=>{
         ['completed','Confirmed completion'],['closed','Administrative closure']]],
       ['forecast','Forecast','select',[['','All'],['complete','Complete'],['incomplete','Incomplete'],['missing','Missing'],['stale','Stale']]],
       ['priority','Priority','select',[['','All'],[1,'High'],[2,'Normal'],[3,'Low']]],
-      ['scope','Work scope','select',[['active','Active work'],['historical','Historical · completion unresolved'],['closed','Closed or completed'],['all','All']]]
-    ]) fields[name]=input(filters,title,type,choices);
-    if (context?.batchId) fields.q.value = context.batchId;
+      ['scope','Work scope','select',[['active','Active work'],['future','Unstarted future production'],['historical','Historical · completion unresolved'],['closed','Closed or completed'],['all','All']]]
+    ]) fields[name]=input(['q','exception','priority'].includes(name)?filters:advanced,title,type,choices);
+    if (context?.batchId) { fields.q.value = context.batchId; fields.scope.value='all'; }
     if (context?.scope === "historical") fields.scope.value = "historical";
     if (context?.allocation === "overdue") fields.allocation.value = "overdue";
     let people,sequence=0;
-    async function load(page=1) {
+    async function load(page=1,expandedBatch) {
       const requestId=++sequence;
       message.textContent='Loading outstanding work…';
       try{
         const options=Object.fromEntries(Object.entries(fields).flatMap(([name,el])=>el.value?[[name,el.value]]:[]));
-        const [data,roster]=await Promise.all([request(root+'?'+new URLSearchParams({...options,page})),people||request('/admin/employees')]);
+        const [data,roster]=await Promise.all([request(root+'?'+new URLSearchParams({...options,page,workspace:'exceptions'})),people||request('/admin/employees')]);
         if(tracked!==generation||requestId!==sequence)return;
         people=Array.isArray(roster)?roster:roster.employees;
         message.textContent='';
-        content.replaceChildren(node('p',data.total+' batches · Page '+data.page));
-        for(const batch of data.rows) {
-          const item=details(batch.name+' · '+batch.cookDate+' · '+batch.forecastStatus+' forecast');
-          const body=node('div');
-          item.append(node('p','Priority '+batch.priority+' · '+batch.requirements.filter(row=>!['completed','closed','not_applicable'].includes(row.status)).length+
-            ' open requirements · '+hours(batch.knownForecast)+' full forecast'),body);
-          if(batch.progress && globalThis.ProductionProgress)item.insertBefore(node('p',ProductionProgress.summary(batch.progress)+
-            ' · Full unfinished '+ProductionProgress.hours(batch.progress.remaining.fullUnfinishedSeconds)+' · Future '+
-            ProductionProgress.hours(batch.progress.requirements.reduce((sum,row)=>sum+row.futureSeconds,0))+' · Unallocated '+
-            hours(batch.requirements.some(row=>row.unallocated==null)?null:batch.requirements.reduce((sum,row)=>sum+row.unallocated,0))),body);
-          if(!batch.permanent) body.append(list(batch.warnings));
-          item.addEventListener('toggle',async()=>{
-            if(!item.open||body.children.length)return;
-            body.append(node('p','Loading batch…'));
-            try{await renderBatch(body,batch.id,people);}catch(error){body.textContent=error.message;}
-          });
-          content.append(item);
+        const format=globalThis.ProductionProgress;
+        metrics.replaceChildren();
+        for(const [key,title] of Object.entries(data.labels)) if(key!=='other') {
+          metrics.append(button(title+' · '+data.totals[key],()=>{fields.exception.value=key;return load();},message));
         }
+        metrics.append(node('p','Known remaining labor '+format.hours(data.knownSeconds)+
+          (data.incomplete?' · Incomplete estimates for '+data.incomplete+' batches':'')));
+        content.replaceChildren(node('p',data.total+' batches · Page '+data.page+
+          ' · A batch can contribute to more than one summary count.'));
+        const groups=new Map();
+        for(const batch of data.rows) {
+          const state=batch.exception,progress=batch.progress;
+          if(!groups.has(state.group)) {
+            const group=node('section');group.append(node('h4',data.labels[state.group]));
+            groups.set(state.group,group);content.append(group);
+          }
+          const item=details(batch.name+' · '+batch.cookDate+' · '+data.labels[state.group]);
+          item.classList.add('production-worklist-card');
+          const body=node('div'),card=node('article');
+          card.append(node('h5',batch.name+' · '+label(batch.brand)+' · Batch '+(batch.number??batch.id.slice(0,8))),
+            node('p',['High','Normal','Low'][batch.priority-1]+' priority · Cook '+batch.cookDate+' · Quantity '+(batch.quantity??'Unavailable')+' '+(batch.basis||'')+
+              (state.next?' · Next: '+state.next:'')),
+            node('p','Confirmed '+format.pct(progress?.confirmed.laborFraction)+' labor weight · Expected '+format.pct(progress?.expected.laborFraction)+
+              ' · Remaining '+format.hours(progress?.remaining.seconds??progress?.remaining.knownSeconds)+
+              (progress?.remaining.complete?'':' (known subtotal)')));
+          if(state.oldest)card.append(node('p',state.overdueCount+' overdue requirements · Oldest '+state.oldest+' · '+state.daysOverdue+
+            ' days overdue · '+format.hours(state.overdueSeconds)+' estimated overdue labor'+(state.overdueIncomplete?' (incomplete)':'')));
+          if(state.issues.length>1)card.append(node('p',state.issues.slice(1).map(key=>data.labels[key]).join(' · ')));
+          if(state.reasons.length)card.append(list(state.reasons),
+            button('Review Forecast or Missing Information',()=>showAdminTab('productionReadiness'),message));
+          for(const [name,value] of [['Confirmed labor-weighted progress',progress?.confirmed.laborFraction],
+            ['Expected progress from finalized labor',progress?.expected.laborFraction]]) {
+            if(value==null)continue;
+            const bar=node('progress');bar.max=1;bar.value=Math.min(1,value);bar.setAttribute('aria-label',name);
+            card.append(node('p',name),bar);
+          }
+          item.append(body);
+          const work=details('Outstanding work and assigned dates');
+          for(const req of state.work)work.append(node('p',req.name+' · '+(req.unscheduled?'Unscheduled · ':'')+
+            format.hours(req.remainingSeconds)+' remaining'+(req.remainingUncertain?' (uncertain)':'')),
+          list(req.allocations.map(row=>row.date+' · '+row.status+' · '+hours(row.hours)+' scheduled')));
+                    let loaded;
+          const loadDetails=()=>loaded??=(async()=>{
+            body.append(node('p','Loading batch…'));
+            try{await renderBatch(body,batch.id,people,()=>load(page,batch.id));}
+            catch(error){body.textContent=error.message;loaded=null;}
+          })();
+          const focusArea=async selector=>{
+            item.open=true;
+            await loadDetails();
+            const section=body.querySelector(selector);
+            if(!section)throw new Error('This batch has no eligible work for this action.');
+            for(let parent=section;parent&&parent!==item;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
+            section.querySelector('summary')?.focus();
+          };
+          card.append(button('Manage Checklist',()=>focusArea('[data-admin-production-checklist]'),message));
+          if(state.work.length)card.append(button('Reschedule Outstanding Work',()=>focusArea('[data-manage-allocation]'),message));
+          card.append(work,item);groups.get(state.group).append(card);
+          item.addEventListener('toggle',()=>{if(item.open)loadDetails();});
+          if(expandedBatch===batch.id)item.open=true;
+        }
+        if(!data.rows.length)content.append(node('p','No production batches match these filters.'));
         if(page>1)content.append(button('Previous Batches',()=>load(page-1),message));
         if(page*data.pageSize<data.total)content.append(button('Next Batches',()=>load(page+1),message));
       }catch(error){if(tracked===generation&&requestId===sequence)message.textContent=error.message;}
     }
-    filters.append(button('Apply Work Filters',()=>load(),message));
+    filters.append(button('Apply Work Filters',()=>load(),message),button('Reset Filters',()=>{
+      for(const input of Object.values(fields))input.value='';fields.scope.value='active';return load();
+    },message));
     return load();
   }
 
@@ -302,7 +349,7 @@ window.OutstandingProduction=(()=>{
     const roster=await request('/admin/employees');
     const dialog=node('dialog'),close=node('button','Close');
     close.type='button';close.onclick=()=>dialog.close();
-    const form=allocationForm(model,req,roster,async()=>{dialog.close();await loadAdminCalendar();},prior,targetDate);
+    const form=allocationForm(model,req,Array.isArray(roster)?roster:roster.employees,async()=>{dialog.close();await loadAdminCalendar();},prior,targetDate);
     form.open=true;
     dialog.append(node('h3',req.name+' · '+model.batch.name),close,form);
     dialog.addEventListener('close',()=>dialog.remove());
@@ -318,11 +365,11 @@ window.OutstandingProduction=(()=>{
       for(const row of rows) {
         const target=container.querySelector('[data-outstanding-work-date="'+row.date+'"]');
         if(!target)continue;
-        const card=node('div',row.requirement+' · '+row.product+' · Batch '+row.number);
+        const card=node('div'),drag=node('div',row.requirement+' · '+row.product+' · Batch '+row.number);
         card.className='calendar-active-allocation';
-        setupCalendarEventDrag(card,{...row,id:row.allocationId,kind:'allocation'});
+        setupCalendarEventDrag(drag,{...row,id:row.allocationId,kind:'allocation',open:()=>moveAllocation(row).catch(error=>showMessage(error.message,'error'))});
         const feedback=status();
-        card.append(button('Move Task',()=>moveAllocation(row),feedback),feedback);
+        card.append(drag,button('Move Task',()=>moveAllocation(row),feedback),feedback);
         target.append(card);
       }
     }).catch(()=>{

@@ -155,9 +155,10 @@ window.ProductionProgress=(()=>{
                 button('Confirm All Required Tasks',async()=>{
                   await json(url,{employeeId:Number(employee.value),requirementId:last.id,revision:last.revision,
                     calendarRevision:model.calendarRevision,sequenceRevision:model.sequenceRevision,
-                    confirmedPreceding:required.slice(0,-1).map(step=>step.id),requestId:crypto.randomUUID(),progress:100,markAll:true},true);
+                    confirmedPreceding:required.slice(0,-1).map(step=>step.id),requestId:window.newProductionRequestId(),progress:100,markAll:true},true);
                   confirmation.close();
                   await load();
+                  await onSaved?.();
                 },feedback),button('Cancel',()=>confirmation.close(),feedback));
               confirmation.showModal();
             },notice),notice);
@@ -172,7 +173,7 @@ window.ProductionProgress=(()=>{
           const persist=(progress,reopen=false,confirmedPreceding=[])=>async()=>{
             await json(url,{employeeId:Number(employee.value),requirementId:step.id,
               revision:step.revision,calendarRevision:model.calendarRevision,sequenceRevision:model.sequenceRevision,
-              confirmedPreceding,requestId:crypto.randomUUID(),progress,reopen},admin);
+              confirmedPreceding,requestId:window.newProductionRequestId(),progress,reopen},admin);
             await load();
             await onSaved?.();
           };
@@ -203,7 +204,11 @@ window.ProductionProgress=(()=>{
     box.addEventListener('toggle',load);target?.addEventListener('change',load);
     return { box, refresh: load, open() { box.open = true; box.querySelector('summary').focus(); } };
   }
-  function admin(parent,id,{readOnly=false,onLoaded}={}) { return employee(parent,null,null,()=>id,true,readOnly,onLoaded); }
+  function admin(parent,id,{readOnly=false,onLoaded,onSaved}={}) {
+    const control=employee(parent,null,null,()=>id,true,readOnly,onLoaded,onSaved);
+    control.box.dataset.adminProductionChecklist='';
+    return control;
+  }
   function planning(parent,from,to) {
     const box=detail('Remaining Work and Future Allocations');parent.append(box);
     box.addEventListener('toggle',async()=>{

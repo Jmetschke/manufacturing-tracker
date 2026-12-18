@@ -70,7 +70,7 @@ window.ProductionRescheduling=(()=>{
     if(!preview.needsConfirmation && !preview.blocked) {
       const {open,status}=dialog('Move Production Cook');
       try {
-        const result=await request('/apply',{...data,token:preview.token,requestId:crypto.randomUUID()});
+        const result=await request('/apply',{...data,token:preview.token,requestId:window.newProductionRequestId()});
         await finish(result,status,open);
       }catch(error){status.textContent=error.message;}
       return;
@@ -154,7 +154,7 @@ window.ProductionRescheduling=(()=>{
       if(signature()!==approvedSelections)throw new Error('Refresh the preview to review your changes before confirming.');
       const plan=previous;
       if(!acknowledge.checked||plan.blocked)throw new Error('Resolve the review items and acknowledge the proposed reschedule.');
-      const payload={...approvedBody,token:plan.token,confirmed:true,reason:reason.value,requestId:requestId||crypto.randomUUID()};
+      const payload={...approvedBody,token:plan.token,confirmed:true,reason:reason.value,requestId:requestId||window.newProductionRequestId()};
       requestId=payload.requestId;
       let result;
       try{result=await request('/apply',payload);}

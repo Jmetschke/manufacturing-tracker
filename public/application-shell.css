@@ -269,3 +269,6 @@ body[data-app-shell] .admin-calendar-grid .admin-batch-item { overflow-wrap: any
 .production-worklist-card { display: block; padding: .8rem; min-width: 0; overflow-wrap: anywhere; }
 .production-worklist-card h4 { margin: 0; }
 .production-worklist-card progress { max-width: 100%; }
+@media screen and (max-width: 820px) {
+  .admin-calendar-date::before { content: attr(data-weekday) " "; }
+}
