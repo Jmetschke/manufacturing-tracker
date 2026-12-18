@@ -23,7 +23,7 @@ const exceptionLabels={
 function assess(batch,progress,today) {
   const active=started(batch,progress);
   const pending=progress?.schedule.pending||batch.duplicate||batch.missingCalendar;
-  const open=batch.requirements.filter(row=>row.designation==='required'&&outstanding(row));
+  const open=batch.requirements.filter(row=>outstanding(row)&&(row.designation==='required'||row.measurementScope||row.allocations.length));
   const steps=new Map((progress?.requirements||[]).map(row=>[row.id,row]));
   const work=open.map(req=>{
     const step=steps.get(req.id);
@@ -57,7 +57,7 @@ function assess(batch,progress,today) {
   const group=issues[0]||(active&&!batch.closed?'on_track':'other');
   const knownOverdue=overdueTasks.filter(row=>row.overdueSeconds!=null);
   return {group,issues,active,work,reasons,oldest,daysOverdue:oldest?(Date.parse(today)-Date.parse(oldest))/86400000:0,
-    overdueCount:overdueTasks.length,overdueCook,deadline,next:open[0]?.name??null,
+    overdueCount:overdueTasks.length,overdueCook,deadline,next:(open.find(row=>row.designation==='required')||open[0])?.name??null,
     overdueSeconds:knownOverdue.length?knownOverdue.reduce((sum,row)=>sum+row.overdueSeconds,0):null,
     overdueIncomplete:knownOverdue.length!==overdueTasks.length||Boolean(overdueCook||deadline)};
 }

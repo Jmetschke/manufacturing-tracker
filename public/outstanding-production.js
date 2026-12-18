@@ -359,10 +359,10 @@ window.OutstandingProduction=(()=>{
     const key=from+':'+sequence;
     if(calendarLoad?.key!==key)calendarLoad={key,promise:request(root+'/calendar-work?'+new URLSearchParams({from,to:shift(from,41)}))};
     const pending=calendarLoad;
-    pending.promise.then(rows=>{
+    pending.promise.then(({allocations,legacyTasks})=>{
       if(calendarLoad!==pending)return;
       for(const target of container.querySelectorAll('[data-outstanding-work-date]'))target.replaceChildren();
-      for(const row of rows) {
+      for(const row of allocations) {
         const target=container.querySelector('[data-outstanding-work-date="'+row.date+'"]');
         if(!target)continue;
         const card=node('div'),drag=node('div',row.requirement+' · '+row.product+' · Batch '+row.number);
@@ -370,6 +370,16 @@ window.OutstandingProduction=(()=>{
         setupCalendarEventDrag(drag,{...row,id:row.allocationId,kind:'allocation',open:()=>moveAllocation(row).catch(error=>showMessage(error.message,'error'))});
         const feedback=status();
         card.append(drag,button('Move Task',()=>moveAllocation(row),feedback),feedback);
+        target.append(card);
+      }
+      for(const row of legacyTasks) {
+        const target=container.querySelector('[data-outstanding-work-date="'+row.date+'"]');
+        if(!target)continue;
+        const card=node('div',row.name+' · '+row.product+' · Batch '+row.number);
+        card.className='calendar-active-allocation';
+        if(row.unresolved)card.append(node('p','Scheduled legacy work · remaining hours need review'));
+        const feedback=status();
+        card.append(button('Open Scheduled Task',()=>editScheduleDay(row.sourceDate),feedback),feedback);
         target.append(card);
       }
     }).catch(()=>{

@@ -666,14 +666,30 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
   async function calendarWork(query) {
     const from=date(query.from,false),to=date(query.to,false);
     if(to<from||Date.parse(to)-Date.parse(from)>42*86400000)throw fail('Choose up to six weeks.');
-    const rows=(await catalog()).filter(batch=>!batch.closed&&!batch.missingCalendar&&!batch.duplicate&&
-      batch.requirements.some(req=>workState.outstanding(req)&&req.allocations.some(row=>row.work_date>=from&&row.work_date<=to)));
+    const [all,calendar]=await Promise.all([catalog(),calendarRows()]);
+    const raw=new Map(calendar.flatMap(row=>generatedTasks(parseCalendar(row.tasks)).map(({task})=>
+      [task.batch_task_id,{task,sourceDate:row.schedule_date}])));
+    const legacy=require('./production-capacity').legacyAllocations(calendar,parseCalendar,from,to,()=>null)
+      .filter(line=>line.generated&&line.hours>0&&uuid(line.taskId)&&uuid(line.batchId)&&
+        raw.has(line.taskId)&&!raw.get(line.taskId).task.completedDates?.length);
+    const legacyBatches=new Set(legacy.map(line=>line.batchId));
+    const rows=all.filter(batch=>!batch.closed&&!batch.missingCalendar&&!batch.duplicate&&
+      (legacyBatches.has(batch.id)||batch.requirements.some(req=>workState.outstanding(req)&&
+        req.allocations.some(row=>row.work_date>=from&&row.work_date<=to))));
     const summary=await progressSummaries(rows);
-    return rows.filter(batch=>workState.started(batch,summary.get(batch.id))).flatMap(batch=>
-      batch.requirements.filter(workState.outstanding).flatMap(req=>req.allocations
-        .filter(row=>row.work_date>=from&&row.work_date<=to)
-        .map(row=>({batchId:batch.id,requirementId:req.id,allocationId:row.allocation_id,
-          date:row.work_date,product:batch.name,requirement:req.name,number:batch.number,cookDate:batch.cookDate}))));
+    const active=rows.filter(batch=>workState.started(batch,summary.get(batch.id)));
+    const activeById=new Map(active.map(batch=>[batch.id,batch]));
+    const covered=new Set(active.flatMap(batch=>batch.requirements.flatMap(req=>req.allocations.map(row=>row.legacy_task_id).filter(Boolean))));
+    const allocations=active.flatMap(batch=>batch.requirements.filter(workState.outstanding).flatMap(req=>req.allocations
+      .filter(row=>row.work_date>=from&&row.work_date<=to)
+      .map(row=>({batchId:batch.id,requirementId:req.id,allocationId:row.allocation_id,
+        date:row.work_date,product:batch.name,requirement:req.name,number:batch.number,cookDate:batch.cookDate}))));
+    const legacyTasks=legacy.filter(line=>activeById.has(line.batchId)&&!covered.has(line.taskId)).map(line=>{
+      const batch=activeById.get(line.batchId);
+      return {id:line.taskId,date:line.date,sourceDate:raw.get(line.taskId).sourceDate,
+        product:batch.name,number:batch.number,name:line.name,unresolved:line.unresolved};
+    });
+    return {allocations,legacyTasks};
   }
 
   async function schedule(rawDate,employeeId=null,employee=false) {
