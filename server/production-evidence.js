@@ -350,12 +350,32 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     return { entries, taskTotals: [...taskTotals], workdays: [...workdays], standalone };
   }
 
-  async function attributedBatch(batchId, byTask=false) {
-    const rows = await allSql(logSelect + ` WHERE l.end_time IS NOT NULL AND EXISTS (
+  function batchLogRows(batchId) {
+    return allSql(logSelect + ` WHERE l.end_time IS NOT NULL AND EXISTS (
       SELECT 1 FROM production_labor_sessions s WHERE s.batch_id = ? AND s.employee_id = p.employee_id
         AND s.status = 'finished' AND s.review_status <> 'pending'
         AND julianday(s.started_at) < julianday(l.end_time) AND julianday(s.finished_at) > julianday(l.start_time)
     )`,[batchId]);
+  }
+
+  // Completed-batch measurements require current, explicit attribution review.
+  // Keep the existing automatic attribution policy for historical reporting.
+  async function reviewedBatchAttributions(batchId) {
+    const entries = [];
+    for (const row of await batchLogRows(batchId)) {
+      const entry = await inspectLink(row);
+      const decision = entry.reviews[0];
+      if (decision?.decision === 'exclude' && decision.snapshot === entry.snapshot && entry.status === 'excluded') continue;
+      const reviewed = decision?.decision === 'confirm' && decision.snapshot === entry.snapshot &&
+        entry.status === 'attributed';
+      entries.push({ logId: row.log_id, taskId: row.task_id, reviewed, reviewId: reviewed ? decision.id : null,
+        allocations: reviewed ? entry.allocations.filter(allocation => allocation.batch_id === batchId) : [] });
+    }
+    return entries;
+  }
+
+  async function attributedBatch(batchId, byTask=false) {
+    const rows = await batchLogRows(batchId);
     let milliseconds = 0;
     const tasks = new Map();
     for (const row of rows) {
@@ -386,5 +406,5 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     route('get', '/admin/production-task-links', req => details(req.query));
     route('post', '/admin/production-task-links/:id/review', req => reviewLink(Number(req.params.id), req.body || {}));
   }
-  return { initialize, register, output, recordOutput, startDetailed, reviewLink, details, attributedBatch, progressOutput };
+  return { initialize, register, output, recordOutput, startDetailed, reviewLink, details, attributedBatch, reviewedBatchAttributions, progressOutput };
 };

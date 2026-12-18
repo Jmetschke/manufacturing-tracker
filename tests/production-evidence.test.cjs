@@ -105,6 +105,15 @@ test('linked detail is one legacy log and remains separate from three production
   assert.equal(report.standalone[0].active_ms, 3600000);
   assert.equal((await labor.report({ from: date })).totals.employee[0].active_ms, 10800000);
   assert.deepEqual(db.prepare('SELECT quantity FROM time_logs ORDER BY id').all().map(row => row.quantity), [42, 12]);
+  const before = await evidence.reviewedBatchAttributions(batch);
+  assert.equal(before[0].reviewed, false);
+  assert.deepEqual(before[0].allocations, []);
+  const entry = report.entries[0];
+  await evidence.reviewLink(id, { request_id: randomUUID(), snapshot: entry.snapshot,
+    decision: 'confirm', reason: 'Reviewed production interval', sessions: entry.candidates.map(candidate => ({ id: candidate.id })) });
+  const reviewed = await evidence.reviewedBatchAttributions(batch);
+  assert.equal(reviewed[0].reviewed, true);
+  assert.equal(reviewed[0].allocations[0].active_ms, 3600000);
 });
 
 test('crossing and competing task timers require an explicit review and leave original quantities intact', async t => {
@@ -127,6 +136,9 @@ test('crossing and competing task timers require an explicit review and leave or
   await confirm(crossing);
   const accepted = await get(id);
   assert.deepEqual(accepted.allocations.map(row => row.active_ms), [1800000, 1800000]);
+  const reviewed = await evidence.reviewedBatchAttributions(batch);
+  assert.equal(reviewed.find(row=>row.logId===id).reviewed,true);
+  assert.equal(reviewed.some(row=>row.logId===other),false);
   await assert.rejects(confirm(crossing), { status: 409 });
   assert.deepEqual((await evidence.details({ from: date })).taskTotals, [['Packaging', 3600000]]);
   assert.deepEqual(db.prepare('SELECT quantity FROM time_logs ORDER BY id').all().map(row => row.quantity), [42, 12, 12]);

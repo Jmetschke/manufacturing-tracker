@@ -817,6 +817,9 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       return schedule(req.query.date,employee || null,true);
     }));
   }
-  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress};
+  const completedAverages = require('./production-average-measurements').createCompletedBatchAverages({
+    allSql,outstanding:{details},evidence,clock
+  });
+  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress,completedAverages};
 };
 module.exports.measures=measures;
