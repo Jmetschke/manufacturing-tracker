@@ -1,5 +1,4 @@
 const { date, fail } = require('./production-requirement-config');
-const { centralMidnight } = require('./production-labor');
 const DAY = 86400000, HOUR = 3600000;
 const local = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const addDay = (day,n) => new Date(Date.parse(day) + n * DAY).toISOString().slice(0,10);
@@ -54,16 +53,19 @@ function exception(data) {
   return result;
 }
 
-function instant(day,time) {
+const eastern=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function instant(day,time,location) {
   const value = Date.parse(day) + minute(time) * 60000;
   const wanted = new Date(value).toISOString().slice(0,16).replace('T',' ');
-  const hits = [5,6].map(offset=>value + offset * HOUR).filter(ts=>local.format(new Date(ts)).replace(',','') === wanted);
-  if (!hits.length) throw fail('An interval uses a nonexistent Central Time on ' + day + '.');
+  const formatter=location==='NY'?eastern:local;
+  const hits = (location==='NY'?[4,5]:[5,6]).map(offset=>value + offset * HOUR).filter(ts=>formatter.format(new Date(ts)).replace(',','') === wanted);
+  if (!hits.length) throw fail('An interval uses a nonexistent facility-local time on ' + day + '.');
   return Math.min(...hits);
 }
 
-function evaluate(day, sources, configured) {
-  const start = Date.parse(centralMidnight(day)), end = Date.parse(centralMidnight(addDay(day,1)));
+function evaluate(day, sources, configured, location, window) {
+  const dayStart=instant(day,'00:00',location), dayEnd=instant(day,'24:00',location);
+  const start=window?Math.max(dayStart,window[0]):dayStart,end=window?Math.min(dayEnd,window[1]):dayEnd;
   const hours = { gross:0, breaks:0, commitments:0, absences:0, net:0 };
   const warnings = new Set();
   const events = new Map();
@@ -72,9 +74,9 @@ function evaluate(day, sources, configured) {
     const { breakMinutes, ...intervals } = source.intervals;
     if (breakMinutes) {
       try {
-        const shifts = intervals.shifts.map(shift => [instant(source.day, shift.start), instant(source.day, shift.end)]);
+        const shifts = intervals.shifts.map(shift => [instant(source.day, shift.start,location), instant(source.day, shift.end,location)]);
         if (shifts.some(([left, right]) => left < end && right > start)) {
-          if (shifts.some(([left, right]) => left < start || right > end)) {
+          if (shifts.some(([left, right]) => left < dayStart || right > dayEnd)) {
             warnings.add('An overnight shift needs timed breaks to determine the deduction on each date.');
           } else durationBreak += breakMinutes / 60;
         }
@@ -83,8 +85,8 @@ function evaluate(day, sources, configured) {
     for (const [kind,values] of Object.entries(intervals)) {
       for (const value of values) {
         try {
-          const left = Math.max(start,instant(source.day,value.start));
-          const right = Math.min(end,instant(source.day,value.end));
+          const left = Math.max(start,instant(source.day,value.start,location));
+          const right = Math.min(end,instant(source.day,value.end,location));
           if (left >= right) continue;
           for (const [ts,delta] of [[left,1],[right,-1]]) {
             if (!events.has(ts)) events.set(ts,[]);
@@ -112,18 +114,18 @@ function evaluate(day, sources, configured) {
   if (durationBreak) {
     if (hours.breaks || hours.commitments || hours.absences) {
       warnings.add('Use timed breaks to determine overlap with other unavailable time.');
-    } else if (durationBreak > hours.net + 1e-9) {
+    } else if (!window && durationBreak > hours.net + 1e-9) {
       warnings.add('The break duration exceeds scheduled shift time.');
     } else {
-      hours.breaks = durationBreak;
-      hours.net = Math.max(0, hours.net - durationBreak);
+      hours.breaks = Math.min(durationBreak,hours.net);
+      hours.net = Math.max(0, hours.net - hours.breaks);
     }
   }
   if (!configured) warnings.add('Employee schedule not configured.');
   return { ...hours, net:configured && !warnings.size ? hours.net : null, configured, warnings:[...warnings] };
 }
 
-function sourcesFor(day, schedule, exceptions) {
+function sourcesFor(day, schedule, exceptions, facility=null, location) {
   const prior = addDay(day,-1);
   const planned = value => schedule(value)?.[weekday(value)];
   const override = value => exceptions(value);
@@ -139,12 +141,38 @@ function sourcesFor(day, schedule, exceptions) {
   }
   const configured = Boolean(planned(day) || ['off','replace'].includes(current?.mode) ||
     (current?.mode === 'adjust' && current.shifts.length));
-  const scheduled=evaluate(day,sources.map(source=>({...source,
-    intervals:{...source.intervals,absences:[],commitments:[]}})),configured);
-  const shiftIntervals=sources.flatMap(source=>(source.intervals.shifts || [])
+  const working=sources.map(source=>({...source,intervals:{...source.intervals,absences:[],commitments:[]}}));
+  const normal=evaluate(day,working,configured,location);
+  let window=null;
+  if(facility?.mode==='closed')return {...normal,gross:0,breaks:0,commitments:0,absences:0,net:0,configured:true,warnings:[],
+    scheduledWorking:0,scheduledBreaks:0,shifts:[],drivingHours:0,employeeAbsent:current?.employeeAbsent||false,
+    absenceReason:current?.absenceReason||'',driving:current?.driving,facility};
+  if(facility?.mode==='fixed'||facility?.mode==='custom')window=[instant(day,facility.start,location),instant(day,facility.end,location)];
+  if(facility?.mode==='half'&&normal.net!=null){
+    const start=instant(day,'00:00',location);let low=start,high=instant(day,'24:00',location);
+    // Keep the beginning of the shift, including timed breaks and split shifts.
+    // Find the earliest whole-millisecond cutoff yielding half the net hours.
+    while(low<high){const mid=Math.floor((low+high)/2);const amount=evaluate(day,working,configured,location,[start,mid]).net;
+      if(amount>=normal.net/2)high=mid;else low=mid+1;}
+    window=[start,low];
+  }
+  if(facility?.employeeEnds?.[facility.employeeId]){
+    const end=instant(day,facility.employeeEnds[facility.employeeId],location);
+    if(window)window=[window[0],end];
+  }
+  const scheduled=window?evaluate(day,working,configured,location,window):normal;
+  let shiftIntervals=sources.flatMap(source=>(source.intervals.shifts || [])
     .filter(span=>source.day===day || minute(span.end)>1440).map(span=>({...span,anchor:source.day})));
+  if(window){
+    const formatter=location==='NY'?eastern:local;
+    const time=value=>value===instant(day,'24:00',location)?'24:00':formatter.format(new Date(value)).slice(-5);
+    shiftIntervals=shiftIntervals.flatMap(span=>{
+      const left=Math.max(window[0],instant(span.anchor,span.start,location)),right=Math.min(window[1],instant(span.anchor,span.end,location));
+      return left<right?[{anchor:day,start:time(left),end:time(right)}]:[];
+    });
+  }
   const roster={scheduledWorking:scheduled.net,scheduledBreaks:scheduled.net==null?null:scheduled.breaks,
-    shifts:shiftIntervals,drivingHours:0};
+    shifts:shiftIntervals,drivingHours:0,facility:facility||null,facilityRetainedUntil:window?new Date(window[1]).toISOString():null};
   if (current?.employeeAbsent) {
     return { ...scheduled, ...roster, commitments: 0, absences: scheduled.net,
       employeeAbsent: true, absenceReason:current.absenceReason || '', net: configured ? 0 : null };
@@ -152,10 +180,10 @@ function sourcesFor(day, schedule, exceptions) {
   if (current?.mode === 'off') {
     sources.push({day,intervals:{absences:[{start:'00:00',end:'24:00'}]}});
   }
-  const available=evaluate(day,sources,configured);
+  const available=evaluate(day,sources,configured,location,window);
   if (!current?.driving || current.mode==='off') return {...available,...roster};
   const rule=current.driving;
-  const driving=scheduled.net==null?null:rule.mode==='all'?scheduled.net:rule.mode==='half'?scheduled.net/2:rule.hours;
+  const driving=scheduled.net==null?null:rule.mode==='all'?scheduled.net:rule.mode==='half'?scheduled.net/2:facility?Math.min(rule.hours,scheduled.net):rule.hours;
   const base={...available,...roster,driving:rule,drivingHours:driving};
   if(driving==null) return {...base,net:null, warnings:[...base.warnings,'Scheduled working hours need review before deducting driving.']};
   if(driving>scheduled.net+1e-9) return {...base,drivingHours:null,net:null,

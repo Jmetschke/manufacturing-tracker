@@ -2,7 +2,7 @@ const {centralDay}=require('./production-labor');
 
 module.exports=function dailyLaborOverview({capacity,outstanding,labor,location,clock=()=>new Date()}) {
   return async function read() {
-    const date=centralDay(clock());
+    const date=location==='NY'?new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(clock()):centralDay(clock());
     const [dashboard,scheduled,activity,production]=await Promise.all([
       capacity.dashboard(date,date),outstanding.schedule(date),labor.operationsActivity(date),outstanding.operationsSummary(date)
     ]);
@@ -32,7 +32,7 @@ module.exports=function dailyLaborOverview({capacity,outstanding,labor,location,
       confirmed:row.confirmed?{count:row.confirmed.count,total:row.confirmed.eligibleCount}:null}));
     const remainingSeconds=day.demandComplete&&work.every(row=>row.remainingSeconds!=null)
       ?work.reduce((sum,row)=>sum+row.remainingSeconds,0):null;
-    return {date,location,neededHours:day.scheduled,scheduledHours:day.gross,absenceHours:day.absences,
+    return {date,location,facility:day.facility??null,facilityWarnings:day.warnings?.filter(message=>message.includes('facility'))||[],neededHours:day.scheduled,scheduledHours:day.gross,absenceHours:day.absences,
       drivingHours:day.driving,breakHours:day.breaks,commitmentHours:day.commitments,availableHours:day.available,
       demandComplete:day.demandComplete,availabilityComplete:day.availabilityComplete,
       comparison:{complete:day.capacity.complete,shortage:day.capacity.shortage,unused:day.capacity.unused},

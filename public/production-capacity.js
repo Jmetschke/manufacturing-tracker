@@ -3,7 +3,7 @@ window.ProductionCapacity = (() => {
   const groups={shifts:'Working shifts',breaks:'Breaks',commitments:'Non-production commitments',absences:'Absences'};
   const node=(tag,value)=>{const el=document.createElement(tag); if(value!=null) el.textContent=value; return el;};
   const fmt=value=>value==null?'Unknown':Number(value).toLocaleString(undefined,{maximumFractionDigits:2})+' h';
-  const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:document.body.dataset.appLocation==='NY'?'America/New_York':'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const shift=(date,days)=>new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
   const sunday=date=>shift(date,-new Date(date).getUTCDay());
   const first=panel=>document.getElementById(panel);
@@ -112,10 +112,50 @@ window.ProductionCapacity = (() => {
         ...(breaks.value==='timed'?{}:{breakMinutes:Number(breaks.value)})};
     };
   }
+  const facilityLabel=value=>!value?'':value.mode==='closed'?'Facility closed':value.mode==='half'?'Facility half day · individual hours':(value.mode==='fixed'?'Facility half day':'Custom facility hours')+' · '+value.start+'–'+value.end;
+  function facilityEditor(parent,date,reload){
+    const section=detail('Facility Schedule Overrides'),message=status(),form=grid(),listHost=node('div'),preview=node('div');
+    section.append(message,form,preview,listHost);parent.append(section);
+    const from=field(form,'Override start date','date',null,date),to=field(form,'Override end date','date',null,date);
+    const mode=field(form,'Facility override type','select',[['fixed','Half day · fixed facility hours'],['closed','Mandatory day off / facility closed'],['half','Half day · 50% individual hours'],['custom','Custom facility operating hours']]);
+    const start=field(form,'Facility opens','time',null,'07:00'),end=field(form,'Facility closes','time',null,'11:00');
+    const reason=field(form,'Facility override reason','text'),reviewer=field(form,'Reviewing administrator (optional)','text');
+    let editing=null,employeeEnds={};
+    function toggle(){start.parentElement.hidden=end.parentElement.hidden=!['fixed','custom'].includes(mode.value);preview.replaceChildren();}
+    mode.onchange=()=>{employeeEnds={};toggle();};toggle();
+    function populate(row){editing=row;from.value=row.from_date;to.value=row.to_date;mode.value=row.payload.mode;
+      start.value=row.payload.start||'07:00';end.value=row.payload.end||'11:00';reason.value=row.payload.reason||'';employeeEnds=row.payload.employeeEnds||{};toggle();section.open=true;}
+    function payload(deleted=false){return {from:from.value,to:to.value,mode:mode.value,start:start.value,end:end.value,reason:reason.value,reviewer:reviewer.value,employeeEnds,
+      ...(editing?{overrideId:editing.override_id,revision:editing.revision}:{}),deleted};}
+    async function review(deleted=false){
+      const submitted=payload(deleted),plan=await api('/facility-overrides/preview',submitted);preview.replaceChildren();
+      preview.append(node('h4',deleted?'Preview removal':'Preview facility availability'));
+      for(const day of plan.preview){
+        const total=day.employees.reduce((sum,row)=>sum+(row.net??0),0),block=detail(day.date+' · '+fmt(total)+' known available');block.open=plan.preview.length===1;
+        for(const person of day.employees){const line=node('div');line.append(node('p',person.name+' · '+fmt(person.before)+' → '+fmt(person.net)));
+          if(!deleted&&mode.value==='half'&&person.facilityRetainedUntil&&person.net!=null&&person.gross>0){
+            const ending=new Intl.DateTimeFormat('en-GB',{timeZone:document.body.dataset.appLocation==='NY'?'America/New_York':'America/Chicago',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(person.facilityRetainedUntil));
+            const adjust=field(line,'Retained shift end · '+person.name+' · '+day.date,'time',null,ending);
+            adjust.onchange=()=>{employeeEnds={...employeeEnds,[day.date]:{...employeeEnds[day.date],[person.id]:adjust.value}};confirmation.checked=false;save.disabled=true;message.textContent='Preview the edited facility hours again before saving.';};
+          }
+          block.append(line);}
+        preview.append(block);}
+      const confirmation=field(preview,'Confirm facility override changes','checkbox');
+      const save=button(deleted?'Delete Facility Override':'Save Facility Override',async()=>{
+        if(!confirmation.checked||JSON.stringify(submitted)!==JSON.stringify(payload(deleted)))throw Error('Preview and confirm the current override before saving.');
+        await write('/facility-overrides',{...submitted,confirmed:true,token:plan.token});calendarData=null;await reload();
+      },message);save.disabled=true;confirmation.onchange=()=>{save.disabled=!confirmation.checked;};preview.append(save);
+    }
+    form.append(button('Preview Facility Override',()=>review(),message),button('New Facility Override',()=>{editing=null;from.value=to.value=date;reason.value='';employeeEnds={};mode.value='fixed';toggle();},message));
+    section.addEventListener('toggle',async()=>{if(!section.open)return;try{const data=await api('/facility-overrides');listHost.replaceChildren(node('h4','Existing facility overrides'));
+      for(const row of data.overrides){const card=node('div');card.append(node('p',row.from_date+' – '+row.to_date+' · '+facilityLabel(row.payload)+(row.payload.reason?' · '+row.payload.reason:'')),
+        button('Edit Facility Override',()=>populate(row),message),button('Remove Facility Override',()=>{populate(row);return review(true);},message));listHost.append(card);}
+      if(!data.overrides.length)listHost.append(node('p','No facility overrides.'));}catch(error){message.textContent=error.message;}});
+  }
   function availabilityRow(employee) {
     const planned=employee.employeeAbsent?'Absent · '+fmt(employee.scheduledWorking)+' scheduled working time'
       : !employee.configured?'Schedule unconfigured': employee.gross===0?'Scheduled day off':fmt(employee.gross)+' scheduled';
-    return employee.name+(employee.active?'':' · Retired')+' · '+(employee.driving?'Driving · '+fmt(employee.drivingHours)+' deducted · ':'')+planned+' · '+fmt(employee.net)+' available'+
+    return employee.name+(employee.facility?' · '+facilityLabel(employee.facility):'')+(employee.active?'':' · Retired')+' · '+(employee.driving?'Driving · '+fmt(employee.drivingHours)+' deducted · ':'')+planned+' · '+fmt(employee.net)+' available'+
       (employee.warnings.length?' · '+employee.warnings.join(' '):'');
   }
   let staffDate, staffVersion=0;
@@ -137,7 +177,7 @@ window.ProductionCapacity = (() => {
       const weeklyTotals=grid();
       for(const row of result.dates) {
         const configured=row.employees.filter(employee=>employee.active && employee.net!=null);
-        const display=detail(row.date+' · '+fmt(configured.length ? configured.reduce((sum,employee)=>sum+employee.net,0):null)+' known');
+        const display=detail(row.date+' · '+fmt(configured.length ? configured.reduce((sum,employee)=>sum+employee.net,0):null)+' known'+(row.facility?' · '+facilityLabel(row.facility):''));
         display.append(list(row.employees.map(availabilityRow)));
         weeklyTotals.append(display);
       }
@@ -145,6 +185,7 @@ window.ProductionCapacity = (() => {
       const known=activeDays.filter(person=>person.net!=null);
       body.append(node('p','Weekly known availability · '+fmt(known.length?known.reduce((sum,person)=>sum+person.net,0):null)+
         (known.length!==activeDays.length?' · Some schedules unresolved':'')),weeklyTotals);
+      facilityEditor(body,date,()=>availability(date,selectedEmployee));
       const form=detail('Configure Weekly Schedules and Date Exceptions'), selectors=grid(), editor=node('div'), preview=node('div');
       form.open=true;
       body.append(form);form.append(selectors,node('p',help),editor,preview);
@@ -413,6 +454,7 @@ window.ProductionCapacity = (() => {
       const rosterHost=node('div');panel.insertBefore(rosterHost,output);
       const rosterDay=result.days.find(day=>day.date===date);
       if(rosterDay)renderRoster(rosterDay,rosterHost,rosterMessage).open=showRoster;
+      facilityEditor(rosterHost,date,()=>open(date,showRoster));
       const outstanding=node('div');
       panel.insertBefore(outstanding,output);
       globalThis.OutstandingProduction?.capacitySummary(outstanding,from,to);
@@ -565,6 +607,7 @@ window.ProductionCapacity = (() => {
         if(!cell) continue;
         cell.replaceChildren(node('div',fmt(row.scheduled)+' scheduled / '+fmt(row.available)+' available'),
           node('div',balance(row)));
+        if(row.facility)cell.append(node('strong',facilityLabel(row.facility)),...row.warnings.filter(text=>text.includes('facility')).map(text=>node('div',text)));
       }
     }).catch(()=>{
       if(calendarData!==entry) return;

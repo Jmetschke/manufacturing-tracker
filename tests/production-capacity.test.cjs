@@ -252,3 +252,45 @@ test('daily staffing deductions use actual scheduled shift length and preserve e
     ()=>exception({mode:'inherit',driving:{mode:'half'}}));
   assert.equal(conflict.net,null);
 });
+
+test('facility windows intersect shifts and retain half net hours with breaks, off days and staffing designations',()=>{
+  const calc=(value,facility,extra=null,location='IL')=>sourcesFor(monday,()=>weekly(pattern(value)),()=>extra,facility,location);
+  const fixed={mode:'fixed',start:'07:00',end:'11:00'};
+  assert.equal(calc({shifts:[period('07:00','15:00')]},fixed).net,4);
+  assert.equal(calc({shifts:[period('09:00','17:00')]},fixed).net,2);
+  assert.equal(calc({shifts:[period('12:00','20:00')]},fixed).net,0);
+  assert.equal(calc({},fixed).net,0);
+  assert.equal(calc(shift(),{mode:'closed'}).net,0);
+  assert.equal(sourcesFor(monday,()=>null,()=>null,{mode:'closed'}).net,0);
+  const split={shifts:[period('07:00','11:00'),period('12:00','16:30')],breaks:[period('08:00','08:30')]};
+  const half=calc(split,{mode:'half'});assert.equal(half.net,4);assert.equal(half.breaks,.5);
+  assert.equal(calc({shifts:[period('08:00','16:30')],breakMinutes:30},{mode:'half'}).net,4);
+  assert.equal(calc(shift(),fixed,exception({mode:'inherit',employeeAbsent:true})).net,0);
+  assert.equal(calc(shift(),fixed,exception({mode:'inherit',driving:{mode:'custom',hours:5}})).net,0);
+  assert.equal(calc(shift(),fixed,exception({mode:'replace',shifts:[period('09:00','10:00')]})).net,1);
+  assert.equal(instant(monday,'07:00','IL')-instant(monday,'07:00','NY'),3600000);
+  assert.throws(()=>instant('2026-03-08','02:15','NY'),/nonexistent/);
+});
+
+test('facility overrides are reviewed, versioned, conflict-safe and preserve recurring data and forecasts',async t=>{
+  const {service,db}=await fixture(t);
+  await set(service,{employeeIds:[1,2],kind:'weekly',date:monday,payload:pattern(shift())});
+  const original=db.prepare('SELECT * FROM production_availability_events').all(),forecast=db.prepare('SELECT * FROM production_forecast_snapshots').all();
+  const save=async body=>{const preview=await service.facilityPreview(body);return service.saveFacility(request({...body,token:preview.token,confirmed:true}));};
+  const closed={from:monday,to:'2026-12-08',mode:'closed',reason:'Holiday'};
+  const preview=await service.facilityPreview(closed);assert.equal(preview.preview.length,2);assert.equal(preview.preview[0].employees[0].net,0);
+  const first=await save(closed);
+  const dashboard=await service.dashboard(monday,monday);assert.equal(dashboard.days[0].available,0);assert.match(dashboard.days[0].warnings.join(),/facility closure/);
+  assert.equal((await service.availability(monday,monday)).dates[0].employees[0].net,0);
+  await assert.rejects(service.facilityPreview({...closed,mode:'half'}),/overlap/);
+  const edited=await save({overrideId:first.id,revision:1,from:monday,to:monday,mode:'custom',start:'09:00',end:'11:00'});
+  assert.equal((await service.dashboard(monday,monday)).days[0].available,4);
+  await assert.rejects(service.facilityPreview({...closed,overrideId:first.id,revision:1}),/changed/);
+  await save({overrideId:first.id,revision:edited.revision,deleted:true});
+  assert.equal((await service.dashboard(monday,monday)).days[0].available,15);
+  assert.equal((await service.facilityRows()).length,0);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM production_facility_override_events').get().n,3);
+  assert.deepEqual(db.prepare('SELECT * FROM production_availability_events').all(),original);
+  assert.deepEqual(db.prepare('SELECT * FROM production_forecast_snapshots').all(),forecast);
+  assert.equal(db.prepare('SELECT quantity FROM time_logs').get().quantity,5000);
+});
