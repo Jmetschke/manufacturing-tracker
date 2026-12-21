@@ -214,3 +214,21 @@
   #productionRequirementsPanel .standard-estimate-facts {padding-top:.25rem;border-top:1px solid #aab5bf55;}
   #productionRequirementsPanel .standard-process-row {padding:.7rem .65rem .3rem;}
 }
+#productionRequirementsPanel .standard-measurement-review {
+  border-top:1px solid #aab5bf55;
+  padding-top:.45rem;
+  margin:.5rem 0 .2rem;
+}
+#productionRequirementsPanel .standard-measurement-review > summary {
+  color:var(--estimate-ink,#475569);
+  font-size:.86rem;
+}
+#productionRequirementsPanel .standard-measurement-task {
+  display:grid;
+  gap:.2rem;
+  padding:.6rem 0;
+  border-bottom:1px solid #aab5bf55;
+}
+#productionRequirementsPanel .standard-measurement-task > span {font-size:.84rem;}
+#productionRequirementsPanel .standard-measurement-task .readiness-controls {margin:.2rem 0;gap:.35rem;}
+#productionRequirementsPanel .standard-measurement-task button {max-width:100%;white-space:normal;overflow-wrap:anywhere;}

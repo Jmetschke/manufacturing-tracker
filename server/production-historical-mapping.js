@@ -138,22 +138,36 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
       const range=JSON.stringify([value.from,value.to]);if(!cache.has(range))cache.set(range,await samples(item,value.from,value.to,tx));
       const currentSample=cache.get(range).get(task.id)||missingSample();
       const warnings=sampleIssues(currentSample);
-      if(value.sample?.evidenceRevision!==currentSample.evidenceRevision)warnings.push('Historical evidence changed. Reconfirm this mapping.');
-      if(!value.distinctLabor&&currentSample.secondsPerUnit>0)warnings.push('Review whether this activity represents distinct labor.');
-      if(currentSample.secondsPerUnit>0&&(!value.timingBasis?.confirmed||!value.conversion?.confirmed))warnings.push('Recorded measurement unit or conversion is unresolved.');
+      const hasTiming=currentSample.secondsPerUnit>0;
+      const sourceBasis=version.config.batchBasis;
+      const sourceMatches=value.sourceBasis?.confirmed&&sourceBasis.confirmed&&value.sourceBasis.unit===sourceBasis.unit;
+      const needsMeasurement=hasTiming&&(!sourceMatches||!value.timingBasis?.confirmed||!value.conversion?.confirmed);
+      const canConfirmMatching=needsMeasurement&&sourceBasis.confirmed&&Boolean(sourceBasis.unit)&&
+        (!value.timingBasis?.unit||value.timingBasis.unit===sourceBasis.unit)&&
+        (!value.conversion||(value.conversion.method==='unit'&&value.conversion.rounding==='exact'));
+      if(value.sample?.evidenceRevision!==currentSample.evidenceRevision)warnings.push('Historical evidence changed. Review the current sample and save this mapping again.');
+      if(!value.distinctLabor&&hasTiming)warnings.push('Confirm that this task represents distinct labor, or exclude overlapping work.');
+      if(needsMeasurement)warnings.push('Confirm what one recorded unit represents for this task and how it relates to the standard batch unit.');
       const component={mappingId:row.id,mappingRevision:row.revision,taskId:task.id,taskName:task.name,sourceBasis:value.sourceBasis,timingBasis:value.timingBasis,
-        conversion:value.conversion,sample:value.sample,alternativeGroup:value.alternativeGroup,alternativeMethod:value.alternativeMethod};
+        conversion:value.conversion,sample:value.sample,alternativeGroup:value.alternativeGroup,alternativeMethod:value.alternativeMethod,
+        review:{hasTiming,needsMeasurement,canConfirmMatching,suggestedUnit:value.timingBasis?.unit||sourceBasis.unit||null,currentSample,
+          processKey:value.processKey,distinctLabor:value.distinctLabor,from:value.from??null,to:value.to??null}};
       try{if(warnings.length)components.push({...component,quantity:null,seconds:null,issues:warnings});else components.push({...contribution(component,quantity,version.config.batchBasis),issues:[]});}
       catch(error){components.push({...component,quantity:null,seconds:null,issues:[error.message]});}
     }
     if(unmapped.length)issues.push('Review unmapped or deferred historical activities before approving a complete process estimate.');
     if(!components.length)issues.push('No confirmed historical activities contribute to this process.');
-    if(components.some(row=>row.issues.length))issues.push('Review unresolved quantity or historical evidence.');
+    const withoutTiming=components.filter(row=>!row.review.hasTiming).length;
+    const needsMeasurement=components.filter(row=>row.review.needsMeasurement).length;
+    const otherUnresolved=components.filter(row=>row.seconds==null&&row.review.hasTiming&&!row.review.needsMeasurement).length;
+    if(withoutTiming)issues.push(withoutTiming+' mapped '+(withoutTiming===1?'task has':'tasks have')+' no usable historical timing.');
+    if(needsMeasurement)issues.push(needsMeasurement+' mapped '+(needsMeasurement===1?'task needs':'tasks need')+' measurement confirmation.');
+    if(otherUnresolved)issues.push(otherUnresolved+' mapped '+(otherUnresolved===1?'task needs':'tasks need')+' historical evidence or labor review.');
     if(req.labor.method!=='fixed-batch')issues.push('Configure the process as fixed-batch labor before approving a combined mapped estimate.');
     const known=components.filter(row=>row.seconds!=null),knownSeconds=known.length?known.reduce((sum,row)=>sum+row.seconds,0):null;
     if(!(knownSeconds>0))issues.push('No positive mapped labor estimate.');
     return {profileId:version.id,requirementId,quantity,sourceBasis:version.config.batchBasis,components,knownSeconds,totalSeconds:issues.length?null:knownSeconds,
-      excluded,unmapped,other,issues,token:fingerprint([site,version.id,version.revision,requirementId,quantity,components,unmapped,excluded,other,issues])};
+      excluded,unmapped,other,issues,counts:{mapped:components.length,contributing:known.length,withoutTiming,needsMeasurement,otherUnresolved},token:fingerprint([site,version.id,version.revision,requirementId,quantity,components,unmapped,excluded,other,issues])};
   }
   async function draftPreview(itemId,body){
     const version=await findProfile(body.versionId);
@@ -186,7 +200,7 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
     const preview=await processPreview(version,req.id,version.config.batchQuantity,tx);
     if(preview.token!==body.token||!(preview.totalSeconds>0))throw fail('Review a current complete mapped process estimate before approval.',409);
     return {source:'mapped',name:'Mapped Historical Estimate',reviewer,seconds:preview.totalSeconds,eligibility:'Individually reviewed historical activities and quantity conversions',warnings:[],
-      components:preview.components.map(({quantity,seconds,issues,...component})=>component),standardQuantity:preview.quantity,sourceBasis:preview.sourceBasis,evidenceRevision:preview.token,
+      components:preview.components.map(({quantity,seconds,issues,review,...component})=>component),standardQuantity:preview.quantity,sourceBasis:preview.sourceBasis,evidenceRevision:preview.token,
       sample:{quantity:preview.quantity,seconds:preview.totalSeconds,entries:preview.components.reduce((sum,row)=>sum+row.sample.valid,0)}};
   }
   function register(app){

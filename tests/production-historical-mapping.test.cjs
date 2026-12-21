@@ -71,6 +71,7 @@ test('mapping without observations or a declared reviewer persists independently
  await save(service,1,{...base,taskId:2,distinctLabor:true,timingBasis:basis('bag'),conversion:rule('group',20)});
  const preview=await service.processPreview(v,req.id,5000);
  assert.equal(preview.totalSeconds,null);assert.equal(preview.knownSeconds,12000);
+ assert.deepEqual(preview.counts,{mapped:3,contributing:2,withoutTiming:1,needsMeasurement:0,otherUnresolved:0});
  assert.equal(preview.components.find(row=>row.taskId===3).seconds,null);
  assert.equal(preview.components.find(row=>row.taskId===1).seconds,10000);
  assert.equal((await service.view(1,v.id)).history[0].actor,'admin · shared administrator');
@@ -79,4 +80,18 @@ test('mapping without observations or a declared reviewer persists independently
  assert.equal(complete.totalSeconds,12000);
  assert.equal((await service.approval(v,req,{token:complete.token})).reviewer,'Shared administrator');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM time_logs').get().n,4);
+});
+
+test('unconfirmed suggested matching basis is excluded until explicit review, then contributes despite missing activity timing',async t=>{
+ const {service,versions}=await fixture(t),v=versions[0],req=v.requirements.find(row=>row.processKey==='packaging');
+ await save(service,1,payload(v,1,{timingBasis:{unit:'piece',confirmed:false},conversion:{...rule('unit',1),confirmed:false}}));
+ await save(service,1,payload(v,2));await save(service,1,payload(v,3,{timingBasis:null,conversion:null}));
+ const pending=await service.processPreview(v,req.id,5000);
+ assert.deepEqual(pending.counts,{mapped:3,contributing:1,withoutTiming:1,needsMeasurement:1,otherUnresolved:0});
+ assert.equal(pending.knownSeconds,2000);assert.equal(pending.totalSeconds,null);
+ assert.equal(pending.components.find(row=>row.taskId===1).review.canConfirmMatching,true);
+ await save(service,1,payload(v,1,{revision:1}));
+ const reviewed=await service.processPreview(v,req.id,5000);
+ assert.equal(reviewed.knownSeconds,12000);assert.equal(reviewed.totalSeconds,null);
+ assert.deepEqual(reviewed.counts,{mapped:3,contributing:2,withoutTiming:1,needsMeasurement:0,otherUnresolved:0});
 });

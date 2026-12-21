@@ -9,31 +9,56 @@ window.ProductionHistoricalMapping=(()=>{
   }
   function button(label,handler,feedback){const result=el('button',label);result.type='button';result.onclick=async()=>{result.disabled=true;try{await handler();feedback.textContent='';}catch(error){feedback.textContent=error.message;}finally{result.disabled=false;}};return result;}
   function sample(row){return `${number(row.secondsPerUnit)} seconds per recorded unit · ${number(row.quantity)} recorded quantity · ${number(row.valid)} observations · ${row.first||'Unknown date'} to ${row.last||'Unknown date'}`;}
+  // Each click is an explicit confirmation of the recorded measurement basis.
+  // Keep the complete existing mapping scope and use the normal preview/decision
+  // transaction, including optimistic revision and request replay protection.
+  const matchingRequests=new Map();
+  async function confirmMatching(version,component,unit){
+    const review=component.review;
+    if(!review?.canConfirmMatching||!unit||review.suggestedUnit!==unit)throw Error('Review the recorded historical unit before confirming a conversion.');
+    const root='/admin/historical-task-mapping/'+version.item_id;
+    const key=JSON.stringify([version.id,version.revision,component.taskId,component.mappingRevision,unit]);
+    let decision=matchingRequests.get(key);
+    if(!decision){
+      const body={versionId:version.id,taskId:component.taskId,revision:component.mappingRevision,status:'mapped',processKey:review.processKey,
+        timingBasis:{unit,confirmed:true},conversion:{method:'unit',factor:1,rounding:'exact',confirmed:true},
+        distinctLabor:review.distinctLabor===true,from:review.from,to:review.to,alternativeGroup:component.alternativeGroup||'',alternativeMethod:component.alternativeMethod||'',
+        reason:'Administrator confirmed one historical recorded unit equals one '+unit+'.'};
+      const preview=await api(root+'/preview',body);
+      decision={...body,token:preview.token,confirmed:true,requestId:window.newProductionRequestId()};
+      matchingRequests.set(key,decision);
+    }
+    const result=await api(root+'/decision',decision);
+    matchingRequests.delete(key);return result;
+  }
   function mount(parent,version,onApproved,{needSaved=()=>{},onDirty=()=>{},onSaved=()=>{}}={}){
     const section=el('details',null,'requirements-card'),feedback=el('p'),content=el('div');
     feedback.setAttribute('role','status');
     section.append(el('summary','Historical Task Mapping'),feedback,content);parent.append(section);
     const root='/admin/historical-task-mapping/'+version.item_id;
-    let loaded=false, generation=0, timer;
+    let loaded=false, generation=0, timer,loading=null;
     async function load(){
       const data=await api(root+'?versionId='+encodeURIComponent(version.id));
       content.replaceChildren();
       content.append(el('p','Map tasks to their production process. Timing evidence and measurement units are reviewed separately.'));
       const rows=[], table=el('div',null,'historical-mapping-table'), output=el('section',null,'requirements-card');
-      content.append(table);
+      const assigned=data.tasks.filter(task=>task.mapping?.status==='mapped').length;
+      const excluded=data.tasks.filter(task=>task.mapping?.status==='excluded').length;
+      content.append(el('p','Mapping review · '+assigned+' mapped · '+excluded+' excluded · '+(data.tasks.length-assigned-excluded)+' awaiting mapping decision'),table);
       const header=el('div',null,'historical-mapping-row mapping-header');
       for(const title of ['Historical task','Average sec/unit','Observations','Standardized process','Status'])header.append(el('strong',title));
       table.append(header);
       for(const task of data.tasks){
         const prior=task.mapping,old=task.timingEvidence||prior?.evidence||{};
         const group=el('article',null,'historical-mapping-group'),row=el('div',null,'historical-mapping-row');
-        table.append(group);group.append(row);
+        table.append(group);group.append(row);group.dataset.historicalTaskId=String(task.id);
         row.append(el('strong',task.name),el('span',number(task.sample.secondsPerUnit)),el('span',number(task.sample.valid)));
         const select=field(row,'Map '+task.name,{choices:[['','Review task'],...data.processes.map(p=>[p.key,p.name]),['excluded','Exclude'],['deferred','Review Later'],...(prior?[['inactive','Deactivate mapping']]:[])],value:prior?.status==='mapped'?old.processKey:prior?.status||''});
-        const status=el('span',prior?.status||'Unmapped');row.append(status);
+        const status=el('span',prior?.status==='mapped'?(task.sample.secondsPerUnit<=0||task.sample.secondsPerUnit==null?'Mapped · no timing':old.timingBasis?.confirmed&&old.conversion?.confirmed?'Mapped · unit confirmed':'Mapped · confirm unit'):prior?.status||'Unmapped');row.append(status);
         const unitBox=el('div',null,'requirements-grid'),advanced=el('details');advanced.append(el('summary','Advanced mapping settings'));group.append(unitBox,advanced);
-        const historicalBasis=field(unitBox,'Recorded historical measurement unit',{value:old.timingBasis?.unit||''});
+        const historicalBasis=field(unitBox,'Recorded historical measurement unit',{value:old.timingBasis?.unit||(data.config.batchBasis.confirmed?data.config.batchBasis.unit:'')||''});
         const confirmation=field(unitBox,'Confirm recorded unit and conversion',{type:'checkbox',value:old.timingBasis?.confirmed&&old.conversion?.confirmed});
+        const suggested=el('p');unitBox.append(suggested);
         const special=el('div',null,'requirements-grid');unitBox.append(special);
         const method=field(special,'Quantity conversion method',{choices:[['unit','One-to-one'],['ratio','Multiply by factor'],['group','Divide by group size'],['weight','Weight conversion']],value:old.conversion?.method||'unit'});
         const factor=field(special,'Conversion factor',{type:'number',value:old.conversion?.factor??1});factor.step='any';
@@ -48,18 +73,24 @@ window.ProductionHistoricalMapping=(()=>{
         const exactUnit=()=>sameUnit()&&method.value==='unit'&&rounding.value==='exact';
         const usable=task.sample.secondsPerUnit>0;
         function visibility(){
-          unitBox.hidden=!isMapped()||!usable;special.hidden=exactUnit();confirmation.parentElement.hidden=exactUnit();distinct.parentElement.hidden=!usable;
+          unitBox.hidden=!isMapped()||!usable;special.hidden=exactUnit();
+          confirmation.parentElement.hidden=exactUnit()&&confirmation.checked;
+          suggested.textContent=exactUnit()?(confirmation.checked?'Matching historical unit confirmed.':'Suggested unit: '+historicalBasis.value+'. Confirm if one recorded unit equals one '+historicalBasis.value+'.'):'Review the recorded unit and its conversion to the standard batch.';
+          distinct.parentElement.hidden=!usable;
         }
         const state={task,status,revision:prior?.revision||0,dirty:false,body(){
           const mapped=isMapped(),unit=historicalBasis.value.trim().toLowerCase();
           const exact=exactUnit();
           return {versionId:version.id,taskId:task.id,revision:state.revision,status:mapped?'mapped':select.value,processKey:mapped?select.value:null,
-            ...(usable?{timingBasis:{unit,confirmed:exact||confirmation.checked},conversion:unit?{method:exact?'unit':method.value,factor:exact?1:Number(factor.value),rounding:exact?'exact':rounding.value,confirmed:exact||confirmation.checked}:null}:{}),
+            ...(usable?{timingBasis:{unit,confirmed:confirmation.checked},conversion:unit?{method:exact?'unit':method.value,factor:exact?1:Number(factor.value),rounding:exact?'exact':rounding.value,confirmed:confirmation.checked}:null}:{}),
             distinctLabor:distinct.checked,from:from.value||null,to:to.value||null,alternativeGroup:alternativeGroup.value,alternativeMethod:alternativeMethod.value,
             reason:reason.value||'Administrator reviewed historical task mapping: '+select.options[select.selectedIndex].text};
         }};
         const changed=()=>{state.dirty=true;onDirty(true);status.textContent='Unsaved';visibility();schedulePreview();};
-        for(const control of [historicalBasis,method,factor,rounding])control.addEventListener('input',()=>{confirmation.checked=false;});
+        // An explicitly entered exact unit is a declaration by the administrator.
+        // A prefilled suggestion remains unconfirmed until the checkbox is used.
+        historicalBasis.addEventListener('input',()=>{confirmation.checked=exactUnit();});
+        for(const control of [method,factor,rounding])control.addEventListener('input',()=>{confirmation.checked=false;});
         group.addEventListener('input',changed);group.addEventListener('change',changed);rows.push(state);visibility();
       }
       const save=button('Save Historical Mappings',async()=>{
@@ -106,7 +137,21 @@ window.ProductionHistoricalMapping=(()=>{
       }
       await preview();
     }
-    section.addEventListener('toggle',()=>{if(section.open&&!loaded){loaded=true;load().catch(error=>{loaded=false;feedback.textContent=error.message;});}});
+    function ensureLoaded(){
+      if(loaded)return Promise.resolve();
+      if(!loading)loading=load().then(()=>{loaded=true;}).finally(()=>{loading=null;});
+      return loading;
+    }
+    section.addEventListener('toggle',()=>{if(section.open)ensureLoaded().catch(error=>{feedback.textContent=error.message;});});
+    return {
+      async focusTask(taskId){
+        section.open=true;await ensureLoaded();
+        const task=content.querySelector('[data-historical-task-id="'+taskId+'"]');
+        if(!task)throw Error('Historical task not found. Refresh the mapping workspace.');
+        task.scrollIntoView({block:'center'});task.querySelector('[aria-label="Recorded historical measurement unit"]')?.focus();
+      },
+      async refresh(){if(loaded){clearTimeout(timer);await load();}}
+    };
   }
-  return {mount};
+  return {mount,confirmMatching};
 })();
