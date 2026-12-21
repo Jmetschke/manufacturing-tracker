@@ -63,6 +63,7 @@ window.DailyLaborOverview=(()=>{
       element('p','Finalized man-hours recorded · '+hours(model.actualFinalizedHours)),
       element('p','Estimated labor remaining for today’s allocations · '+hours(model.remainingHours)),
       element('p','Remaining available shift time · Unavailable. Daily totals do not establish remaining shift time.'));
+    if(model.outstanding)recorded.append(element('p','Known outstanding labor scheduled today · '+hours(model.outstanding.required)+' · '+model.outstanding.unknown+' unknown requirements'));
     if(model.remainingHours==null)recorded.append(element('p','Some work spans other dates or needs forecast and progress review.'));
     details.append(comparison,workload,cooks,recorded);
   }

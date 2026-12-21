@@ -92,3 +92,15 @@
 .availability-calendar button[data-availability-state="off"],
 .availability-calendar button[data-availability-state="unconfigured"] { background:#eee; color:#444; }
 .availability-calendar button[data-availability-state="scheduled"] { border-color:#51855b; background:#e5f4e8; color:#24532d; }
+
+.production-workload-chart { display:grid; gap:.5rem; min-width:0; }
+.production-workload-day { display:grid; grid-template-columns:7rem minmax(0,1fr) minmax(9rem,auto); gap:.45rem; align-items:center; }
+.production-workload-bar { display:flex; position:relative; min-width:0; height:2rem; border:1px solid #8885; background:#8881; }
+.production-workload-bar button { flex-shrink:0; min-width:0; margin:0; padding:0 .2rem; overflow:hidden; white-space:nowrap; text-overflow:clip; color:#fff; border-radius:0; font-size:.72rem; }
+.production-workload-bar .workload-projected { background:repeating-linear-gradient(135deg,#3e687b 0 5px,#648799 5px 10px); }
+.workload-capacity-marker { position:absolute; top:-3px; bottom:-3px; border-left:2px solid currentColor; pointer-events:none; }
+.workload-table-scroll { overflow-x:auto; max-width:100%; }
+.production-workload-table { width:100%; border-collapse:collapse; }
+.production-workload-table td,.production-workload-table th { padding:.4rem; border:1px solid #8885; text-align:left; }
+.production-workload-drill article { padding:.5rem; border-bottom:1px solid #8885; overflow-wrap:anywhere; }
+@media(max-width:650px){.production-workload-day{grid-template-columns:1fr;gap:.2rem}.production-workload-day>button{justify-self:start}}

@@ -488,7 +488,7 @@ window.ProductionCapacity = (() => {
     return roster;
   }
 
-  let capacityDate, mode='weekly', capacityVersion=0, calendarData;
+  let capacityDate, mode='weekly', capacityVersion=0, calendarData,customThrough;
   async function open(date=capacityDate||today(),showRoster=false) {
     capacityDate=date;
     const version=++capacityVersion;
@@ -497,11 +497,17 @@ window.ProductionCapacity = (() => {
     const input=field(toolbar,'Capacity date','date',null,date);
     toolbar.append(button('Today',()=>open(today(),showRoster),message));
     input.onchange=()=>open(input.value,showRoster);
-    const view=field(toolbar,'Capacity view','select',[['weekly','Weekly'],['daily','Daily']],mode);
+    const view=field(toolbar,'Capacity view','select',[['weekly','Weekly'],['daily','Daily'],['monthly','Monthly'],['custom','Custom range']],mode);
     view.onchange=()=>{mode=view.value;open(input.value);};
-    toolbar.append(button('Previous Period',()=>open(shift(input.value,mode==='daily'?-1:-7)),message),
-      button('Next Period',()=>open(shift(input.value,mode==='daily'?1:7)),message));
-    const from=mode==='daily'?date:sunday(date), to=mode==='daily'?date:shift(from,6);
+    const monthStart=date.slice(0,7)+'-01';
+    const monthNext=new Date(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7)),1)).toISOString().slice(0,10);
+    const from=mode==='daily'||mode==='custom'?date:mode==='monthly'?monthStart:sunday(date);
+    const through=mode==='custom'?field(toolbar,'Capacity through','date',null,customThrough&&customThrough>=date?customThrough:shift(date,6)):null;
+    if(through)through.onchange=()=>{customThrough=through.value;return open(date,showRoster);};
+    const to=mode==='custom'?through.value:mode==='daily'?date:mode==='monthly'?shift(monthNext,-1):shift(from,6);
+    const period=direction=>mode==='monthly'?new Date(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7))-1+direction,1)).toISOString().slice(0,10):shift(date,direction*(mode==='daily'?1:mode==='custom'?Math.max(1,(Date.parse(to)-Date.parse(from))/86400000+1):7));
+    function navigate(direction){const next=period(direction);if(mode==='custom')customThrough=shift(next,(Date.parse(to)-Date.parse(from))/86400000);return open(next);}
+    toolbar.append(button('Previous Period',()=>navigate(-1),message),button('Next Period',()=>navigate(1),message));
     message.textContent='Loading scheduled labor and employee availability…';
     try {
       const result=await api('/dashboard'+range(from,to));
@@ -515,7 +521,8 @@ window.ProductionCapacity = (() => {
       facilityEditor(rosterHost,date,()=>open(date,showRoster));
       const outstanding=node('div');
       panel.insertBefore(outstanding,output);
-      globalThis.OutstandingProduction?.capacitySummary(outstanding,from,to);
+      globalThis.OutstandingProduction?.workloadVisualization(outstanding,from,to);
+      const summaryHost=node('div');outstanding.append(summaryHost);globalThis.OutstandingProduction?.capacitySummary(summaryHost,from,to);
       const allocations=detail('Allocate Forecast Labor to a Work Date'), allocationBody=node('div');
       const scenario=detail('Hypothetical Capacity Planning'), scenarioBody=node('div');
       panel.append(allocations,scenario);
@@ -656,15 +663,17 @@ window.ProductionCapacity = (() => {
 
   function calendar(container,from,sequence) {
     const key=from+':'+sequence;
-    if(calendarData?.key!==key) calendarData={key,promise:api('/calendar'+range(from,shift(from,41)))};
+    if(calendarData?.key!==key) calendarData={key,promise:Promise.all([api('/calendar'+range(from,shift(from,41))),adminFetch('/admin/outstanding-production/workload'+range(from,shift(from,41))).then(response=>response.ok?response.json():null).catch(()=>null)]).then(([calendar,workload])=>({calendar,workload}))};
     const entry=calendarData;
-    entry.promise.then(result=>{
+    entry.promise.then(({calendar,workload})=>{
       if(calendarData!==entry) return;
-      for(const row of result.days) {
+      for(const row of calendar.days) {
         const cell=container.querySelector('[data-schedule-date="'+row.date+'"] [data-capacity-calendar]');
         if(!cell) continue;
         cell.replaceChildren(node('div',fmt(row.scheduled)+' scheduled / '+fmt(row.available)+' available'),
           node('div',balance(row)));
+        const remaining=workload?.days.find(day=>day.date===row.date);
+        if(remaining)cell.append(node('div',fmt(remaining.required)+' known outstanding'+(remaining.unknown?' · '+remaining.unknown+' unknown':'')));
         if(row.facility)cell.append(node('strong',facilityLabel(row.facility)),...row.warnings.filter(text=>text.includes('facility')).map(text=>node('div',text)));
       }
     }).catch(()=>{

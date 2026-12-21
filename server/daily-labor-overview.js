@@ -7,6 +7,8 @@ module.exports=function dailyLaborOverview({capacity,outstanding,labor,location,
       capacity.dashboard(date,date),outstanding.schedule(date),labor.operationsActivity(date),outstanding.operationsSummary(date)
     ]);
     const day=dashboard.days[0];
+    const centralized=outstanding.workload?await outstanding.workload({from:date,to:date}):null;
+    const remainingDay=centralized?.days[0];
     const credited=new Set(day.creditedAllocations);
     const byRequirement=new Map();
     for(const row of scheduled) {
@@ -36,7 +38,8 @@ module.exports=function dailyLaborOverview({capacity,outstanding,labor,location,
       drivingHours:day.driving,breakHours:day.breaks,commitmentHours:day.commitments,availableHours:day.available,
       demandComplete:day.demandComplete,availabilityComplete:day.availabilityComplete,
       comparison:{complete:day.capacity.complete,shortage:day.capacity.shortage,unused:day.capacity.unused},
-      actualFinalizedHours:activity.finalizedMs/3600000,remainingHours:remainingSeconds==null?null:remainingSeconds/3600,
+      actualFinalizedHours:activity.finalizedMs/3600000,remainingHours:remainingDay?remainingDay.unknown||remainingDay.otherHours>0?null:remainingDay.required:remainingSeconds==null?null:remainingSeconds/3600,
+      outstanding:remainingDay?{required:remainingDay.required,unknown:remainingDay.unknown,shortage:remainingDay.capacity.shortage}:null,
       remainingAvailableHours:null,scheduledCookCount:production.scheduledCount,cooks,work};
   };
 };

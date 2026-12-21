@@ -154,7 +154,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         const assigned=active.filter(row=>row.requirement_id===line.id);
         const measurement=measures(line,assigned,dateNow);
         const needsReconciliation=assigned.some(row=>row.snapshot_id!==forecast?.snapshotId);
-        return { ...measurement,rateProvenance:line.rateProvenance??null,measurementScope:scope,designation:process?'required':definitions.get(line.id)?.designation,processKey:process?.key??null,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
+        return { ...measurement,rateProvenance:line.rateProvenance??null,measurementScope:scope,designation:process?'required':definitions.get(line.id)?.designation,processKey:process?.key??null,processTaskId:process?.batchTaskId??null,finishedOutputBasis:line.finishedOutputBasis??null,finishedOutputQuantity:line.finishedOutputQuantity??null,laborQuantity:line.laborQuantity??null,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
           (assigned.length?'scheduled':'ready'),review:audited,completion:confirmed,progress:confirmed?.status==='completed'?100:audited?.progress??null,
           allocations:assigned,
           futureOnComplete:confirmed?.status==='completed' && assigned.some(row=>row.work_date>=dateNow),
@@ -194,10 +194,12 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
   function linkedQuantities(batch,output) {
     const quantities={};
     for(const req of batch.requirements) {
-      const link=req.review?.outputLink;
+      const standardLink=req.processTaskId&&req.laborBasis&&req.laborBasis===req.finishedOutputBasis&&
+        req.laborQuantity>0&&req.laborQuantity===req.finishedOutputQuantity?{taskId:req.processTaskId,basis:req.laborBasis,factor:1}:null;
+      const link=req.review?.outputLink||standardLink;
       if(!link)continue;
       const groups=(output?.groups||[]).filter(row=>row.batch_task_id===link.taskId&&row.basis===link.basis);
-      if(groups.length===1&&!groups[0].possibleDuplicates) quantities[req.id]={confirmed:true,basis:req.laborBasis,
+      if(groups.length===1&&!groups[0].possibleDuplicates&&Number.isFinite(groups[0].accepted)&&groups[0].accepted>=0) quantities[req.id]={confirmed:true,basis:req.laborBasis,
         completed:groups[0].accepted*link.factor,source:'linked_output',recordedAt:groups[0].recorded_at??null};
     }
     return quantities;
@@ -249,6 +251,21 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       detailed.push(...loaded);
     }
     return {page:page.page,eligibleBatches:completed.length,rows:aggregateRequirementPerformance(detailed,query.phase,query.requirement)};
+  }
+
+  async function workload(query={}){
+    const from=date(query.from,false),to=date(query.to,false);
+    require('./production-availability').daysBetween(from,to,42);
+    const [items,calendar,facility]=await Promise.all([catalog(),calendarRows(),capacity.dashboard(from,to)]);
+    const relevant=items.filter(batch=>!batch.historical&&(!batch.closed||batch.cookDate>=from&&batch.cookDate<=to||batch.requirements.some(req=>req.review?.reworkSeconds>0||req.allocations.some(entry=>entry.work_date>=from&&entry.work_date<=to))));
+    const progress=await progressSummaries(relevant);
+    const tasks=require('./production-capacity').legacyAllocations(calendar,parseCalendar,'0001-01-01','9999-12-31',()=>null);
+    for(const day of calendar)for(const task of generatedTasks(parseCalendar(day.tasks)).map(entry=>entry.task)){
+      if(task.processKey&&task.requirementId&&/^\d{4}-\d{2}-\d{2}$/.test(task.scheduleDate||'')&&!tasks.some(row=>row.taskId===task.batch_task_id)){
+        tasks.push({date:task.scheduleDate,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,hours:0,unresolved:false,confirmedDate:task.generatedTaskPlanned===true&&Number(task.days||1)===1});
+      }
+    }
+    return require('./production-workload').calculateWorkload({batches:relevant,progress,calendarTasks:tasks,capacity:facility,today:location==='NY'?new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(clock()):centralDay(clock()),location,filters:query});
   }
 
   async function planning(from,to) {
@@ -900,6 +917,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     };
     const root='/admin/outstanding-production';
     app.get(root,wrap(true,req=>board(req.query)));
+    app.get(root+'/workload',wrap(true,req=>workload(req.query)));
     app.get('/admin/incomplete-data-batches',wrap(true,incompleteDataBatches));
     app.get('/admin/production-performance',wrap(true,req=>performance(req.query)));
     app.get('/admin/production-performance/requirements',wrap(true,req=>requirementPerformance(req.query)));
@@ -952,6 +970,6 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const result=await calculate({location,identity,localItemId:record.itemId,localScope:scope,requirementId:record.localId,batchIds:matches.map(batch=>batch.id)});
     return result.rate;
   }
-  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress,completedAverages,localMeasured,incompleteDataBatches,standardizedBatches:async(itemId,profileId)=>(await catalog()).filter(batch=>batch.processPlan&&batch.itemId===itemId&&batch.profileVersionId===profileId&&!batch.duplicate&&!batch.missingCalendar)};
+  return {initialize,register,board,workload,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress,completedAverages,localMeasured,incompleteDataBatches,standardizedBatches:async(itemId,profileId)=>(await catalog()).filter(batch=>batch.processPlan&&batch.itemId===itemId&&batch.profileVersionId===profileId&&!batch.duplicate&&!batch.missingCalendar)};
 };
 module.exports.measures=measures;

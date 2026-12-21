@@ -67,6 +67,28 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const
   assert.deepEqual((await api(snapshotPath)).snapshots[0].estimate,forecast.estimate);
   const invalidated=await api(route+'/forecast-preview',{batchQuantity:250,apply:[],skip:[]});
   assert.equal(invalidated.rows.find(row=>row.processKey==='cooking').laborSeconds,null);
+  const availabilityPath='/admin/production-capacity/availability';
+  const scheduleRequest={kind:'weekly',date:today,employeeIds:[person.id],payload:Array.from({length:7},()=>({shifts:[{start:'08:00',end:'16:00'}]}))};
+  const availabilityPlan=await api(availabilityPath+'/preview',scheduleRequest);
+  await api(availabilityPath,{...scheduleRequest,requestId:randomUUID(),token:availabilityPlan.token,confirmed:true});
+  const horizon=new Date(Date.parse(today)+6*86400000).toISOString().slice(0,10);
+  const beforeWorkload=await api('/schedule?from='+today+'&to='+today);
+  const workloadPath='/admin/outstanding-production/workload?'+new URLSearchParams({from:today,to:horizon,batch:batch.batch_id});
+  const workload=await api(workloadPath);
+  const packaging=workload.rows.find(row=>row.processKey==='packaging');
+  assert.ok(Math.abs(packaging.hours-500/3600)<1e-8);
+  assert.equal(workload.rows.find(row=>row.processKey==='cooking').hours,0);
+  assert.deepEqual(await api('/schedule?from='+today+'&to='+today),beforeWorkload);
+  const workloadPage=await admin.newPage();await workloadPage.goto('/admin.html#section=productionCapacity');
+  const capacityPanel=workloadPage.locator('#productionCapacityPanel');
+  await capacityPanel.getByText('Outstanding labor and projected allocation',{exact:true}).waitFor();
+  await capacityPanel.getByLabel('Filter workload batch').fill(batch.batch_id);
+  await capacityPanel.getByRole('button',{name:'Apply workload filters'}).click();
+  await capacityPanel.getByRole('button',{name:'Inspect all batches and processes'}).click();
+  await capacityPanel.locator('.production-workload-drill').getByText(/Packaging/).first().waitFor();
+  for(const width of [320,390,768,1280]){await workloadPage.setViewportSize({width,height:850});assert.ok(await capacityPanel.locator('.production-workload-chart').evaluate(el=>el.getBoundingClientRect().width<=innerWidth));}
+  await workloadPage.close();
+
   const transition='/admin/production-process-transition/'+old.batch_id;
   const preview=await api(transition+'/preview',{versionId:profile.id,mappings:{}});assert.equal(preview.conflicts.length,0);
   const request={versionId:profile.id,mappings:{},token:preview.token,confirmed:true,reviewer:'Synthetic Reviewer',reason:'Individual transition',requestId:randomUUID()};
