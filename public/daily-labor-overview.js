@@ -16,6 +16,8 @@ window.DailyLaborOverview=(()=>{
   function render(model) {
     date.textContent=model.date;
     details.replaceChildren();
+    if(model.facility){const value=model.facility;details.append(element('p',value.mode==='closed'?'Facility closed':value.mode==='half'?'Facility half day · individual hours':'Facility hours · '+value.start+'–'+value.end));
+      for(const warning of model.facilityWarnings||[])details.append(element('p',warning));}
     const comparison=element('section');
     const summary=element('dl');
     const figures=[

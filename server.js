@@ -1998,7 +1998,7 @@ require("./server/production-card-forecasts")({
 const productionCapacity = require("./server/production-capacity")({
   allSql, getSql, runSql, withTransaction, calendarRows: () => getAllScheduleRows(calendarDb),
   parseCalendar: parseSchedulePayloadForCleanup, snapshots: productionForecastSnapshots, requirements: productionRequirements,
-  labor: productionLabor, requireAdmin: requireAdminAccessRoute,
+  labor: productionLabor, requireAdmin: requireAdminAccessRoute, location:db.deploymentIdentity?.code,
   allocationGuard: context => outstandingProduction.guard(context),
   rescheduleGuard: (batch,tx) => productionRescheduling.pendingGuard(batch,tx)
 });

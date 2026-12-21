@@ -1,7 +1,7 @@
 const { randomUUID,createHash } = require('node:crypto');
 const { date,fail,text } = require('./production-requirement-config');
 const { uuid,batches,generatedTasks } = require('./production-identity');
-const { daysBetween,addDay,weekly,exception,sourcesFor,weekday } = require('./production-availability');
+const { daysBetween,addDay,weekly,exception,sourcesFor,weekday,instant } = require('./production-availability');
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const hours = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100000;
@@ -62,7 +62,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
 }
 
 module.exports = function capacity({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,
-  snapshots,requirements,labor,requireAdmin,allocationGuard=async()=>{},rescheduleGuard=async()=>{},clock=()=>new Date()}) {
+  snapshots,requirements,labor,requireAdmin,allocationGuard=async()=>{},rescheduleGuard=async()=>{},location='IL',clock=()=>new Date()}) {
   const currentAvailability = `SELECT a.* FROM production_availability_events a JOIN (
     SELECT employee_id,kind,effective_date,MAX(revision) AS version FROM production_availability_events WHERE effective_date <= ?
     GROUP BY employee_id,kind,effective_date) latest ON latest.employee_id=a.employee_id AND latest.kind=a.kind
@@ -73,6 +73,10 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
 
   async function initialize() {
     for (const sql of [
+      `CREATE TABLE IF NOT EXISTS production_facility_override_events (
+        location TEXT NOT NULL, override_id TEXT NOT NULL, revision INTEGER NOT NULL, from_date TEXT NOT NULL, to_date TEXT NOT NULL,
+        payload TEXT NOT NULL, deleted INTEGER NOT NULL, actor TEXT NOT NULL, recorded_at TEXT NOT NULL,
+        PRIMARY KEY(location,override_id,revision))`,
       `CREATE TABLE IF NOT EXISTS production_capacity_requests (
         id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL, recorded_at TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS production_availability_events (
@@ -91,7 +95,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     ]) await runSql(sql);
   }
   const roster = tx => allSql('SELECT id,name,active FROM employee_choices ORDER BY active DESC,name',[],tx);
-  function views(events,employeeId,date,scenario) {
+  function views(events,employeeId,date,scenario,facility) {
     const history = events.filter(row=>row.employee_id===employeeId);
     const schedule = day => {
       const row = history.find(row=>row.kind==='weekly' && row.effective_date<=day);
@@ -106,9 +110,55 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       for (const kind of ['shifts','breaks','commitments','absences']) combined[kind]=[...(base?.[kind] || []),...(scenario[kind] || [])];
       return combined;
     };
-    return sourcesFor(date,schedule,exceptions);
+    return sourcesFor(date,schedule,exceptions,facility?{...facility,employeeId,employeeEnds:facility.employeeEnds?.[date]}:null,location);
   }
   const eventsThrough = (day,tx) => allSql(currentAvailability + ' ORDER BY a.effective_date DESC,a.employee_id,a.kind', [day],tx);
+
+  const facilityRows=tx=>allSql(`SELECT a.* FROM production_facility_override_events a WHERE location=? AND revision=(
+    SELECT MAX(b.revision) FROM production_facility_override_events b WHERE b.location=a.location AND b.override_id=a.override_id)
+    AND deleted=0 ORDER BY from_date`,[location||'local'],tx);
+  const facilityFor=(rows,day)=>{const row=rows.find(row=>row.from_date<=day&&row.to_date>=day);return row?{...json(row),id:row.override_id,revision:row.revision}:null;};
+  async function facilityPreview(body,tx){
+    const rows=await facilityRows(tx),prior=body.overrideId?rows.find(row=>row.override_id===body.overrideId):null;
+    if(body.overrideId&&(!prior||prior.revision!==body.revision))throw fail('Facility override changed. Reload before editing.',409);
+    const deleted=body.deleted===true;
+    if(deleted&&!prior)throw fail('Choose an existing facility override.');
+    const from=deleted?prior.from_date:date(body.from,false),to=deleted?prior.to_date:date(body.to,false),days=daysBetween(from,to,366);
+    const mode=body.mode,reason=text(body.reason,1000),reviewer=text(body.reviewer,120);
+    if(!deleted&&!['closed','fixed','half','custom'].includes(mode))throw fail('Choose a facility override type.');
+    const payload=deleted?json(prior):{mode,reason,employeeEnds:{}};
+    if(!deleted&&['fixed','custom'].includes(mode)){
+      for(const day of days){const a=instant(day,body.start,location),b=instant(day,body.end,location);
+        if(a>=b||body.start>='24:00'||body.end>'24:00')throw fail('Choose facility hours within the selected date.');}
+      Object.assign(payload,{start:body.start,end:body.end});
+    }
+    const [people,events]=await Promise.all([roster(tx),eventsThrough(to,tx)]),active=people.filter(person=>person.active);
+    if(!deleted&&mode==='half')for(const [day,ends] of Object.entries(body.employeeEnds||{})){
+      if(!days.includes(day)||!ends||typeof ends!=='object')throw fail('Choose employee adjustments within the range.');
+      payload.employeeEnds[day]={};
+      for(const [employee,end] of Object.entries(ends)){
+        if(!active.some(person=>String(person.id)===employee)||end>'24:00')throw fail('Choose valid employee ending times.');
+        instant(day,end,location);payload.employeeEnds[day][employee]=end;
+      }
+    }
+    const others=rows.filter(row=>row.override_id!==prior?.override_id);
+    if(!deleted&&others.some(row=>row.from_date<=to&&row.to_date>=from))throw fail('Facility overrides overlap. Edit or remove the existing override first.',409);
+    const affected=prior?daysBetween([from,prior.from_date].sort()[0],[to,prior.to_date].sort().at(-1),732):days;
+    const allEvents=affected.at(-1)>to?await eventsThrough(affected.at(-1),tx):events;
+    const preview=affected.map(day=>({date:day,employees:active.map(person=>({id:person.id,name:person.name,
+      before:views(allEvents,person.id,day,null,facilityFor(rows,day)).net,
+      ...views(allEvents,person.id,day,null,!deleted&&day>=from&&day<=to?payload:facilityFor(others,day))}))}));
+    return {token:hash([rows,allEvents,active,from,to,payload,deleted,reviewer]),from,to,payload,deleted,reviewer,preview};
+  }
+  async function saveFacility(body){return mutate(body,'facility',async(tx,now)=>{
+    const plan=await facilityPreview(body,tx);
+    if(body.confirmed!==true||body.token!==plan.token)throw fail('Confirm a current facility override preview.',409);
+    const id=body.overrideId||randomUUID();
+    await runSql('INSERT INTO production_facility_override_events VALUES (?,?,?,?,?,?,?,?,?)',
+      [location||'local',id,(body.revision||0)+1,plan.from,plan.to,JSON.stringify(plan.payload),plan.deleted?1:0,
+        plan.reviewer?'admin · declared reviewer: '+plan.reviewer:'admin',now],tx);
+    return {id,revision:(body.revision||0)+1};
+  });}
 
   async function setup(body,tx) {
     const employeeIds = body.employeeIds;
@@ -123,7 +173,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     if (absence && typeof body.employeeAbsent !== 'boolean') throw fail('Choose whether the employee is absent.');
     const days = kind === 'weekly' ? daysBetween(day,addDay(day,6)) : absence ? daysBetween(day,body.through || day,366) : [day];
     const payload = dailyEdit ? null : kind === 'weekly' ? weekly(body.payload) : exception(body.payload);
-    const [people,events] = await Promise.all([roster(tx),eventsThrough(addDay(days.at(-1),1),tx)]);
+    const [people,events,facilities] = await Promise.all([roster(tx),eventsThrough(addDay(days.at(-1),1),tx),facilityRows(tx)]);
     const selected = employeeIds.map(id=>people.find(person=>person.id===id && person.active));
     if (selected.some(person=>!person)) throw fail('Select active employees.');
     const recordKind = dailyEdit ? 'exception' : kind;
@@ -138,12 +188,13 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       return { employee_id:id,kind:recordKind,effective_date:effective,payload:JSON.stringify(value),
         notes:dailyEdit ? prior?.notes || '' : text(body.notes,1000),revision:(prior?.revision || 0)+1 };
     }));
-    const token = hash([edits,events.filter(row=>employeeIds.includes(row.employee_id))]);
+    const token = hash([edits,events.filter(row=>employeeIds.includes(row.employee_id)),facilities]);
     const keys = new Set(edits.map(row=>key(row.employee_id,row.kind,row.effective_date)));
     const next = [...events.filter(row=>!keys.has(key(row.employee_id,row.kind,row.effective_date))),...edits]
       .sort((a,b)=>b.effective_date.localeCompare(a.effective_date));
     return { token,edits,preview:selected.map(person=>{
-      const rows = days.map(date=>({date,...views(next,person.id,date)}));
+      const rows = days.map(date=>({date,...views(next,person.id,date,null,facilityFor(facilities,date)),
+        underlyingWarnings:views(next,person.id,date).warnings}));
       return { ...person,days:rows,total:rows.every(row=>row.net!=null) ? rows.reduce((sum,row)=>sum+row.net,0) : null };
     }) };
   }
@@ -167,7 +218,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const value = await setup(body,tx);
       if (body.token!==value.token) throw fail('Availability changed. Preview the current changes before saving.',409);
       if (body.confirmed!==true) throw fail('Confirm the availability preview before saving.');
-      if (value.preview.some(person=>person.days.some(day=>day.warnings.some(message=>message.includes('Overlapping') || message.includes('nonexistent') || message.includes('Driving duration exceeds'))))) {
+      if (value.preview.some(person=>person.days.some(day=>[...day.warnings,...day.underlyingWarnings].some(message=>message.includes('Overlapping') || message.includes('nonexistent') || message.includes('Driving duration exceeds'))))) {
         throw fail('Resolve overlapping shifts and invalid local times before saving.');
       }
       for (const row of value.edits) await runSql('INSERT INTO production_availability_events VALUES (?,?,?,?,?,?,?)',
@@ -177,10 +228,10 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
   }
   async function availability(from,to,showRetired=false) {
     const days = daysBetween(from,to);
-    const [people,events] = await Promise.all([roster(),eventsThrough(to)]);
+    const [people,events,facilities] = await Promise.all([roster(),eventsThrough(to),facilityRows()]);
     return {people,events:events.map(row=>({...row,payload:json(row)})),
-      dates:days.map(date=>({date,employees:people.filter(person=>person.active || showRetired && events.some(row=>row.employee_id===person.id && row.effective_date<=date))
-        .map(person=>({...person,...views(events,person.id,date)}))}))};
+      dates:days.map(date=>({date,facility:facilityFor(facilities,date),employees:people.filter(person=>person.active || showRetired && events.some(row=>row.employee_id===person.id && row.effective_date<=date))
+        .map(person=>({...person,...views(events,person.id,date,null,facilityFor(facilities,date))}))}))};
   }
 
   async function allocation(body) {
@@ -315,14 +366,15 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     }
 
     const results = dates.map((day,index)=>{
+      const facility=staff.dates[index].facility;
       const warnings = new Set(), workers = staff.dates[index].employees.map(person=>({...person,assigned:0}));
       const whatIf = scenario?.day===day ? scenario : null;
       if (whatIf?.staffMode) {
         const existing = workers.findIndex(person=>person.id===whatIf.employeeId);
         if (whatIf.staffMode==='remove') workers.splice(existing,1);
-        else if (whatIf.staffMode==='adjust') Object.assign(workers[existing],views(whatIf.events,whatIf.employeeId,day,whatIf.intervals));
+        else if (whatIf.staffMode==='adjust') Object.assign(workers[existing],views(whatIf.events,whatIf.employeeId,day,whatIf.intervals,facility));
         else {
-          const computed = sourcesFor(day,()=>null,date=>date===day ? whatIf.intervals : null);
+          const computed = sourcesFor(day,()=>null,date=>date===day ? whatIf.intervals : null,facility,location);
           if (whatIf.staffMode==='replace') Object.assign(workers[existing],computed);
           else workers.push({id:null,name:'Hypothetical employee',assigned:0,...computed});
         }
@@ -437,7 +489,9 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const total = property=>!workers.length ? 0 : known.length && known.every(person=>person[property]!=null)
         ? known.reduce((sum,person)=>sum+person[property],0) : null;
       const capacity = compare(available,scheduled,known.length===workers.length,!unresolved);
-      return {date:day,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
+      if(facility?.mode==='closed'&&(scheduled>0||cooks.length))warnings.add('Production is scheduled during a facility closure.');
+      if(facility&&capacity.shortage>0)warnings.add('Scheduled production exceeds facility-adjusted capacity.');
+      return {date:day,facility,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
         driving:total('drivingHours'),scheduledWorking:total('scheduledWorking'),
         available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
@@ -462,13 +516,17 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         res.status(error.status || 500).json({message:error.status ? error.message : 'Availability or scheduled demand could not be retrieved or saved.'});
       }
     });
+    route('get','/facility-overrides',async()=>({overrides:(await facilityRows()).map(row=>({...row,payload:json(row)}))}));
+    route('get','/facility-overrides/:id/history',req=>allSql('SELECT * FROM production_facility_override_events WHERE location=? AND override_id=? ORDER BY revision',[location||'local',req.params.id]));
+    route('post','/facility-overrides/preview',req=>facilityPreview(req.body||{}));
+    route('post','/facility-overrides',req=>saveFacility(req.body||{}));
     route('get','/availability',req=>availability(req.query.from,req.query.to,true));
     route('post','/availability/preview',req=>setup(req.body || {}));
     route('post','/availability',req=>saveAvailability(req.body || {}));
     route('get','/dashboard',req=>dashboard(req.query.from,req.query.to));
     route('get','/calendar',async req=>{
       const result=await dashboard(req.query.from,req.query.to);
-      return {days:result.days.map(({date,scheduled,available,capacity})=>({date,scheduled,available,capacity}))};
+      return {days:result.days.map(({date,scheduled,available,capacity,facility,warnings})=>({date,scheduled,available,capacity,facility,warnings}))};
     });
     route('post','/preview',req=>dashboard(req.body?.from,req.body?.to,req.body?.scenario || {}));
     route('get','/forecasts',demandCatalog);
@@ -491,7 +549,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       [row.allocation_id,row.revision+1,row.batch_id,row.snapshot_id,row.requirement_id,day||row.work_date,row.minutes,row.employee_id,
         row.legacy_task_id,[row.notes,reason].filter(Boolean).join(' · '),day?0:1,now],tx);
   }
-  return {initialize,register,availability,setup,saveAvailability,allocation,dashboard,demandCatalog,
+  return {initialize,register,availability,setup,saveAvailability,facilityPreview,saveFacility,facilityRows,allocation,dashboard,demandCatalog,
     allocationRows:tx=>allSql(currentAllocations,[],tx),cancelReviewed,appendReschedule};
 };
 module.exports.compare=compare;
