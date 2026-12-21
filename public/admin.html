@@ -637,10 +637,12 @@
     }
     .schedule-editor-flow {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 14px;
       margin-top: 14px;
     }
     .schedule-editor-group {
+      min-width: 0;
       background: #fff;
       border: 1px solid #d8ded3;
       border-left: 5px solid #4f5f47;
@@ -669,13 +671,15 @@
     }
     .batch-fields {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
       gap: 12px;
+      align-items: start;
     }
     .batch-field {
       display: grid;
-      gap: 8px;
+      gap: 6px;
       min-width: 0;
+      align-content: start;
     }
     .event-fields {
       display: grid;
@@ -724,43 +728,103 @@
       background: #fbfcfa;
       border: 1px solid #d8ded3;
       display: grid;
-      grid-template-columns: 34px minmax(180px, 1fr) 110px auto;
-      gap: 8px;
-      align-items: center;
-      margin-bottom: 8px;
+      grid-template-columns: minmax(0, 1fr) clamp(4.25rem, 30%, 6rem);
+      gap: 6px;
+      align-items: start;
+      min-width: 0;
+      margin-bottom: 6px;
       padding: 8px;
+    }
+    .batch-row-header {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
     }
     .batch-order {
+      flex: 0 0 auto;
       font-weight: bold;
-      text-align: right;
     }
-    .batch-row input,
-    .batch-row select {
+    .batch-row-actions {
+      display: flex;
+      flex: 0 0 auto;
+      flex-wrap: nowrap;
+      gap: 4px;
+      margin-left: auto;
+    }
+    .batch-row .batch-action {
+      display: inline-flex;
+      flex: 0 0 auto;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      width: 36px;
+      min-width: 36px;
+      height: 36px;
+      min-height: 36px;
       margin: 0;
+      padding: 0;
+      border: 1px solid #b6c4cf;
+      border-radius: 6px;
+      background: #fff;
+      color: #24394b;
+      font-size: 22px;
+      line-height: 1;
+      white-space: nowrap;
+      overflow-wrap: normal;
+      word-break: normal;
+    }
+    .batch-row .batch-action:hover:not(:disabled) { background: #edf2f6; }
+    .batch-row .batch-action:focus-visible { outline: 2px solid var(--shell-accent, #2364aa); outline-offset: 2px; }
+    .batch-row .batch-action:disabled { opacity: .42; cursor: default; }
+    .batch-row .batch-action-remove { color: #a12626; }
+    .batch-row > .batch-input,
+    .batch-row > .batch-units {
+      min-width: 0;
       width: 100%;
+      margin: 0;
     }
-    .batch-units {
-      max-width: 110px;
-    }
+    .batch-row > .batch-units { max-width: 100%; }
     .batch-checklist {
-      grid-column: 2 / -1;
+      grid-column: 1 / -1;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 6px;
-      padding: 8px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+      gap: 4px 8px;
+      padding: 6px;
       background: #f7f8f4;
       border-left: 3px solid #d8ded3;
+      min-width: 0;
     }
-    .batch-checklist-item {
+    .batch-field .batch-checklist-item {
       display: flex;
       align-items: center;
       gap: 6px;
+      font-size: 13px;
+      line-height: 1.25;
       font-weight: normal;
       margin: 0;
+      min-width: 0;
+      min-height: 28px;
     }
-    .batch-checklist-item input {
-      width: auto;
+    .batch-row .batch-checklist-item input {
+      flex: 0 0 auto;
+      width: 16px;
+      height: 16px;
+      min-height: 0;
       margin: 0;
+      padding: 0;
+    }
+    .batch-row > .card-forecast { margin-block: 0; }
+    @media (max-width: 820px), (pointer: coarse) {
+      .batch-row .batch-action {
+        width: 44px;
+        min-width: 44px;
+        height: 44px;
+        min-height: 44px;
+      }
+      .batch-field .batch-checklist-item { min-height: 32px; }
     }
     .admin-task-list {
       margin: 0 0 8px 20px;
@@ -1877,7 +1941,6 @@
       .admin-day-name,
       .admin-calendar-day,
       .admin-batch-item { font-size: 16px; }
-      .batch-row,
       .schedule-task-row,
       .test-pickup-row { grid-template-columns: 28px 1fr; }
       .batch-plan-task { grid-template-columns: 1fr; }
@@ -1895,7 +1958,6 @@
       .ordered-item-row { grid-template-columns: 1fr; }
       .event-row-grid,
       .event-day-time-row { grid-template-columns: 1fr; }
-      .batch-row button,
       .schedule-task-row button { width: auto; }
       .ordered-form { grid-template-columns: 1fr; }
       .ordered-entry-grid,

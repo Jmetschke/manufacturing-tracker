@@ -1763,8 +1763,11 @@ function renderBatchTaskPlanner() {
 }
 
 function refreshBatchRows(type) {
-  getBatchRows(type).querySelectorAll(".batch-row").forEach((row, index) => {
+  const rows = getBatchRows(type).querySelectorAll(".batch-row");
+  rows.forEach((row, index) => {
     row.querySelector(".batch-order").textContent = `${index + 1}.`;
+    row.querySelector(".batch-action-up").disabled = index === 0;
+    row.querySelector(".batch-action-down").disabled = index === rows.length - 1;
   });
 }
 
@@ -1787,12 +1790,16 @@ function addBatchEntry(type, value = "", unitsValue = "") {
   const batchUnits = value && typeof value === "object" ? value.units : unitsValue;
   const batchChecklist = value && typeof value === "object" && value.checklist ? value.checklist : {};
 
+  const header = document.createElement("div");
+  header.className = "batch-row-header";
   const order = document.createElement("span");
   order.className = "batch-order";
-  row.appendChild(order);
+  header.appendChild(order);
+  row.appendChild(header);
 
   const input = document.createElement("select");
   input.className = "batch-input";
+  input.setAttribute("aria-label", "Production item");
 
   const options = getProductionBatchOptions(type);
   const blankOption = document.createElement("option");
@@ -1826,6 +1833,7 @@ function addBatchEntry(type, value = "", unitsValue = "") {
   const units = document.createElement("input");
   units.type = "number";
   units.className = "batch-units";
+  units.setAttribute("aria-label", "Batch quantity");
   units.min = "0";
   units.step = "1";
   units.placeholder = "Units";
@@ -1858,10 +1866,21 @@ function addBatchEntry(type, value = "", unitsValue = "") {
   });
   row.appendChild(checklist);
 
-  const removeButton = document.createElement("button");
-  removeButton.type = "button";
-  removeButton.textContent = "Remove";
+  function batchAction(kind, icon, label, description) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "batch-action batch-action-" + kind;
+    button.setAttribute("aria-label", label);
+    button.title = description;
+    const glyph = document.createElement("span");
+    glyph.setAttribute("aria-hidden", "true");
+    glyph.textContent = icon;
+    button.appendChild(glyph);
+    return button;
+  }
+  const removeButton = batchAction("remove", "×", "Remove batch", "Remove this batch from the edited day (Save Day to confirm)");
   removeButton.addEventListener("click", () => {
+    if (input.value && !window.confirm(`Remove ${input.value} from this day? Changes take effect when you save the day.`)) return;
     const batchId = row.dataset.batchId;
     const draftKey = row.dataset.editorBatchKey;
     getGeneratedProcessingRows().forEach(taskRow => {
@@ -1877,12 +1896,12 @@ function addBatchEntry(type, value = "", unitsValue = "") {
     syncGeneratedBatchTasksFromBatches();
   });
   const actions = document.createElement("div");
-  actions.appendChild(removeButton);
+  actions.className = "batch-row-actions";
+  actions.setAttribute("role", "group");
+  actions.setAttribute("aria-label", "Batch actions");
 
-  for (const [label, direction] of [["Move up", "previousElementSibling"], ["Move down", "nextElementSibling"]]) {
-    const move = document.createElement("button");
-    move.type = "button";
-    move.textContent = label;
+  for (const [kind, icon, label, direction] of [["up", "↑", "Move batch up", "previousElementSibling"], ["down", "↓", "Move batch down", "nextElementSibling"]]) {
+    const move = batchAction(kind, icon, label, label + " within this production section");
     move.addEventListener("click", () => {
       const sibling = row[direction];
       if (!sibling) return;
@@ -1893,7 +1912,8 @@ function addBatchEntry(type, value = "", unitsValue = "") {
     });
     actions.appendChild(move);
   }
-  row.appendChild(actions);
+  actions.appendChild(removeButton);
+  header.appendChild(actions);
   globalThis.ProductionCardForecasts?.editor(row,input,units,type);
   rows.appendChild(row);
   refreshBatchRows(type);
