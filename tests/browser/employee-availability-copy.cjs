@@ -38,10 +38,47 @@ async function save(client,employeeId,date,payload,kind='weekly') {
     await save(context.request,source.id,future,week);
     const old=Array.from({length:7},(_,i)=>i===1?{shifts:[{start:'09:00',end:'11:00'}]}:{shifts:[]});
     await save(context.request,destination.id,future,old);
-    const before=await get(context.request,future);
+    let before=await get(context.request,future);
     const page=await context.newPage();
     await page.goto('/admin.html#section=employeeAvailability');
     const panel=page.locator('#employeeAvailabilityPanel');
+    await panel.getByLabel('Availability week containing').fill(future);
+    const cell=panel.getByRole('button',{name:'Edit availability for '+destination.name+' on '+future});
+    await cell.click();
+    const dialog=page.locator('.availability-dialog');
+    for(const width of [320,390,768,1024,1440]){
+      await page.setViewportSize({width,height:850});
+      const box=await dialog.boundingBox();
+      assert.ok(box.x>=0&&box.x+box.width<=width+1,'Availability modal fits '+width+'px');
+    }
+    await page.setViewportSize({width:390,height:850});
+    await dialog.getByLabel('Daily adjustment').selectOption('absent');
+    await dialog.getByRole('button',{name:'Preview adjusted availability'}).click();
+    await dialog.getByText('Effective available labor · 0 h').waitFor();
+    await dialog.getByRole('button',{name:'Cancel'}).click();
+    assert.deepEqual((await get(context.request,future)).events,before.events);
+    await panel.getByLabel('Availability view').selectOption('monthly');
+    await panel.locator('.availability-month button').filter({hasText:future}).click();
+    await panel.getByRole('button',{name:'Edit availability for '+destination.name+' on '+future}).waitFor();
+    await panel.getByLabel('Availability view').selectOption('weekly');
+    const mondayDate=new Date(Date.parse(future)+((8-new Date(future).getUTCDay())%7)*86400000).toISOString().slice(0,10);
+    await panel.getByLabel('Availability week containing').fill(mondayDate);
+    const mondayCell=panel.getByRole('button',{name:'Edit availability for '+destination.name+' on '+mondayDate});
+    await mondayCell.click();
+    await dialog.getByLabel('Daily adjustment').selectOption('half');
+    await dialog.getByLabel('Available portion').selectOption('second');
+    await dialog.getByRole('button',{name:'Preview adjusted availability'}).click();
+    await dialog.getByText('Effective available labor · 1 h').waitFor();
+    await dialog.getByRole('button',{name:'Save Changes'}).click();
+    await mondayCell.filter({hasText:'1 h'}).waitFor();
+    await mondayCell.click();
+    await dialog.getByLabel('Daily adjustment').selectOption('restore');
+    await dialog.getByRole('button',{name:'Preview adjusted availability'}).click();
+    await dialog.getByText('Effective available labor · 2 h').waitFor();
+    await dialog.getByRole('button',{name:'Save Changes'}).click();
+    await mondayCell.filter({hasText:'2 h'}).waitFor();
+    before=await get(context.request,future);
+
     await panel.getByLabel('Employee schedule',{exact:true}).selectOption(String(destination.id));
     await panel.getByLabel('Effective or exception date').fill(future);
     await panel.getByText('Copy Schedule',{exact:true}).click();

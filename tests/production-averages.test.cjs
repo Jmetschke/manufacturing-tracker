@@ -188,3 +188,44 @@ test('read-only calculation adapter uses existing batch evidence and leaves fore
     assert.equal(blocked.rate,null);assert.deepEqual(blocked.excluded,['unreliable_labor']);
   }finally{db.close();}
 });
+
+test('standardized operational completion can establish measured labor without a forecast',()=>{
+  const {standardizedEligibility,standardizedMeasurementScope}=require('../server/production-average-measurements');
+  const {createHash}=require('node:crypto');
+  const sample=fixture(),{detail,sessions}=sample;
+  detail.batch.quantity=100;
+  detail.batch.profileVersionId=profileId;
+  detail.batch.processPlan={profileVersionId:profileId,processes:[{id:requirementId,key:'counted',applicable:true}]};
+  Object.assign(detail.batch.requirements[0],{processKey:'counted',measurementScope:'scope'});
+  detail.measurementProfile={id:profileId,item_id:itemId,config:{processConfirmed:true,batchQuantity:100,batchBasis:{confirmed:true,unit:'piece'}},requirements:[{id:requirementId,processKey:'counted',reviewed:true,disposition:'included',labor:{method:'quantity'},taskBasis:{confirmed:true,unit:'piece'},timingBasis:{confirmed:true,unit:'piece'},outputBasis:{confirmed:true,unit:'piece'},scheduleConversion:{method:'unit',factor:1,rounding:'exact',confirmed:true},outputConversion:{method:'unit',factor:1,rounding:'exact',confirmed:true}}]};
+  detail.history=[];detail.progress.finalizedComplete=false;
+  detail.checklistConfirmations=[];
+  sample.localScope=standardizedMeasurementScope(detail.batch.processPlan,'piece');
+  assert.equal(standardizedEligibility(detail,sessions).eligible,false);
+  detail.checklistConfirmations=[{laborEntries:[{id:requirementId,scope:'scope',basis:'person-hours',seconds:1200,
+    sessionFingerprint:createHash('sha256').update(JSON.stringify(sessions)).digest('hex')}]}];
+  assert.equal(standardizedEligibility(detail,sessions).eligible,true);
+  assert.equal(completedBatchSample(sample).personSeconds,1200);
+  assert.equal(standardizedEligibility(detail,sessions,true).eligible,false);
+  const entry=detail.checklistConfirmations[0].laborEntries[0];
+  entry.seconds=500;
+  assert.match(standardizedEligibility(detail,sessions).reasons.join(),/unresolved_labor_overlap/);
+  entry.seconds=1200;
+  assert.equal(standardizedEligibility(detail,[{...sessions[0],revision:2}]).eligible,false);
+  const history=detail.output.history;
+  detail.output.history=history.filter(row=>row.kind!=='accepted');
+  assert.match(standardizedEligibility(detail,sessions).reasons.join(),/unresolved_quantity/);
+  detail.output.history=history;
+  detail.measurementProfile.config.processConfirmed=false;
+  assert.match(standardizedEligibility(detail,sessions).reasons.join(),/unconfirmed_production_scope/);
+  detail.measurementProfile.config.processConfirmed=true;
+  detail.actual.finalized=null;
+  entry.sessionFingerprint=createHash('sha256').update('[]').digest('hex');
+  assert.equal(standardizedEligibility(detail,[]).eligible,true);
+  entry.seconds=0;
+  assert.match(standardizedEligibility(detail,[]).reasons.join(),/zero_total_labor/);
+  entry.seconds=1200;
+
+  detail.batch.requirements[0].status='ready';
+  assert.equal(standardizedEligibility(detail,sessions).eligible,false);
+});

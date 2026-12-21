@@ -35,19 +35,19 @@ function createPlanningRates({location,review}){
       const entry=entries.get(key(location,'requirement',[version.item_id,req.id]));
       const local=localProvenance(req.approval,location);
       // Historical or future profile versions retain their own approval policy.
-      if(entry?.profileId!==version.id||!entry.effective||!remoteSources.has(entry.effective.source))return {...req,rateProvenance:local};
+      if(entry?.profileId!==version.id||!entry.effective||!(remoteSources.has(entry.effective.source)||entry.effective.source===SOURCE.completed&&!req.approval))return {...req,rateProvenance:local};
       const rate=entry.effective,identity=entry.identity;
       if(identity.basis==='per-batch'&&quantity!=null&&identity.batchSize?.quantity!==quantity)return {...req,rateProvenance:local};
       const approval={source:rate.source,seconds:rate.value,
         mode:identity.basis==='per-unit'?'seconds-per-unit':req.labor.method,
         basis:identity.basis==='per-unit'?identity.unit:null,approvedAt:rate.approval?.approvedAt||rate.calculatedAt,
         sample:rate.sample??null};
-      return {...req,approval,rateProvenance:{...rate,cacheRetrievedAt:rate.source===SOURCE.acceptedRemote?rate.cacheRetrievedAt??null:data.cache?.retrievedAt??null,cacheFresh:rate.source===SOURCE.acceptedRemote?null:data.cache?.fresh??false,
+      return {...req,approval,rateProvenance:{...rate,cacheRetrievedAt:rate.source===SOURCE.completed?null:rate.source===SOURCE.acceptedRemote?rate.cacheRetrievedAt??null:data.cache?.retrievedAt??null,cacheFresh:[SOURCE.acceptedRemote,SOURCE.completed].includes(rate.source)?null:data.cache?.fresh??false,
         label:sourceLabel(rate),localState:entry.localState,localApproval:req.approval??null}};
     })};
   }
   function reviewRevision(estimate){
-    const remote=estimate.rows.filter(row=>remoteSources.has(row.rateProvenance?.source));
+    const remote=estimate.rows.filter(row=>remoteSources.has(row.rateProvenance?.source)||row.rateProvenance?.source===SOURCE.completed);
     return remote.length?fingerprint(remote.map(row=>[row.id,row.rateProvenance.source,row.rateProvenance.origin,row.rateProvenance.value,
       row.rateProvenance.identity,row.rateProvenance.evidenceRevision,row.rateProvenance.approval?.decisionId??null])):null;
   }

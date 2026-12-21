@@ -154,7 +154,7 @@ window.ProductionCapacity = (() => {
   }
   function availabilityRow(employee) {
     const planned=employee.employeeAbsent?'Absent · '+fmt(employee.scheduledWorking)+' scheduled working time'
-      : !employee.configured?'Schedule unconfigured': employee.gross===0?'Scheduled day off':fmt(employee.gross)+' scheduled';
+      : employee.halfDayAbsence?'Half-day absence · '+employee.halfDayAbsence+' portion available':!employee.configured?'Schedule unconfigured': employee.gross===0?'Scheduled day off':fmt(employee.gross)+' scheduled';
     return employee.name+(employee.facility?' · '+facilityLabel(employee.facility):'')+(employee.active?'':' · Retired')+' · '+(employee.driving?'Driving · '+fmt(employee.drivingHours)+' deducted · ':'')+planned+' · '+fmt(employee.net)+' available'+
       (employee.warnings.length?' · '+employee.warnings.join(' '):'');
   }
@@ -169,17 +169,26 @@ window.ProductionCapacity = (() => {
     const refresh=()=>availability(date,selectedEmployee);
     const edit=(person,day)=>{
       const dialog=node('dialog'), form=grid(), feedback=status();
-      dialog.className='availability-dialog';
+      dialog.className='availability-dialog';dialog.setAttribute('aria-label','Daily employee availability');
       const records=result.events.filter(row=>row.employee_id===person.id);
       const recurring=records.find(row=>row.kind==='weekly'&&row.effective_date<=day.date)?.payload?.[new Date(day.date).getUTCDay()];
       const prior=records.find(row=>row.kind==='exception'&&row.effective_date===day.date)?.payload;
       dialog.append(node('h3',person.name+' · '+day.date),node('p',availabilityRow(person)),
         node('p','Recurring schedule · '+(recurring?.shifts?.map(row=>row.start+'–'+row.end).join(', ')||'No scheduled shifts')),
-        node('p','Date adjustment · '+(prior?.calendarAdjustment?.action||prior?.mode||'None')),form);
+        node('p','Date adjustment · '+(prior?.calendarAdjustment?.action||prior?.mode||'None')+
+          (prior?.halfDayAbsence?' · '+prior.halfDayAbsence+' portion available':'')+
+          (prior?.calendarAdjustment?.reason?' · '+prior.calendarAdjustment.reason:'')+
+          (prior?.shifts?.length?' · '+prior.shifts.map(row=>row.start+'–'+row.end).join(', '):'')+
+          (prior?.breakMinutes?' · '+prior.breakMinutes+' minute break':'')),form);
       const action=field(form,'Daily adjustment','select',[['absent','Full Day Absent'],['half','Half Day Absent'],['corrected','Corrected Hours'],['restore','Restore Normal Schedule']]);
       const half=field(form,'Available portion','select',[['first','First half'],['second','Second half']]);
       const notes=field(form,'Reason or note','text'), reviewer=field(form,'Reviewing administrator (optional)','text');
-      const corrected=node('div'),read=weeklyDay(corrected,prior?.mode==='replace'?prior:recurring,feedback);
+      let draft=prior?.mode==='replace'?prior:recurring;
+      if(prior?.mode==='adjust'){
+        draft=Object.fromEntries(Object.keys(groups).map(kind=>[kind,[...(recurring?.[kind]||[]),...(prior[kind]||[])]]));
+        if(recurring?.breakMinutes||prior.breakMinutes)draft.breakMinutes=(recurring?.breakMinutes||0)+(prior.breakMinutes||0);
+      }
+      const corrected=node('div'),read=weeklyDay(corrected,draft,feedback);
       dialog.append(corrected,feedback);
       const payload=()=>({kind:'calendar',date:day.date,employeeIds:[person.id],action:action.value,availablePortion:half.value,notes:notes.value,reviewer:reviewer.value,...(action.value==='corrected'?{payload:read()}:{})});
       let reviewed,token;
@@ -193,7 +202,8 @@ window.ProductionCapacity = (() => {
     const cell=(person,day)=>{
       const control=button(fmt(person.net),()=>edit(person,day),message);
       control.setAttribute('aria-label','Edit availability for '+person.name+' on '+day.date);
-      const label=person.facility?.mode==='closed'?'Facility closed':person.employeeAbsent?'Absent':person.halfDayAbsence?'Half absent':person.driving?'Driving':person.calendarAdjustment?.action==='corrected'?'Corrected hours':person.gross===0?'Off':'Scheduled';
+      const label=person.facility?.mode==='closed'?'Facility closed':person.employeeAbsent?'Absent':person.halfDayAbsence?'Half absent':person.driving?'Driving':person.calendarAdjustment?.action==='corrected'?'Corrected hours':!person.configured?'Unconfigured':person.gross===0?'Off':'Scheduled';
+      control.dataset.availabilityState=label.toLowerCase().replaceAll(' ','-');
       control.append(node('small',label));if(day.facility)control.append(node('small',facilityLabel(day.facility)));return control;
     };
     parent.append(node('h4','Availability Calendar'),node('p',(staffMode==='weekly'?'Weekly':'Monthly')+' available labor · '+total(result.dates.flatMap(rows))));

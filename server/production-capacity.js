@@ -174,6 +174,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const calendar=kind==='calendar';
     const dailyEdit=absence||staffing||calendar;
     if(calendar&&!['absent','half','corrected','restore'].includes(body.action)) throw fail('Choose a calendar adjustment.');
+    if(calendar&&body.action==='half'&&!['first','second'].includes(body.availablePortion))throw fail('Choose the available portion.');
     if(staffing&&!['working','absent','driving'].includes(body.status)) throw fail('Choose a daily staffing status.');
     if (absence && typeof body.employeeAbsent !== 'boolean') throw fail('Choose whether the employee is absent.');
     const days = kind === 'weekly' ? daysBetween(day,addDay(day,6)) : absence ? daysBetween(day,body.through || day,366) : [day];

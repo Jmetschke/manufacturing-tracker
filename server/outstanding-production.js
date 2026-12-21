@@ -25,7 +25,7 @@ function measures(line, allocations, today) {
 }
 
 module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,capacity,snapshots,
-  evidence,labor,requirements:profiles,requireAdmin,rescheduleGuard=async()=>{},scheduleHistory=async()=>new Map(),setChecklist,readChecklistRevision,confirmations,saveConfirmation,clock=()=>new Date()}) {
+  evidence,labor,requirements:profiles,requireAdmin,rescheduleGuard=async()=>{},scheduleHistory=async()=>new Map(),setChecklist,readChecklistRevision,confirmations,saveConfirmation,location,clock=()=>new Date()}) {
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_work_reviews (
       id TEXT PRIMARY KEY,batch_id TEXT NOT NULL,requirement_id TEXT NOT NULL,
@@ -330,11 +330,11 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     if(!batch) throw fail('Batch not found.',404);
     return batch;
   }
-  async function details(id) {
+  async function details(id,{skipPreview=false}={}) {
     const batch=await findBatch(id);
     const history=await snapshots.history(id);
     let currentPreview=null;
-    if(history.batch && history.snapshots[0]?.reviewNeeded && history.batch.itemId===history.snapshots[0].item_id) {
+    if(!skipPreview && history.batch && history.snapshots[0]?.reviewNeeded && history.batch.itemId===history.snapshots[0].item_id) {
       const latest=history.snapshots[0];
       currentPreview=await profiles.forecastPreview(latest.profile_version_id,{batchQuantity:history.batch.quantity,
         apply:latest.estimate.apply,skip:latest.estimate.skip,occurrences:latest.estimate.occurrences}).catch(()=>null);
@@ -358,10 +358,19 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     });
     const [journal,grouped]=await Promise.all([scheduleHistory([id]),evidence.progressOutput?.([id])||new Map()]);
     const schedule=journal.get(id)||[];
-    return {batch,history:history.snapshots,currentPreview,actual,output,evidenceWarning,reconciliation,
+    const result={batch,history:history.snapshots,currentPreview,actual,output,evidenceWarning,reconciliation,
       checklistConfirmations:await confirmations?.history(id) || [],
       progress:calculateManufacturingProgress({batch,snapshots:history.snapshots,actual,output,attribution,reviewedQuantities:linkedQuantities(batch,grouped.get(id)),schedule,today:centralDay(clock())}),
       reviews:(await allSql('SELECT * FROM production_work_reviews WHERE batch_id=? ORDER BY recorded_at DESC,revision DESC LIMIT 100',[id])).map(row=>({requirementId:row.requirement_id,...review(row)}))};
+    if(batch.processPlan){
+      result.measurementProfile=await profiles.find(batch.profileVersionId).catch(()=>null);
+      const sessions=await allSql('SELECT * FROM production_labor_sessions WHERE batch_id=? ORDER BY id',[id]);
+      const overlaps=await allSql(`SELECT 1 FROM production_labor_sessions s JOIN production_labor_sessions other
+        ON s.employee_id=other.employee_id AND s.id<>other.id AND julianday(other.started_at)<julianday(s.finished_at)
+        AND (other.finished_at IS NULL OR julianday(other.finished_at)>julianday(s.started_at)) WHERE s.batch_id=? LIMIT 1`,[id]);
+      result.measurementEligibility=require('./production-average-measurements').standardizedEligibility(result,sessions,overlaps.length>0);
+    }
+    return result;
   }
 
   function conflicts(rows,requirementId,workDate) {
@@ -642,13 +651,32 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         if(!entry.completed&&!text(body.reason,1000))throw fail('Enter a reason for reopening.');
         tasks.push({id:line.id,name:line.name,scope:line.measurementScope,checklistKey:line.processKey,completed:entry.completed,direct:true});
       }
+      const prior=current.get(line.id);
+      if(entry.mode==='clear'){
+        if(!prior||!text(body.reason,1000)||entry.hours!=null)throw fail('To mark a prior measurement unknown, leave hours blank and enter a correction reason.');
+        laborEntries.push({id:line.id,scope:line.measurementScope,mode:'clear',seconds:null,reviewer:text(body.reviewer,200),reason:text(body.reason,1000),sessionFingerprint,basis:'person-hours'});
+        continue;
+      }
       if(entry.hours==null)continue;
       if(typeof entry.hours!=='number'||!Number.isFinite(entry.hours)||entry.hours<0||!['total','additional','correction'].includes(entry.mode))throw fail('Enter valid combined person-hours.');
-      const prior=current.get(line.id);
       if((prior||entry.hours===0||entry.mode==='correction')&&!text(body.reason,1000))throw fail('Enter a reason for corrections or explicit zero.');
       if(entry.mode==='correction'&&!prior)throw fail('There is no prior administrative entry to correct.');
-      if(entry.mode==='additional'&&(!prior||prior.scope!==line.measurementScope||prior.sessionFingerprint!==sessionFingerprint))throw fail('Confirm an inclusive total before adding unrecorded labor.');
-      laborEntries.push({id:line.id,scope:line.measurementScope,mode:entry.mode,seconds:entry.hours*3600+(entry.mode==='additional'?prior.seconds:0),reviewer:text(body.reviewer,200),reason:text(body.reason,1000),sessionFingerprint,basis:'person-hours'});
+      const observed=detail.progress.requirements.find(row=>row.id===line.id);
+      const attributed=observed?.attributedSeconds??observed?.phaseSeconds??null;
+      const baseline=prior&&prior.scope===line.measurementScope&&prior.sessionFingerprint===sessionFingerprint?prior.seconds:!prior?attributed:null;
+      if(entry.mode==='additional'&&baseline==null)throw fail('Confirm an inclusive total before adding unrecorded labor.');
+      const seconds=entry.hours*3600+(entry.mode==='additional'?baseline:0);
+      if(attributed!=null&&seconds<attributed)throw fail('The inclusive labor total cannot be below reliably attributed employee session labor.');
+      laborEntries.push({id:line.id,scope:line.measurementScope,mode:entry.mode,seconds,reviewer:text(body.reviewer,200),reason:text(body.reason,1000),sessionFingerprint,basis:'person-hours'});
+    }
+    const changes=new Map(tasks.map(task=>[task.id,task.completed]));
+    for(const task of tasks.filter(task=>task.completed)){
+      const line=batch.requirements.find(row=>row.id===task.id);
+      for(const dependency of line.review?.dependencies||[]){
+        const previous=batch.requirements.find(row=>row.id===dependency.id);
+        if(!previous||changes.get(previous.id)===false||(previous.status!=='completed'&&changes.get(previous.id)!==true))throw fail('Complete the prerequisite process first.');
+        if(dependency.waitHours>0&&(!previous.completion?.completedAt||Date.parse(previous.completion.completedAt)+dependency.waitHours*3600000>clock().getTime()))throw fail('A required process waiting period has not elapsed.');
+      }
     }
     if(!tasks.length&&!laborEntries.length)throw fail('Choose a completion or labor adjustment.');
     await saveConfirmation({operationId:body.requestId,digest:key,batchId:id,cookDate:batch.cookDate,profileVersionId:batch.profileVersionId,snapshotId:batch.snapshotId,employeeId:null,actor:'administrator',reviewer:text(body.reviewer,200),reason:text(body.reason,1000),recordedAt:clock().toISOString(),tasks,laborEntries},revision);
@@ -832,6 +860,34 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       unknown:active.filter(row=>row.forecastStatus!=='complete').length,days};
   }
 
+  async function incompleteDataBatches(){
+    const results=[];
+    for(const batch of await catalog()){
+      if(!batch.processPlan){
+        if(!batch.checklist.total||batch.checklist.checked!==batch.checklist.total)continue;
+        let reason='legacy_scope_requires_review';
+        if(batch.permanent&&batch.snapshotId&&batch.itemId){
+          const detail=await details(batch.id,{skipPreview:true});
+          const snapshot=detail.history[0],scope=require('./production-average-measurements').batchMeasurementScope(snapshot);
+          if(['IL','NY'].includes(location)&&scope&&detail.output?.basis&&Number(batch.quantity)>0){
+            const result=await completedAverages({location,identity:{
+              productKey:'local-product-'+batch.itemId,taskKey:null,processScope:scope,basis:'per-batch',unit:detail.output.basis,batchSize:{quantity:Number(batch.quantity),unit:detail.output.basis}},
+              localItemId:batch.itemId,localScope:scope,batchIds:[batch.id]});
+            if(result.rate)continue;
+            reason=result.excluded[0]||reason;
+          }
+        }
+        results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:batch.cookDate,quantity:batch.quantity,legacy:true,eligible:false,reasons:[reason],measurements:[]});
+        continue;
+      }
+      if(!batch.permanent||!batch.requirements.filter(row=>row.processKey).every(row=>row.status==='completed'))continue;
+      const detail=await details(batch.id,{skipPreview:true});
+      const eligibility=detail.measurementEligibility;
+      if(!eligibility.eligible)results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:detail.progress.confirmed?.completedAt||batch.cookDate,quantity:batch.quantity,...eligibility});
+    }
+    return results;
+  }
+
   function register(app) {
     const wrap=(admin,handler)=>async(req,res)=>{
       if(admin && !requireAdmin(req,res)) return;
@@ -844,6 +900,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     };
     const root='/admin/outstanding-production';
     app.get(root,wrap(true,req=>board(req.query)));
+    app.get('/admin/incomplete-data-batches',wrap(true,incompleteDataBatches));
     app.get('/admin/production-performance',wrap(true,req=>performance(req.query)));
     app.get('/admin/production-performance/requirements',wrap(true,req=>requirementPerformance(req.query)));
     app.get('/admin/production-performance/planning',wrap(true,req=>planning(req.query.from,req.query.to)));
@@ -877,8 +934,24 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     }));
   }
   const completedAverages = require('./production-average-measurements').createCompletedBatchAverages({
-    allSql,outstanding:{details},evidence,clock
+    allSql,outstanding:{details:id=>details(id,{skipPreview:true})},evidence,clock
   });
-  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress,completedAverages};
+  async function localMeasured(record,identity,location,cache={}){
+    if(!record.requirement?.processKey)return null;
+    cache.catalog ||= catalog();
+    const matches=(await cache.catalog).filter(batch=>batch.processPlan&&batch.itemId===record.itemId&&batch.profileVersionId===record.profileId&&!batch.duplicate&&!batch.missingCalendar&&batch.requirements.filter(row=>row.processKey).every(row=>row.status==='completed'));
+    if(!matches.length)return null;
+    const scope=require('./production-average-measurements').standardizedMeasurementScope(matches[0].processPlan,record.descriptor.contract.batchSize.unit);
+    cache.details ||= new Map();
+    const calculate=require('./production-average-measurements').createCompletedBatchAverages({
+      allSql,evidence,clock,outstanding:{details:id=>{
+        if(!cache.details.has(id))cache.details.set(id,details(id,{skipPreview:true}));
+        return cache.details.get(id);
+      }}
+    });
+    const result=await calculate({location,identity,localItemId:record.itemId,localScope:scope,requirementId:record.localId,batchIds:matches.map(batch=>batch.id)});
+    return result.rate;
+  }
+  return {initialize,register,board,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress,completedAverages,localMeasured,incompleteDataBatches,standardizedBatches:async(itemId,profileId)=>(await catalog()).filter(batch=>batch.processPlan&&batch.itemId===itemId&&batch.profileVersionId===profileId&&!batch.duplicate&&!batch.missingCalendar)};
 };
 module.exports.measures=measures;

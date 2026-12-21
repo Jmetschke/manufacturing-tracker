@@ -1990,7 +1990,7 @@ const historicalMapping=require('./server/production-historical-mapping').create
   location:db.deploymentIdentity?.code,allSql,getSql,runSql,withTransaction,findProfile:(id,tx)=>productionRequirements.find(id,tx),requireAdmin:requireAdminAccessRoute
 });
 const productionRequirements = require("./server/production-requirements")({
-  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates,historicalMapping,
+  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates,historicalMapping,measurementReadiness:()=>outstandingProduction.incompleteDataBatches(),
   protectMapped:async(itemId,requirementId,tx)=>{
     if(!db.deploymentIdentity?.code)return;
     const {local}=await productionRateExchange.reviewContext(tx);
@@ -2030,7 +2030,7 @@ const outstandingProduction = require("./server/outstanding-production")({
   rescheduleGuard:(id,tx)=>productionRescheduling.pendingGuard(id,tx),
   scheduleHistory:ids=>productionRescheduling.historyFor(ids),
   readChecklistRevision:async day=>calendarRevision(await calendarStore.read(day)),
-  confirmations:checklistConfirmations,
+  confirmations:checklistConfirmations,location:db.deploymentIdentity?.code,
   saveConfirmation:async (receipt,expectedRevision)=>calendarStore.save(receipt.cookDate,expectedRevision,previous=>{
     const payload=parseSchedulePayloadForCleanup(previous?.tasks);
     const target={batch_id:receipt.batchId};
@@ -2069,7 +2069,7 @@ const productionRateExchange = require("./server/production-rate-exchange").crea
 productionRateExchange.register(app);
 const productionRateReview = require('./server/production-rate-review').createRateReview({
   location:db.deploymentIdentity?.code,allSql,getSql,runSql,withTransaction,
-  exchange:productionRateExchange,requireAdmin:requireAdminAccessRoute
+  exchange:productionRateExchange,localMeasured:outstandingProduction.localMeasured,requireAdmin:requireAdminAccessRoute
 });
 productionRateExchange.attachReview(productionRateReview);
 productionRateReview.register(app);

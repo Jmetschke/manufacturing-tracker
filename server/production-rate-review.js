@@ -13,7 +13,7 @@ const chooseRemote=(rates,identity,measurementEligible)=>rates.filter(rate=>comp
   (rate.source!==SOURCE.completed||measurementEligible)).sort((a,b)=>
   [SOURCE.completed,SOURCE.historical,SOURCE.manual].indexOf(a.source)-[SOURCE.completed,SOURCE.historical,SOURCE.manual].indexOf(b.source))[0]||null;
 
-function createRateReview({location,allSql,getSql,runSql,withTransaction,exchange,requireAdmin,clock=()=>new Date()}){
+function createRateReview({location,allSql,getSql,runSql,withTransaction,exchange,requireAdmin,localMeasured,clock=()=>new Date()}){
   async function initialize(){
     await runSql(`CREATE TABLE IF NOT EXISTS production_rate_review_events(
       id TEXT PRIMARY KEY, location TEXT NOT NULL, local_key TEXT NOT NULL, baseline TEXT NOT NULL,
@@ -36,17 +36,22 @@ function createRateReview({location,allSql,getSql,runSql,withTransaction,exchang
   async function view(tx){
     const [context,events]=await Promise.all([exchange.reviewContext(tx),history(tx)]);
     const {local,mappings,knownMappings,rates,cache,enabled,rows}=context;
-    const entries=[];
+    const entries=[],measurementCache={};
     for(const record of local.internal.values()){
       if(!record.requirement)continue;
       const localKey=record.descriptor.key,version=baseline(record),pin=activeDecision(record,events);
       const mapping=mappings.find(row=>row.localKey===localKey);
-      const identity=pin?.evidence.effective.identity||mapping?.identity||knownMappings.find(row=>row.localKey===localKey)?.identity;
+      const contract=record.descriptor.contract;
+      const localIdentity=record.requirement.processKey&&contract?.ready&&contract.basis!=='per-occurrence'?{
+        productKey:record.descriptor.productKey,taskKey:record.descriptor.key,processScope:contract.processFingerprint,
+        basis:contract.basis,unit:contract.unit,batchSize:contract.batchSize}:null;
+      const identity=pin?.evidence.effective.identity||mapping?.identity||knownMappings.find(row=>row.localKey===localKey)?.identity||localIdentity;
       if(!identity)continue;
       const original=rateFromApproval(record.requirement.approval,identity,location);
       // A changed shared identity cannot silently repurpose a pinned value.
       const pinned=pin;
-      const current=pinned?pinned.evidence.effective:original;
+      const measured=!pinned&&!record.requirement.approval&&localMeasured?await localMeasured(record,identity,location,measurementCache):null;
+      const current=pinned?pinned.evidence.effective:measured||original;
       const compatibleMapping=mapping&&compatibleRates(mapping.identity,identity);
       const remote=compatibleMapping?chooseRemote(rates,identity,mapping.measurementEligible):null;
       const result=resolveRate({location,identity,local:current,remote,confirmedMatch:Boolean(enabled&&compatibleMapping)});

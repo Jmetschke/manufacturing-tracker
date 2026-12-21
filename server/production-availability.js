@@ -46,7 +46,10 @@ function exception(data) {
     if (!["first","second"].includes(data.halfDayAbsence)) throw fail("Choose the available half of the working day.");
     result.halfDayAbsence = data.halfDayAbsence;
   }
-  if (data.calendarAdjustment) result.calendarAdjustment = data.calendarAdjustment;
+  if (data.calendarAdjustment && ['absent','half','corrected','restore'].includes(data.calendarAdjustment.action)) {
+    result.calendarAdjustment={action:data.calendarAdjustment.action,role:'administrator',
+      reviewer:String(data.calendarAdjustment.reviewer||'').slice(0,200),reason:String(data.calendarAdjustment.reason||'').slice(0,1000)};
+  }
   if (data.driving) {
     const {mode,hours}=data.driving;
     if (!['all','half','custom'].includes(mode) || (mode==='custom' &&
@@ -180,7 +183,7 @@ function sourcesFor(day, schedule, exceptions, facility=null, location) {
     shifts:shiftIntervals,drivingHours:0,facility:facility||null,facilityRetainedUntil:window?new Date(window[1]).toISOString():null};
   if (current?.employeeAbsent) {
     return { ...scheduled, ...roster, commitments: 0, absences: scheduled.net,
-      employeeAbsent: true, absenceReason:current.absenceReason || '', ...(current.driving?{driving:current.driving}:{}), ...(current.calendarAdjustment?{calendarAdjustment:current.calendarAdjustment}:{}), net: configured ? 0 : null };
+      employeeAbsent: true, absenceReason:current.absenceReason || '', ...(current.driving?{driving:current.driving}:{}), ...(current.calendarAdjustment?{calendarAdjustment:current.calendarAdjustment}:{}), net: 0 };
   }
   if (current?.mode === 'off') {
     sources.push({day,intervals:{absences:[{start:'00:00',end:'24:00'}]}});

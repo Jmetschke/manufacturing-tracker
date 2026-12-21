@@ -84,3 +84,11 @@
 .availability-calendar small { display:block; font-size:.75rem; }
 .availability-month { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.4rem; }
 .availability-dialog { width:min(92vw,38rem); max-height:85vh; overflow:auto; padding:1rem; }
+.availability-calendar button[data-availability-state="absent"],
+.availability-calendar button[data-availability-state="facility-closed"] { border-color:#b44; background:#fbe4e4; color:#702020; }
+.availability-calendar button[data-availability-state="half-absent"],
+.availability-calendar button[data-availability-state="driving"] { border-color:#b67921; background:#fff3d5; color:#70490b; }
+.availability-calendar button[data-availability-state="corrected-hours"] { border-color:#4781b0; background:#e5f0fc; color:#20466c; }
+.availability-calendar button[data-availability-state="off"],
+.availability-calendar button[data-availability-state="unconfigured"] { background:#eee; color:#444; }
+.availability-calendar button[data-availability-state="scheduled"] { border-color:#51855b; background:#e5f4e8; color:#24532d; }

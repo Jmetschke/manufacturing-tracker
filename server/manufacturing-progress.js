@@ -105,9 +105,9 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
         new Date(Date.parse(prior.completion.completedAt)+dependency.waitHours*3600000).toISOString():null;
       return {name:prior?.name||dependency.id,complete:prior?.status==='completed',waitHours:dependency.waitHours,readyAt};
     });
-    const compatible=allocations.filter(row=>row.work_date>=today&&row.snapshot_id===current.id);
+    const compatible=allocations.filter(row=>row.work_date>=today&&row.snapshot_id===current?.id);
     const futureSeconds=compatible.reduce((sum,row)=>sum+row.minutes*60,0);
-    const allocationComparable=!pendingSchedule&&!allocations.some(row=>row.work_date>=today&&row.snapshot_id!==current.id);
+    const allocationComparable=!pendingSchedule&&!allocations.some(row=>row.work_date>=today&&row.snapshot_id!==current?.id);
     const comparableRemaining=allocationComparable && !remaining.uncertain && !remaining.conflict ? remaining.seconds : null;
     const attributed=taskCounts.get(line.taskId)===1?attribution?.tasks?.[line.taskId]:null;
     const phaseSeconds=phaseCounts.get(line.phase)===1&&finite(attribution?.phase?.[line.phase?.toLowerCase()])?
@@ -155,7 +155,10 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
       exceededWithoutConfirmation:reached===true&&row.status!=='completed'&&evidenceSeconds>threshold};
   });
   const sameScope=Boolean(current&&original&&estimateScope(current.estimate)===estimateScope(original.estimate));
-  const operationallyComplete=Boolean((batch.processPlan||completeForecast)&&!scopeChanges&&rows.length&&confirmedRows.length===rows.length&&!resultRows.some(row=>row.remaining.reworkSeconds>0||row.remaining.conflict)&&
+  const standardRows=batch.processPlan?batch.requirements.filter(row=>row.processKey):null;
+  const operationalMilestones=standardRows||confirmedRows;
+  const operationallyComplete=Boolean((standardRows?standardRows.length&&standardRows.every(row=>row.status==='completed'&&!(row.review?.reworkSeconds>0)):
+    completeForecast&&!scopeChanges&&rows.length&&confirmedRows.length===rows.length&&!resultRows.some(row=>row.remaining.reworkSeconds>0||row.remaining.conflict))&&
     batch.review?.status!=='closed'&&!pendingSchedule&&!batch.duplicate);
   const knownSum=knownRemaining.reduce((sum,row)=>sum+row.remaining.seconds,0);
   const supported=knownRemaining.filter(row=>!row.remaining.uncertain);
@@ -166,8 +169,8 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
   const approvedTotal=snapshot=>finite(snapshot?.estimate.totalLaborSeconds)?snapshot.estimate.totalLaborSeconds:null;
   const originalSeconds=approvedTotal(original);
   const overdue=batch.requirements.filter(row=>row.overdue&&row.status!=='completed'&&!excluded.has(row.status)).map(row=>row.id);
-  const completedAt=operationallyComplete&&confirmedRows.every(row=>row.completion?.completedAt)?
-    confirmedRows.map(row=>row.completion.completedAt).sort().at(-1):null;
+  const completedAt=operationallyComplete&&operationalMilestones.every(row=>row.completion?.completedAt)?
+    operationalMilestones.map(row=>row.completion.completedAt).sort().at(-1):null;
   return {
     batchId:batch.id,product:batch.name,itemId:batch.itemId,brand:batch.brand,
     originalForecast:original?{id:original.id,revision:original.revision,seconds:originalSeconds}:null,

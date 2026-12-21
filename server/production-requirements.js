@@ -14,7 +14,7 @@ const profileQuery = `SELECT v.*, CASE WHEN EXISTS (
   SELECT 1 FROM production_profile_events e WHERE e.version_id = v.id AND e.action = 'archive'
 ) THEN 'archived' ELSE v.status END AS visible_status FROM production_profile_versions v`;
 
-module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, planningRates,historicalMapping,protectMapped=async()=>{}, clock = () => new Date() }) {
+module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, planningRates,historicalMapping,measurementReadiness=async()=>[],protectMapped=async()=>{}, clock = () => new Date() }) {
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_profiles (
       id TEXT PRIMARY KEY, item_id INTEGER NOT NULL UNIQUE, created_at TEXT NOT NULL
@@ -365,7 +365,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
   }
 
   async function managementReadiness() {
-    const [inventory,diagnostics,groupIssue,rateContext]=await Promise.all([catalog(),readiness.inspect({},false,{portfolio:true}),groupingIssue(),planningRates?.context()]);
+    const [inventory,diagnostics,groupIssue,rateContext,incompleteMeasurements]=await Promise.all([catalog(),readiness.inspect({},false,{portfolio:true}),groupingIssue(),planningRates?.context(),measurementReadiness()]);
     const evidence=new Map(diagnostics.filter(row=>row.id!=null).map(row=>[row.id,row]));
     const products=await Promise.all(inventory.items.map(async item=>{
       const current=item.profile?.forecastStatus==='No active published profile'||item.profile?.forecastStatus==='Published, not yet effective'
@@ -387,13 +387,15 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       if(review?.missingConversions)issues.push(['conversion','Required conversions need review']);
       if(review?.missingBases||!current?.config.batchQuantity)issues.push(['quantity','Quantity information incomplete']);
       if(tasks.some(row=>row.pendingReplacement))issues.push(['rates','Individual average replacement pending']);
+      const incompleteCount=incompleteMeasurements.filter(row=>row.itemId===item.id).length;
+      if(incompleteCount)issues.push(['quality',incompleteCount+' completed batch(es) require measurement reconciliation']);
       if(tasks.some(row=>row.timing==null&&!row.rateProvenance))issues.push(['timing','Some assigned tasks have no exact timing']);
       if(diagnostic?.productMapping||diagnostic?.requirements.some(req=>req.mapping.length))issues.push(['mapping','Associations need review']);
       if(diagnostic?.requirements.some(req=>req.warnings.length))issues.push(['quality','Historical evidence needs review']);
       const status=required.length&&review?.forecastReady&&sufficientlyConfigured===required.length?'ready':
         required.length?'partial':'not_ready';
       return {id:item.id,name:item.name,brand:item.brand,status,required:required.length,sufficientlyConfigured,
-        issues,tasks,details:review?[...new Set([...review.errors,...review.forecast])]:[]};
+        issues,tasks,incompleteMeasurementBatches:incompleteCount,details:review?[...new Set([...review.errors,...review.forecast])]:[]};
     }));
     return {products};
   }

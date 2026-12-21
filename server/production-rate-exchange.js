@@ -1,7 +1,7 @@
 const {createHash,timingSafeEqual}=require('node:crypto');
 const {locations}=require('./deployment-identity');
 const {rateIdentity,eligibleOrigin,rateFromApproval,compatibleRates}=require('./production-rate-resolution');
-const {batchMeasurementScope}=require('./production-average-measurements');
+const {batchMeasurementScope,standardizedMeasurementScope}=require('./production-average-measurements');
 const {createRateMatching,confirmedRateMappings}=require('./production-rate-matching');
 const {fingerprint}=require('./production-rate-catalog');
 const {fail}=require('./production-requirement-config');
@@ -123,6 +123,16 @@ function createProductionRateExchange({location,env,allSql,getSql,runSql,withTra
       }
       if(!mapping.measurementEligible||mapping.identity.basis==='per-occurrence'||!record.profileId)continue;
       const itemId=mapping.kind==='product'?record.localId:record.itemId;
+      const standardized=await outstanding.standardizedBatches?.(itemId,record.profileId)||[];
+      if(standardized.length){
+        const scopes=new Set(standardized.map(batch=>standardizedMeasurementScope(batch.processPlan,record.descriptor.contract.batchSize.unit)));
+        if(scopes.size===1){
+          const result=await outstanding.completedAverages({location,identity:mapping.identity,localItemId:itemId,
+            localScope:[...scopes][0],requirementId:mapping.kind==='requirement'?record.localId:null,batchIds:standardized.map(batch=>batch.id)});
+          if(result.rate)rates.push(checkedRate(result.rate,location));
+        }
+        continue;
+      }
       const snapshots=await allSql('SELECT batch_id,profile_version_id,snapshot_json FROM production_forecast_snapshots WHERE item_id=? AND profile_version_id=? ORDER BY batch_id,revision DESC',[itemId,record.profileId]);
       // A profile can contain different optional/conditional execution scopes.
       // Until those are individually matched, only an unambiguous scope is shared.

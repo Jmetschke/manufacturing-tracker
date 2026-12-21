@@ -2603,7 +2603,8 @@ const adminPanels = {
   itemTasks: "itemTaskManagementPanel",
   employeeDirectory: "employeeDirectoryPanel",
   alertRecipients: "alertRecipientsPanel",
-  batches: "batchTrackerPanel"
+  batches: "batchTrackerPanel",
+  incompleteDataBatches: "incompleteDataBatchesPanel"
 };
 
 function showAdminTab(tabName, context) {
@@ -4864,24 +4865,53 @@ function appendCompletionReconciliation(card,batchId,reload) {
       function input(label,type,parent=panel){
         const wrap=document.createElement('label'),control=document.createElement('input');control.type=type;wrap.append(document.createTextNode(label+' '),control);parent.append(wrap);return control;
       }
+      if(data.measurementEligibility){const status=document.createElement('p');status.textContent=data.measurementEligibility.eligible?'Verified measurement evidence':'Measurement review · '+data.measurementEligibility.reasons.join(', ');panel.append(status);}
       const combined=document.createElement('p');combined.textContent='Recorded employee sessions · '+(data.actual?.finalized==null?'Unknown':(data.actual.finalized/3600000).toFixed(2)+' person-hours');panel.append(combined);
       for(const line of data.batch.requirements.filter(row=>row.processKey)){
         const row=document.createElement('div');row.className='capacity-grid';panel.append(row);
         const complete=input(line.name+' complete','checkbox',row);complete.checked=line.status==='completed';
         const hours=input('Combined person-hours','number',row);hours.min='0';hours.step='any';
         const prior=latest.get(line.id);
-        if(prior){hours.placeholder=String(prior.seconds/3600);hours.title='Previous reviewed total';}
+        const actual=data.progress.requirements.find(item=>item.id===line.id);
+        const reliable=actual?.attributedSeconds??actual?.phaseSeconds;
+        if(prior){hours.placeholder=prior.seconds==null?'Unknown':String(prior.seconds/3600);hours.title='Previous reviewed total';}
+        else if(reliable!=null){hours.placeholder=String(reliable/3600);hours.title='Existing attributed person-hours for review';}
         const mode=document.createElement('select');mode.setAttribute('aria-label',line.name+' measurement type');
-        for(const [value,label] of [['total','Confirmed inclusive total'],['additional','Additional unrecorded labor'],['correction','Correction']])mode.add(new Option(label,value));
-        row.append(mode);fields.push({line,complete,hours,mode});
+        for(const [value,label] of [['total','Confirmed inclusive total'],['additional','Additional unrecorded labor'],['correction','Correction'],['clear','Mark previous measurement unknown']])mode.add(new Option(label,value));
+        row.append(mode);
+        if(reliable!=null||prior?.seconds!=null){
+          const use=document.createElement('button');use.type='button';use.textContent='Use existing labor for review';use.onclick=()=>{hours.value=(prior?.seconds??reliable)/3600;mode.value=prior?'correction':'total';};row.append(use);
+        }
+        fields.push({line,complete,hours,mode});
       }
       const all=document.createElement('button');all.type='button';all.textContent='Complete All';all.onclick=()=>fields.filter(row=>row.line.processKey!=='finalCountEnteredMetrc').forEach(row=>row.complete.checked=true);panel.append(all);
-      const metrc=input('Explicitly confirm Final Count in METRC','checkbox'),basis=input('Confirm combined employee person-hours','checkbox'),reviewer=input('Declared reviewing administrator','text'),reason=input('Correction reason / note','text');
+      const metrc=input('Explicitly confirm Final Count in METRC','checkbox'),basis=input('Confirm combined employee person-hours, counted once across processes','checkbox'),reviewer=input('Declared reviewing administrator','text'),reason=input('Correction reason / note','text');
       const save=document.createElement('button');save.type='button';save.textContent='Save completion and labor';panel.append(save);
       save.onclick=async()=>{save.disabled=true;try{
         const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:crypto.randomUUID(),calendarRevision:model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,entries:fields.map(row=>({id:row.line.id,completed:row.complete.checked,hours:row.hours.value===''?null:Number(row.hours.value),mode:row.mode.value}))})});
         const value=await result.json();if(!result.ok)throw Error(value.message);await reload();
       }catch(error){message.textContent=error.message;}finally{save.disabled=false;}};
+      const output=data.output;
+      if(output){
+        const outputPanel=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Review production output';outputPanel.append(summary);panel.append(outputPanel);
+        const basisField=input('Confirmed output basis','text',outputPanel);basisField.value=output.basis||'';
+        const quantity=input('Accepted output quantity','number',outputPanel);quantity.min='0';quantity.step='any';
+        const outputReason=input('Output confirmation / correction reason','text',outputPanel);
+        const existing=document.createElement('select');existing.setAttribute('aria-label','Output record to correct');existing.add(new Option('New accepted output',''));
+        const superseded=new Set(output.history.map(row=>row.supersedes_id));
+        for(const row of output.history.filter(row=>row.kind==='accepted'&&!row.batch_task_id&&!row.phase&&!superseded.has(row.id)))existing.add(new Option(row.quantity+' '+row.basis+' · '+row.effective_at,row.id));
+        existing.onchange=()=>{const row=output.history.find(item=>item.id===existing.value);if(row){quantity.value=row.quantity;basisField.value=row.basis;}};
+        outputPanel.append(existing);
+        const outputWrite=async body=>{const response=await adminFetch('/admin/production-output/'+encodeURIComponent(batchId),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,request_id:crypto.randomUUID(),basis:basisField.value,reason:outputReason.value})});if(!response.ok)throw Error((await response.json()).message);await reload();};
+        for(const [label,action] of [['Confirm planned output basis',()=>outputWrite({kind:'plan',planned:output.planned,previous_plan:output.history.find(row=>row.kind==='plan'&&!superseded.has(row.id))?.id||null})],
+          ['Save accepted output',()=>{if(quantity.value==='')throw Error('Enter an actual output quantity.');const row=output.history.find(item=>item.id===existing.value);return outputWrite({kind:'accepted',quantity:Number(quantity.value),...(row?{supersedes_id:row.id,revision:row.revision}:{})});}]]){
+          const control=document.createElement('button');control.type='button';control.textContent=label;control.onclick=async()=>{control.disabled=true;try{await action();}catch(error){message.textContent=error.message;}finally{control.disabled=false;}};outputPanel.append(control);
+        }
+      }
+      const audit=document.createElement('details'),auditLabel=document.createElement('summary');auditLabel.textContent='Administrative correction history';audit.append(auditLabel);
+      for(const receipt of data.checklistConfirmations.filter(item=>item.actor==='administrator')){
+        const item=document.createElement('p');item.textContent=receipt.recordedAt+' · '+(receipt.reviewer||'Administrator')+' · '+(receipt.reason||'')+' · '+receipt.tasks.map(task=>task.name+' '+(task.completed===false?'reopened':'completed')).join(', ')+' '+(receipt.laborEntries||[]).map(entry=>(entry.seconds==null?'Unknown':entry.seconds/3600+' person-hours')+' ('+entry.mode+')').join(', ');audit.append(item);
+      }panel.append(audit);
       panel.dataset.loaded='true';
     }catch(error){message.textContent=error.message;}
   });
@@ -5038,6 +5068,33 @@ function renderBatchTrackerSection(containerId, batches, emptyText, completed = 
 
     container.appendChild(dayGroup);
   });
+}
+
+async function loadIncompleteDataBatches(){
+  const panel=document.getElementById('incompleteDataBatchesPanel');
+  panel.replaceChildren();
+  const title=document.createElement('h3');title.textContent='Incomplete Data Batches';panel.append(title);
+  const search=document.createElement('input');search.type='search';search.placeholder='Product, batch, date, process or missing data';search.setAttribute('aria-label',search.placeholder);panel.append(search);
+  const count=document.createElement('p'),host=document.createElement('div');panel.append(count,host);
+  try{
+    const response=await adminFetch('/admin/incomplete-data-batches'),rows=await response.json();
+    if(!response.ok)throw Error(rows.message);
+    const category=document.createElement('select');category.setAttribute('aria-label','Missing-data category');category.add(new Option('All missing-data categories',''));
+    for(const [value,label] of [['labor','Labor measurement'],['quantity','Quantity or output'],['scope','Production scope'],['completion','Completion'],['legacy','Legacy scope']])category.add(new Option(label,value));
+    panel.insertBefore(category,count);
+    function render(){
+      host.replaceChildren();const filtered=rows.filter(row=>JSON.stringify(row).toLowerCase().includes(search.value.trim().toLowerCase())&&(!category.value||row.reasons.some(reason=>reason.includes(category.value))));
+      count.textContent=filtered.length+' of '+rows.length+' batches requiring reconciliation';
+      for(const row of filtered){
+        const article=document.createElement('article');article.className='batch-tracker-card';
+        const heading=document.createElement('h4');heading.textContent=row.name+' · '+(row.legacy?'Cook date '+row.date+' · completion date unresolved':row.date);article.append(heading);
+        const details=document.createElement('p');details.textContent=row.id+' · Quantity '+row.quantity+' · '+row.reasons.join(', ');article.append(details);
+        for(const entry of row.measurements){const line=document.createElement('p');line.textContent=entry.name+' · '+(entry.seconds==null?'Unknown':entry.seconds/3600+' person-hours');article.append(line);}
+        if(row.legacy){const notice=document.createElement('p');notice.textContent='Historical batch scope requires reviewed identity or requirement evidence before measurement. Existing history is preserved.';article.append(notice);}else appendCompletionReconciliation(article,row.id,loadIncompleteDataBatches);host.append(article);
+      }
+    }
+    search.oninput=category.onchange=render;render();
+  }catch(error){count.textContent=error.message;}
 }
 
 async function loadBatchTracker() {
@@ -7145,6 +7202,7 @@ async function loadActiveAdminTabData(context, { refresh = false } = {}) {
     case "employeeDirectory": return loadEmployeeChoices();
     case "alertRecipients": return loadAlertRecipients();
     case "batches": return loadBatchTracker();
+    case "incompleteDataBatches": return loadIncompleteDataBatches();
   }
 }
 

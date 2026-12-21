@@ -113,6 +113,38 @@ function taskLabor(entries, sessions, taskId, timingTaskId, generatedTaskIds) {
   return { milliseconds: selected, revisions: audited.sort() };
 }
 
+function standardizedMeasurementScope(plan,basis){
+  return digest([plan?.profileVersionId,plan?.processes.map(row=>[row.id,row.key,row.applicable]),basis]);
+}
+function standardizedEligibility(detail,sessions,hasCompetingLabor=false) {
+  const {batch,progress,actual,output}=detail;
+  const reasons=[];
+  if(!batch.processPlan||batch.duplicate||batch.missingCalendar||progress.schedule?.pending||progress.classification!=='completed'||!timestamp(progress.confirmed?.completedAt))reasons.push('unconfirmed_completion');
+  const latest=new Map();
+  for(const receipt of detail.checklistConfirmations||[])for(const entry of receipt.laborEntries||[])latest.set(entry.id,entry);
+  const scope=standardizedMeasurementScope(batch.processPlan,output?.basis);
+  const profile=detail.measurementProfile;
+  const applicable=batch.requirements.filter(row=>row.processKey);
+  if(!profile||profile.id!==batch.profileVersionId||profile.item_id!==batch.itemId||!profile.config?.processConfirmed||!profile.config?.batchBasis?.confirmed||
+    profile.config.batchBasis.unit!==output?.basis||applicable.some(row=>!profile.requirements.some(req=>req.id===row.id&&req.processKey===row.processKey&&req.reviewed&&req.disposition==='included'&&require('./production-rate-catalog').requirementContract(profile.config,req).ready)))reasons.push('unconfirmed_production_scope');
+  const fingerprint=digest(sessions);
+  const measurements=applicable.map(row=>{
+    const entry=latest.get(row.id);
+    const valid=entry&&entry.scope===row.measurementScope&&entry.sessionFingerprint===fingerprint&&entry.basis==='person-hours'&&Number.isFinite(entry.seconds)&&entry.seconds>=0;
+    if(!valid)reasons.push('missing_or_unresolved_labor:'+row.processKey);
+    if(row.status!=='completed')reasons.push('incomplete_process:'+row.processKey);
+    return {id:row.id,key:row.processKey,name:row.name,seconds:valid?entry.seconds:null};
+  });
+  const recorded=sessions.length?laborEvidence(sessions,batch.id,batch.itemId,actual||{}):actual?.finalized>0?null:0;
+  const seconds=measurements.every(row=>row.seconds!==null)?measurements.reduce((sum,row)=>sum+row.seconds,0):null;
+  if(detail.evidenceWarning||actual?.open||actual?.pending||actual?.unlinked||hasCompetingLabor||recorded===null||seconds!==null&&seconds<recorded/1000)reasons.push('unresolved_labor_overlap_or_sessions');
+  if(seconds===0)reasons.push('zero_total_labor');
+  const measured=outputEvidence(output,batch.id,batch.itemId,null,output?.basis);
+  if(!positive(Number(batch.quantity))||!output?.basis||output.planned!==Number(batch.quantity)||!measured||output.warnings?.some(w=>/different basis|Repeated output/i.test(w)))reasons.push('unresolved_quantity_or_output');
+  return {eligible:reasons.length===0, reasons, measurements, seconds, scope, measured,
+    evidenceRevision:digest([batch.id,scope,progress.confirmed?.completedAt,measurements,sessions,measured?.revisions,[...latest.values()]])};
+}
+
 function completedBatchSample({ location, identity, localItemId, localScope, requirementId = null, detail, sessions,
   reviewedAttributions = [], hasCompetingLabor = false }) {
   const key = rateIdentity(identity);
@@ -121,9 +153,34 @@ function completedBatchSample({ location, identity, localItemId, localScope, req
   if (key.basis==='per-occurrence') return reject('unverified_actual_occurrence_count');
   const { batch, progress, history, actual, output } = detail || {};
   if (!uuid(batch?.id) || batch.itemId !== localItemId || batch.duplicate || batch.missingCalendar ||
-      progress?.batchId !== batch.id || progress.classification !== 'completed' || !progress.finalizedComplete ||
-      progress.scopeChanges || progress.schedule?.pending || !timestamp(progress.confirmed?.completedAt) ||
+      progress?.batchId !== batch.id || progress.classification !== 'completed' || (!batch.processPlan&&!progress.finalizedComplete) ||
+      (!batch.processPlan&&progress.scopeChanges) || progress.schedule?.pending || !timestamp(progress.confirmed?.completedAt) ||
       detail.evidenceWarning) return reject('unconfirmed_or_unreliable_batch');
+  if(batch.processPlan){
+    const assessment=standardizedEligibility(detail,sessions,hasCompetingLabor);
+    if(!assessment.eligible)return reject(assessment.reasons[0]);
+    if(localScope!==assessment.scope||!requirementId&&key.unit!==output.basis||
+      key.batchSize&&(key.batchSize.quantity!==Number(batch.quantity)||key.batchSize.unit!==output.basis))return reject('incompatible_local_process_scope');
+    const process=requirementId?assessment.measurements.find(row=>row.id===requirementId):null;
+    let quantity=assessment.measured.quantity;
+    if(requirementId){
+      if(!process||!positive(process.seconds))return reject('unverified_process_measurement_basis');
+      const req=detail.measurementProfile.requirements.find(row=>row.id===requirementId);
+      const plan=batch.processPlan.processes.find(row=>row.id===requirementId);
+      const contract=require('./production-rate-catalog').requirementContract(detail.measurementProfile.config,req);
+      if(!contract.ready||contract.basis!==key.basis||contract.unit!==key.unit)return reject('unverified_process_measurement_basis');
+      if(key.basis==='per-unit'){
+        const values=require('./production-forecast').quantities(detail.measurementProfile.config,req,Number(batch.quantity));
+        const taskOutput=outputEvidence(output,batch.id,batch.itemId,plan.batchTaskId,key.unit);
+        if(!taskOutput||values.quantityIssues.length||values.outputIssues.length||values.laborQuantity!==values.finishedOutputQuantity||
+          req.labor.setupSeconds>0||taskOutput.quantity!==values.finishedOutputQuantity)return reject('unverified_actual_process_quantity');
+        quantity=taskOutput.quantity;
+      }
+    }
+    return {eligible:true,identity:key,origin:location,localScope,batchId:batch.id,quantity,
+      personSeconds:process?process.seconds:assessment.seconds,sessionCount:sessions.length,reviewedTaskLogCount:0,outputRecordCount:assessment.measured.revisions.length,
+      completedDate:centralDay(new Date(progress.confirmed.completedAt)),evidenceRevision:assessment.evidenceRevision};
+  }
   const snapshot = history?.[0];
   if (!snapshot || snapshot.reviewNeeded !== false || snapshot.id !== progress.currentForecast?.id ||
       !snapshot.estimate?.scheduledBasis || !positive(snapshot.estimate.scheduledQuantity)) return reject('unresolved_forecast_scope');
@@ -240,4 +297,4 @@ function createCompletedBatchAverages({ allSql, outstanding, evidence, clock = (
   };
 }
 
-module.exports = { batchMeasurementScope, completedBatchSample, aggregateCompletedBatches, createCompletedBatchAverages };
+module.exports = { standardizedMeasurementScope, standardizedEligibility, batchMeasurementScope, completedBatchSample, aggregateCompletedBatches, createCompletedBatchAverages };
