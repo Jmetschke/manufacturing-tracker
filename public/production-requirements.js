@@ -369,6 +369,12 @@ window.ProductionRequirements = (() => {
   }
 
   const hoursLabel=seconds=>seconds==null?'Unknown':number(seconds/3600)+' person-hours';
+  function laborDuration(seconds){
+    if(seconds==null||!Number.isFinite(seconds))return 'Unavailable';
+    if(seconds>0&&seconds<1)return number(seconds)+' sec';
+    const rounded=Math.round(seconds),hours=Math.floor(rounded/3600),minutes=Math.floor(rounded%3600/60),remainder=rounded%60;
+    return [hours?number(hours)+' hr':null,minutes?minutes+' min':null,remainder||!hours&&!minutes?remainder+' sec':null].filter(Boolean).join(' ');
+  }
   const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:document.body.dataset.appLocation==='NY'?'America/New_York':'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   function unitRule(source,target){return {method:'unit',factor:1,rounding:'exact',confirmed:true,binding:JSON.stringify([source.unit,target.unit])};}
   function hasStandardSequence(rows){
@@ -488,23 +494,30 @@ window.ProductionRequirements = (() => {
     workspace.append(settings);
     const rows=node('section',null,'requirements-card standard-processes');
     rows.append(node('h4','Manufacturing processes'));
-    const header=node('div',null,'standard-process-header');for(const title of ['Process','Applicability','Person-hours per batch','Estimate source','Configuration'])header.append(node('span',title));rows.append(header);
+    rows.append(node('p','Labor estimate completeness · standard production batch','standard-estimate-caption'));
     const display=new Map(),inputs=new Map();
     for(const req of version.requirements){
       const card=node('article',null,'standard-process-row'),main=node('div',null,'standard-process-main');
-      const name=node('strong',req.name);main.append(name);
-      const applicability=field(main,req.name+' applicability',{choices:[...(req.disposition==='suggested'?[['suggested','Needs review']]:[]),['included','Applicable'],['excluded','Not Applicable']],value:req.disposition});
+      const heading=node('div',null,'standard-estimate-heading'),name=node('h5',req.name),state=node('span',null,'standard-estimate-status');
+      heading.append(name,state);main.append(heading);
+      const primary=node('div',null,'standard-estimate-primary'),value=node('strong',null,'standard-estimate-value'),
+        valueLabel=node('span',null,'standard-estimate-label'),batch=node('span',null,'standard-estimate-batch'),decimal=node('span',null,'standard-estimate-decimal');
+      primary.append(valueLabel,value,decimal,batch);main.append(primary);
+      const facts=node('div',null,'standard-estimate-facts'),source=node('span',null,'standard-rate-source'),
+        historicalStats=node('span',null,'standard-history-stats'),taskStats=node('span',null,'standard-history-tasks'),note=node('span',null,'standard-estimate-note');
+      facts.append(source,historicalStats,taskStats,note);main.append(facts);card.append(main);
+      const editing=node('details',null,'standard-process-edit'),editHeading=node('summary','Edit process estimate'),editFields=node('div',null,'requirements-grid');
+      editing.append(editHeading,editFields);card.append(editing);
+      const applicability=field(editFields,req.name+' applicability',{choices:[...(req.disposition==='suggested'?[['suggested','Needs review']]:[]),['included','Applicable'],['excluded','Not Applicable']],value:req.disposition});
       applicability.parentElement.firstChild.textContent='Applicability';applicability.disabled=!draft;
       const manual=req.approval?.source==='manual'&&['manual','fixed-batch'].includes(req.labor.method);
-      const input=field(main,req.name+' estimated person-hours',{type:'number',value:manualEntries.has(req.id)?manualEntries.get(req.id):manual?req.approval.seconds/3600:''});
-      input.parentElement.firstChild.textContent='Person-hours';input.min='0';input.step='any';input.placeholder='Unknown';
+      const input=field(editFields,req.name+' estimated person-hours',{type:'number',value:manualEntries.has(req.id)?manualEntries.get(req.id):manual?req.approval.seconds/3600:''});
+      input.parentElement.firstChild.textContent='Manual estimate (person-hours)';input.min='0';input.step='any';input.placeholder='Unknown';
       input.disabled=!draft||req.disposition!=='included';
-      const source=node('span',null,'standard-rate-source'),state=node('span',null,'standard-config-status');
-      main.append(source,state);card.append(main);
       const historical=node('details',null,'standard-historical-estimate');
-      const historicalHeading=node('summary','Historical labor estimate'),historicalBody=node('div');
+      const historicalHeading=node('summary','Historical calculation details'),historicalBody=node('div');
       historical.append(historicalHeading,historicalBody);card.append(historical);
-      display.set(req.id,{source,state,historical,historicalHeading,historicalBody});inputs.set(req.id,input);
+      display.set(req.id,{card,source,state,value,valueLabel,batch,decimal,historicalStats,taskStats,note,historical,historicalBody});inputs.set(req.id,input);
       input.addEventListener('input',()=>{
         if(input.value===''&&!manual&&!manualEntries.has(req.id))return;
         if(input.value===''&&!manual){manualEntries.delete(req.id);}
@@ -521,51 +534,95 @@ window.ProductionRequirements = (() => {
         rerenderVersion();
       };
       const advanced=requirement(req,draft);advanced.open=false;advanced.firstElementChild.textContent='Advanced settings · '+req.name;
-      card.append(advanced);rows.append(card);
+      editing.append(advanced);rows.append(card);
     }
     const summary=node('section',null,'requirements-card'),summaryValues=node('div'),review=node('details');
     summary.append(node('h4','Batch labor summary'),summaryValues,review);
     review.append(node('summary','Review and publication'));
     const reviewBody=node('div');review.append(reviewBody);
     let estimates=new Map(),historicalEstimates=new Map(),historicalLoaded=false,renderedVersion=version.id,renderedRevision=version.revision;
+    let previewQuantity=null,previewSequence=0,quantityTimer;
+    const savedConfig=JSON.parse(original)[0];
+    function compatibleDraft(){
+      return JSON.stringify([{...version.config,batchQuantity:savedConfig.batchQuantity},version.requirements])===original;
+    }
     function updateSummary(){
-      let known=0,knownCount=0,missing=0,applicable=0,previewCount=0;
+      let known=0,knownCount=0,previewCount=0;
+      const counts={complete:0,partial:0,incomplete:0,'not-applicable':0};
       const dirty=JSON.stringify([version.config,version.requirements])!==original;
+      const quantity=config.batchQuantity,unitName=config.batchBasis.unit;
+      const scopeKnown=Number.isFinite(quantity)&&quantity>0&&config.batchBasis.confirmed&&Boolean(unitName);
+      const scopeLabel='Standard batch · '+(Number.isFinite(quantity)&&quantity>0?number(quantity):'quantity unavailable')+' '+(unitName||'unit unavailable');
+      const currentPreview=compatibleDraft()&&previewQuantity===quantity;
+      const labels={complete:'Complete',partial:'Partial',incomplete:'Incomplete','not-applicable':'Not Applicable'};
       for(const req of version.requirements){
-        const {source,state,historical,historicalHeading,historicalBody}=display.get(req.id);
-        historical.hidden=req.disposition!=='included';
-        if(req.disposition!=='included'){source.textContent='—';state.textContent=req.disposition==='excluded'?'Not Applicable':'Needs review';state.dataset.state='unknown';continue;}
-        applicable++;
-        const pending=manualEntries.has(req.id),entered=manualEntries.get(req.id),estimate=estimates.get(req.id);
-        const mapped=dirty?null:historicalEstimates.get(req.id);
+        const {card,source,state,value,valueLabel,batch,decimal,historicalStats,taskStats,note,historical,historicalBody}=display.get(req.id);
+        const applicable=req.disposition==='included',excluded=req.disposition==='excluded';
+        const pending=manualEntries.has(req.id),entered=manualEntries.get(req.id),estimate=currentPreview?estimates.get(req.id):null;
+        const mapped=currentPreview?historicalEstimates.get(req.id):null;
         const contribution=mapped?.totalSeconds??mapped?.knownSeconds??null;
-        const components=mapped?.components||[],contributors=components.filter(row=>row.seconds!=null).length;
-        const average=contribution!=null&&mapped.quantity>0?contribution/mapped.quantity:null;
-        historicalHeading.textContent=contribution==null?'Historical labor · unavailable · '+contributors+' contributing tasks':
-          (mapped.totalSeconds==null?'Partial historical subtotal · ':'Combined historical average · ')+number(average)+' sec/'+(mapped.sourceBasis?.unit||'standard unit')+' · '+hoursLabel(contribution)+' per batch · '+contributors+' contributing tasks';
+        const components=mapped?.components||[];
+        const effectiveSource=estimate?.rateProvenance?.source||estimate?.approvedRate?.source;
+        const directHistorical=components.length===0&&effectiveSource==='local_historical_task'&&req.timingTaskId&&Number.isFinite(estimate?.variableLaborSeconds)&&scopeKnown;
+        const contributors=components.filter(row=>row.seconds!=null).length+(directHistorical?1:0);
+        const unresolved=components.filter(row=>row.seconds==null).length;
+        const average=contribution!=null&&mapped.quantity>0?contribution/mapped.quantity:directHistorical?estimate.variableLaborSeconds/quantity:null;
+        historical.hidden=!applicable;
+        historicalStats.textContent='Historical average · '+(average==null?'Unavailable':number(average)+' sec/'+(mapped?.sourceBasis?.unit||unitName||'standard unit')+(mapped&&contribution!=null&&mapped.totalSeconds==null?' · known contributions':''));
+        taskStats.textContent=contributors+' contributing historical '+(contributors===1?'task':'tasks')+' · '+unresolved+' unresolved';
         historicalBody.replaceChildren();
-        if(components.length)for(const component of components){
-          const body=component.seconds==null?'Unavailable':hoursLabel(component.seconds)+' per batch · '+number(component.seconds/mapped.quantity)+' sec/'+(mapped.sourceBasis?.unit||'standard unit');
+        for(const component of components){
+          const body=component.seconds==null?'Unavailable':laborDuration(component.seconds)+' per batch · '+number(component.seconds/mapped.quantity)+' sec/'+(mapped.sourceBasis?.unit||'standard unit');
           historicalBody.append(node('p',component.taskName+' · '+body+' · '+number(component.sample?.valid??0)+' observations'));
           for(const issue of component.issues||[])historicalBody.append(node('p',issue));
         }
+        if(directHistorical)historicalBody.append(node('p','Reviewed historical timing task · '+laborDuration(estimate.variableLaborSeconds)+' per standard batch'));
         for(const issue of mapped?.issues||[])historicalBody.append(node('p',issue));
-        if(!mapped)historicalBody.append(node('p',dirty?'Save configuration to recalculate historical labor.':historicalLoaded?'Set a standard batch quantity and map historical activities.':'Loading saved historical mappings…'));
-        let seconds=pending?(Number.isFinite(entered)&&entered>0?entered*3600:null):dirty?null:estimate?.laborSeconds??null;
-        let provenance=pending?'Manual estimate · unsaved':estimate?.rateProvenance?.label||req.approval?.name||'Estimate unavailable';
+        if(!mapped)historicalBody.append(node('p',!compatibleDraft()?'Save configuration to recalculate historical labor.':historicalLoaded?'Set a standard batch quantity or wait for recalculation.':'Loading saved historical mappings…'));
+        let seconds=applicable?(pending?(Number.isFinite(entered)&&entered>0?entered*3600:null):estimate?.laborSeconds??null):null;
+        let provenance=seconds!=null?(pending?'Manual estimate · unsaved':estimate?.rateProvenance?.label||req.approval?.name||'Approved estimate'):'Unavailable';
         let partial=false;
-        if(seconds==null&&!pending&&!dirty&&contribution!=null){
+        if(applicable&&seconds==null&&!pending&&contribution!=null){
           seconds=contribution;partial=mapped.totalSeconds==null;previewCount++;
-          provenance=partial?'Mapped historical · partial subtotal':'Mapped historical estimate · pending approval';
+          provenance=(contributors>1?'Combined historical':'Historical')+(partial?' · known subtotal':' · pending approval');
         }
-        source.textContent=provenance;
+        if(applicable&&!pending&&['mapped_historical_estimate','mapped'].includes(effectiveSource)&&mapped&&mapped.totalSeconds==null){
+          // Keep the approved forecast intact while showing the currently reviewed mapping's known subtotal.
+          if(estimate?.laborSeconds!=null)historicalBody.append(node('p','Previously approved forecast · '+laborDuration(estimate.laborSeconds)));
+          seconds=contribution;partial=contribution!=null;if(partial)previewCount++;provenance=contribution!=null?'Combined historical · known subtotal':'Historical · current mapping unresolved';
+        }
+        if(seconds!=null&&!pending&&['mapped_historical_estimate','mapped'].includes(effectiveSource)&&!partial&&contributors>1)provenance='Combined historical · approved estimate';
+        if(seconds!=null&&!scopeKnown)partial=true;
+        const status=excluded?'not-applicable':seconds==null?'incomplete':partial?'partial':'complete';
+        counts[status]++;
+        card.dataset.estimateStatus=status;state.dataset.estimateStatus=status;state.textContent=labels[status];
+        source.textContent='Source · '+(excluded?'—':provenance);
+        valueLabel.textContent=excluded?'Process excluded':partial?'Known labor per standard batch':'Estimated labor per standard batch';
+        value.textContent=excluded?'—':laborDuration(seconds);
+        decimal.textContent=seconds==null?'':hoursLabel(seconds);
+        batch.textContent=scopeLabel;
+        note.textContent=excluded?'':!scopeKnown?'Confirm standard quantity and measurement unit.':!compatibleDraft()&&!pending?'Save configuration to recalculate.':!currentPreview&&!pending?'Recalculating saved estimates…':
+          status==='partial'?(mapped?.issues?.[0]||'Additional labor components remain unresolved.'):
+          status==='incomplete'?(req.disposition==='suggested'?'Review process applicability.':mapped?.issues?.[0]||estimate?.issues?.[0]||'No usable labor estimate.'):'';
+        if(status==='partial'&&unresolved>0)note.textContent=unresolved+' mapped '+(unresolved===1?'task needs':'tasks need')+' labor review.';
+        if(seconds!=null){known+=seconds;knownCount++;}
         inputs.get(req.id).placeholder=seconds==null?'Unknown':number(seconds/3600);
-        if(seconds!=null){known+=seconds;knownCount++;state.textContent=partial?'Partial historical subtotal · review missing evidence':pending?'Ready to save':'Estimated';state.dataset.state=partial?'unknown':'ready';}
-        else{state.textContent=dirty&&!pending?'Save to recalculate':'Estimate unavailable · '+(mapped?.issues?.[0]||estimate?.issues?.[0]||'No usable labor estimate');state.dataset.state='unknown';}
-        if(seconds==null||partial)missing++;
       }
-      summaryValues.replaceChildren(node('p',applicable+' applicable processes · '+missing+' unresolved estimates'),
-        node('strong',knownCount===0?'Batch labor estimate unavailable':missing?'Partial known subtotal '+hoursLabel(known):'Complete batch estimate '+hoursLabel(known)+(previewCount?' · includes unapproved mapped estimates':'')));
+      const incomplete=counts.partial+counts.incomplete;
+      const summaryGrid=node('div',null,'standard-batch-estimate-grid');
+      for(const [label,seconds] of [['Known labor subtotal',knownCount?known:null],['Complete batch estimate',knownCount&&!incomplete?known:null]]){
+        const cell=node('div',null,'standard-batch-estimate-metric');
+        cell.append(node('span',label),node('strong',laborDuration(seconds)),node('small',seconds==null?'':hoursLabel(seconds)));
+        summaryGrid.append(cell);
+      }
+      const countRow=node('div',null,'standard-estimate-counts');
+      for(const status of Object.keys(counts)){
+        const badge=node('span',counts[status]+' '+labels[status],'standard-estimate-status');
+        badge.dataset.estimateStatus=status;countRow.append(badge);
+      }
+      summaryValues.replaceChildren(node('p',scopeLabel),summaryGrid,countRow);
+      if(previewCount)summaryValues.append(node('p','Includes unapproved historical estimates.'));
+      if(dirty&&compatibleDraft())summaryValues.append(node('p','Unsaved batch quantity preview.'));
       reviewBody.replaceChildren();
       if(hasEdits())reviewBody.append(node('p','Save the reviewed configuration to refresh publication checks.'));
       else{
@@ -596,17 +653,24 @@ window.ProductionRequirements = (() => {
     }
     workspace.append(rows,summary);
     updateSummary();
-    api('/versions/'+version.id+'/configuration-preview').then(value=>{
-      if(version?.id!==renderedVersion||version.revision!==renderedRevision||!rows.isConnected)return;
-      estimates=new Map(value.rows.map(row=>[row.id,row]));updateSummary();
-    }).catch(error=>{if(rows.isConnected)message(error.message);});
-    async function refreshHistorical(){
-      const response=await api('/admin/historical-task-mapping/'+version.item_id+'/draft-preview',{method:'POST',body:{versionId:renderedVersion,proposals:[]}});
-      if(version?.id!==renderedVersion||version.revision!==renderedRevision||!rows.isConnected)return;
-      historicalEstimates=new Map(response.processes.map(row=>[row.requirementId,row]));historicalLoaded=true;updateSummary();
+    async function refreshEstimates(){
+      if(!rows.isConnected||version?.id!==renderedVersion||version.revision!==renderedRevision)return;
+      const quantity=config.batchQuantity,sequence=++previewSequence;
+      if(!compatibleDraft()||!Number.isFinite(quantity)||quantity<=0||quantity>1e12){updateSummary();return;}
+      const [forecastValue,historicalValue]=await Promise.all([
+        api('/versions/'+renderedVersion+'/configuration-preview?quantity='+encodeURIComponent(quantity)),
+        api('/admin/historical-task-mapping/'+version.item_id+'/draft-preview',{method:'POST',body:{versionId:renderedVersion,proposals:[],quantity}})
+      ]);
+      if(sequence!==previewSequence||version?.id!==renderedVersion||version.revision!==renderedRevision||!rows.isConnected||config.batchQuantity!==quantity||!compatibleDraft())return;
+      estimates=new Map(forecastValue.rows.map(row=>[row.id,row]));
+      historicalEstimates=new Map(historicalValue.processes.map(row=>[row.requirementId,row]));
+      historicalLoaded=true;previewQuantity=quantity;updateSummary();
     }
-    refreshHistorical().catch(error=>{if(rows.isConnected)message(error.message);});
-    window.ProductionHistoricalMapping?.mount(workspace,version,refresh,{needSaved,onDirty:value=>{mappingDirty=value;},onSaved:refreshHistorical});
+    const requestRefresh=()=>refreshEstimates().catch(error=>{if(rows.isConnected)message(error.message);});
+    const quantityInput=grid.querySelector('[aria-label="Standard batch quantity"]');
+    quantityInput.addEventListener('input',()=>{clearTimeout(quantityTimer);quantityTimer=setTimeout(requestRefresh,250);});
+    requestRefresh();
+    window.ProductionHistoricalMapping?.mount(workspace,version,refresh,{needSaved,onDirty:value=>{mappingDirty=value;},onSaved:requestRefresh});
     if(version.status==='published')workspace.append(transitionPanel(version));
     const history=node('details');history.append(node('summary','Forecasts, archive and audit history'),versionActions(draft,{hidePublish:true}));workspace.append(history);
   }
@@ -669,7 +733,7 @@ window.ProductionRequirements = (() => {
     renderVersion();
     if (openRequirement) {
       const detail = workspace.querySelector('[data-requirement-id="' + openRequirement + '"]');
-      if (detail) detail.open = true;
+      if (detail) {detail.open=true;if(detail.parentElement?.classList.contains('standard-process-edit'))detail.parentElement.open=true;}
     }
   }
   function requirement(req, draft) {

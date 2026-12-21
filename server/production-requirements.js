@@ -616,8 +616,9 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     route('get','/versions/:version/configuration-preview',async req=>{
       const version=await find(req.params.version);
       const issue=await groupingIssue();
-      const resolved=planningRates?.resolveVersion(version,await planningRates.context(),version.config.batchQuantity)||version;
-      return forecast.estimateBatch(resolved,version.config.batchQuantity,[],{},issue,[]);
+      const quantity=req.query.quantity===undefined?version.config.batchQuantity:config.amount(Number(req.query.quantity));
+      const resolved=planningRates?.resolveVersion(version,await planningRates.context(),quantity)||version;
+      return forecast.estimateBatch(resolved,quantity,[],{},issue,[]);
     });
     route('put', '/versions/:version', req => save(req.params.version, req.body || {}));
     route('post', '/versions/:version/approve', req => approve(req.params.version, req.body || {}));

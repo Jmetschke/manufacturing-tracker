@@ -105,16 +105,12 @@
 .production-workload-drill article { padding:.5rem; border-bottom:1px solid #8885; overflow-wrap:anywhere; }
 @media(max-width:650px){.production-workload-day{grid-template-columns:1fr;gap:.2rem}.production-workload-day>button{justify-self:start}}
 
-#productionRequirementsPanel .standard-process-main,
-#productionRequirementsPanel .standard-process-header,
 #productionRequirementsPanel .historical-mapping-row {
   display:grid;
   grid-template-columns:minmax(8rem,1.15fr) minmax(7rem,1fr) minmax(6rem,.8fr) minmax(8rem,1fr) minmax(7rem,1fr);
   gap:.55rem;align-items:center;
 }
-#productionRequirementsPanel .standard-process-row,
 #productionRequirementsPanel .historical-mapping-group {padding:.55rem 0;border-top:1px solid #aab5bf66;min-width:0;}
-#productionRequirementsPanel .standard-process-main > *,
 #productionRequirementsPanel .historical-mapping-row > * {min-width:0;overflow-wrap:anywhere;}
 #productionRequirementsPanel input:not([type=checkbox]),
 #productionRequirementsPanel select,
@@ -127,10 +123,94 @@
 .admin-completion input:not([type=checkbox]),.admin-completion select {max-width:100%;min-width:0;box-sizing:border-box;}
 .admin-completion .readiness-controls {display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0;}
 @media(max-width:850px){
-  #productionRequirementsPanel .standard-process-header,#productionRequirementsPanel .mapping-header {display:none;}
-  #productionRequirementsPanel .standard-process-main,#productionRequirementsPanel .historical-mapping-row {grid-template-columns:repeat(2,minmax(0,1fr));}
-  #productionRequirementsPanel .standard-process-main > :first-child,#productionRequirementsPanel .historical-mapping-row > :first-child {grid-column:1/-1;}
+  #productionRequirementsPanel .mapping-header {display:none;}
+  #productionRequirementsPanel .historical-mapping-row {grid-template-columns:repeat(2,minmax(0,1fr));}
+  #productionRequirementsPanel .historical-mapping-row > :first-child {grid-column:1/-1;}
 }
 @media(max-width:480px){
   .admin-completion .capacity-grid {grid-template-columns:minmax(0,1fr);}
+}
+
+/* Estimate status is deliberately independent of operational checklist status. */
+#productionRequirementsPanel [data-estimate-status="complete"] {
+  --estimate-ink:#166534;--estimate-wash:#dcfce7;--estimate-line:#22a060;
+}
+#productionRequirementsPanel [data-estimate-status="partial"] {
+  --estimate-ink:#854d0e;--estimate-wash:#fef3c7;--estimate-line:#d69b23;
+}
+#productionRequirementsPanel [data-estimate-status="incomplete"] {
+  --estimate-ink:#991b1b;--estimate-wash:#fee2e2;--estimate-line:#d24c4c;
+}
+#productionRequirementsPanel [data-estimate-status="not-applicable"] {
+  --estimate-ink:#475569;--estimate-wash:#e2e8f0;--estimate-line:#94a3b8;
+}
+#productionRequirementsPanel .standard-estimate-caption {
+  margin:.35rem 0 .7rem;font-size:.85rem;
+}
+#productionRequirementsPanel .standard-process-row {
+  min-width:0;margin:.55rem 0;padding:.85rem 1rem .45rem;
+  border:1px solid #aab5bf88;border-inline-start:4px solid var(--estimate-line,#94a3b8);
+  border-radius:.45rem;
+}
+#productionRequirementsPanel .standard-process-main {
+  min-width:0;display:grid;grid-template-columns:minmax(8rem,.85fr) minmax(10rem,1.1fr) minmax(12rem,1.25fr);
+  gap:.8rem 1.15rem;align-items:start;overflow-wrap:anywhere;
+}
+#productionRequirementsPanel .standard-process-main > * {min-width:0;}
+#productionRequirementsPanel .standard-estimate-heading {
+  display:flex;align-items:flex-start;flex-direction:column;gap:.4rem;
+}
+#productionRequirementsPanel .standard-estimate-heading h5 {
+  margin:0;font-size:1.07rem;line-height:1.35;
+}
+#productionRequirementsPanel .standard-estimate-status {
+  display:inline-flex;align-items:center;gap:.3rem;max-width:100%;width:max-content;
+  background:var(--estimate-wash,#e2e8f0);color:var(--estimate-ink,#475569);
+  font-size:.79rem;font-weight:700;padding:.23rem .55rem;border-radius:999px;
+}
+#productionRequirementsPanel .standard-estimate-status::before {
+  content:"";width:.47rem;height:.47rem;flex:0 0 .47rem;border-radius:50%;background:var(--estimate-line,#94a3b8);
+}
+#productionRequirementsPanel .standard-estimate-primary,
+#productionRequirementsPanel .standard-estimate-facts {
+  display:flex;flex-direction:column;gap:.25rem;min-width:0;
+}
+#productionRequirementsPanel .standard-estimate-value {
+  font-size:clamp(1.35rem,2.5vw,1.9rem);line-height:1.12;font-weight:750;
+  font-variant-numeric:tabular-nums;letter-spacing:-.025em;
+}
+#productionRequirementsPanel .standard-estimate-label,
+#productionRequirementsPanel .standard-estimate-batch,
+#productionRequirementsPanel .standard-estimate-decimal,
+#productionRequirementsPanel .standard-estimate-facts,
+#productionRequirementsPanel .standard-batch-estimate-metric small {font-size:.84rem;line-height:1.42;}
+#productionRequirementsPanel .standard-estimate-label {font-weight:600;}
+#productionRequirementsPanel .standard-estimate-note {color:var(--estimate-ink,#475569);font-size:.8rem;}
+#productionRequirementsPanel .standard-estimate-note:empty,
+#productionRequirementsPanel .standard-estimate-decimal:empty {display:none;}
+#productionRequirementsPanel .standard-process-edit,
+#productionRequirementsPanel .standard-historical-estimate {
+  border-top:1px solid #aab5bf55;padding-top:.45rem;margin:.5rem 0 .2rem;
+}
+#productionRequirementsPanel .standard-process-edit > summary,
+#productionRequirementsPanel .standard-historical-estimate > summary {font-size:.86rem;}
+#productionRequirementsPanel .standard-process-edit > .requirements-grid {margin-top:.6rem;}
+#productionRequirementsPanel .standard-batch-estimate-grid {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem;
+}
+#productionRequirementsPanel .standard-batch-estimate-metric {
+  display:grid;align-content:start;gap:.2rem;padding:.75rem;border:1px solid #aab5bf88;border-radius:.4rem;min-width:0;
+}
+#productionRequirementsPanel .standard-batch-estimate-metric strong {
+  font-size:clamp(1.2rem,2.5vw,1.65rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
+#productionRequirementsPanel .standard-estimate-counts {display:flex;flex-wrap:wrap;gap:.4rem;margin:.65rem 0;}
+@media(max-width:850px){
+  #productionRequirementsPanel .standard-process-main {grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
+  #productionRequirementsPanel .standard-estimate-heading {grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:center;}
+}
+@media(max-width:480px){
+  #productionRequirementsPanel .standard-process-main,#productionRequirementsPanel .standard-batch-estimate-grid {grid-template-columns:minmax(0,1fr);gap:.55rem;}
+  #productionRequirementsPanel .standard-estimate-facts {padding-top:.25rem;border-top:1px solid #aab5bf55;}
+  #productionRequirementsPanel .standard-process-row {padding:.7rem .65rem .3rem;}
 }

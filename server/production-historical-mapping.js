@@ -172,9 +172,9 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
       if(groups.has(key)&&groups.get(key)!==method)errors.push({taskId:row.evidence.taskId,message:'Alternative methods cannot both contribute.'});
       groups.set(key,method);
     }
-    const processes=[];
-    if(version.config.batchQuantity)for(const req of version.requirements.filter(row=>row.disposition==='included')){
-      const value=await processPreview(version,req.id,version.config.batchQuantity,undefined,proposed);
+    const processes=[],quantity=body.quantity===undefined?version.config.batchQuantity:amount(body.quantity);
+    if(quantity)for(const req of version.requirements.filter(row=>row.disposition==='included')){
+      const value=await processPreview(version,req.id,quantity,undefined,proposed);
       if(errors.length){value.totalSeconds=null;value.issues.push('Review unsaved mapping issues.');}
       delete value.token;processes.push(value);
     }

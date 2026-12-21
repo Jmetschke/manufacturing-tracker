@@ -45,11 +45,16 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core'
   const req=draft.requirements.find(row=>row.processKey==='packaging');const combined=await api(mapping+'/process-preview',{versionId:draft.id,requirementId:req.id,quantity:250});
   assert.equal(combined.totalSeconds,700);assert.equal(combined.components.length,2);
   const processRow=workspace.locator('.standard-process-row').filter({has:page.getByLabel('Packaging applicability',{exact:true})});
-  await processRow.getByText(/Combined historical average · 2.8 sec\/piece.*2 contributing tasks/).waitFor();
+  await processRow.locator('.standard-history-stats').getByText(/Historical average · 2.8 sec\/piece/).waitFor();
+  assert.equal(await processRow.locator('.standard-history-tasks').textContent(),'2 contributing historical tasks · 0 unresolved');
   assert.equal(await processRow.getByLabel('Packaging estimated person-hours').getAttribute('placeholder'),'0.1944');
-  await processRow.getByText(/Combined historical average/).click();
+  assert.equal(await processRow.locator('.standard-estimate-status').textContent(),'Complete');
+  assert.equal(await processRow.locator('.standard-estimate-value').textContent(),'11 min 40 sec');
+  assert.match(await processRow.locator('.standard-estimate-batch').textContent(),/250 piece/);
+  assert.equal(await processRow.getByLabel('Packaging estimated person-hours').isVisible(),false);
+  await processRow.getByText('Historical calculation details',{exact:true}).click();
   await processRow.getByText(new RegExp(taskA.name.replace(/[.*+?^{}$()|[\]\\]/g,'\\$&')+' ·')).first().waitFor();
-  await workspace.getByText(/Complete batch estimate 0.1944 person-hours/).waitFor();
+  await workspace.locator('.standard-batch-estimate-metric').filter({hasText:'Complete batch estimate'}).getByText('0.1944 person-hours',{exact:true}).waitFor();
   assert.equal((await api(route)).requirements.find(row=>row.id===req.id).approval,null);
 
   const missingTask=view.tasks.find(task=>task.sample.valid===0);
@@ -60,25 +65,42 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core'
     assert.equal(await missingRow.getByLabel('Recorded historical measurement unit').isVisible(),false);
     const savedMissing=page.waitForResponse(response=>response.url().endsWith(mapping+'/decision')&&response.request().method()==='POST');
     await section.getByRole('button',{name:'Save Historical Mappings',exact:true}).click();assert.ok((await savedMissing).ok());
-    await processRow.getByText(/Partial historical subtotal · 2.8 sec\/piece/).waitFor();
-    await workspace.getByText(/Partial known subtotal 0.1944 person-hours/).waitFor();
+    await processRow.locator('.standard-estimate-status').getByText('Partial',{exact:true}).waitFor();
+    assert.match(await processRow.locator('.standard-history-tasks').textContent(),/1 unresolved/);
+    assert.equal(await processRow.locator('.standard-estimate-value').textContent(),'11 min 40 sec');
+    await workspace.locator('.standard-batch-estimate-metric').filter({hasText:'Known labor subtotal'}).getByText('0.1944 person-hours',{exact:true}).waitFor();
+    assert.equal(await workspace.locator('.standard-batch-estimate-metric').filter({hasText:'Complete batch estimate'}).locator('strong').textContent(),'Unavailable');
     await missingRow.getByLabel('Map '+missingTask.name,{exact:true}).selectOption('excluded');
     const savedExcluded=page.waitForResponse(response=>response.url().endsWith(mapping+'/decision')&&response.request().method()==='POST');
     await section.getByRole('button',{name:'Save Historical Mappings',exact:true}).click();assert.ok((await savedExcluded).ok());
-    await processRow.getByText(/Combined historical average · 2.8 sec\/piece/).waitFor();
+    await processRow.locator('.standard-estimate-status').getByText('Complete',{exact:true}).waitFor();
   }
-  for(const width of [320,390,768,1024,1440]){await page.setViewportSize({width,height:850});assert.ok(await workspace.locator('.standard-process-row').first().evaluate(el=>el.getBoundingClientRect().width<=innerWidth));}
+  for(const width of [320,390,768,1024,1440]){await page.setViewportSize({width,height:850});assert.ok(await processRow.evaluate(el=>el.getBoundingClientRect().width<=innerWidth&&el.scrollWidth<=el.clientWidth+2));assert.ok(await processRow.locator('.standard-estimate-value').isVisible());}
+  // Quantity changes are previewed immediately through the existing calculator.
+  const quantity=workspace.getByLabel('Standard batch quantity',{exact:true});
+  await quantity.fill('500');
+  await processRow.locator('.standard-estimate-value').getByText('23 min 20 sec',{exact:true}).waitFor();
+  assert.match(await processRow.locator('.standard-estimate-batch').textContent(),/500 piece/);
+  assert.equal((await api(route)).config.batchQuantity,250);
+  await quantity.fill('250');
+  await processRow.locator('.standard-estimate-value').getByText('11 min 40 sec',{exact:true}).waitFor();
   // A saved manual estimate has precedence while the historical breakdown remains visible.
+  await processRow.getByText('Edit process estimate',{exact:true}).click();
   await processRow.getByLabel('Packaging estimated person-hours').fill('1');
   const manualSaved=page.waitForResponse(response=>response.url().endsWith(route+'/approve')&&response.request().method()==='POST');
   await workspace.getByRole('button',{name:'Save Draft',exact:true}).click();assert.ok((await manualSaved).ok());
-  await workspace.getByText(/Complete batch estimate 1 person-hours/).waitFor();
-  await processRow.getByText(/Combined historical average · 2.8 sec\/piece.*2 contributing tasks/).waitFor();
+  await workspace.locator('.standard-batch-estimate-metric').filter({hasText:'Complete batch estimate'}).getByText('1 person-hours',{exact:true}).waitFor();
+  assert.equal(await processRow.locator('.standard-estimate-value').textContent(),'1 hr');
+  assert.equal(await processRow.locator('.standard-estimate-status').textContent(),'Complete');
+  assert.match(await processRow.locator('.standard-rate-source').textContent(),/manual/i);
+  await processRow.locator('.standard-history-stats').getByText(/Historical average · 2.8 sec\/piece/).waitFor();
+  assert.equal(await processRow.locator('.standard-history-tasks').textContent(),'2 contributing historical tasks · 0 unresolved');
   assert.equal((await api(route)).requirements.find(row=>row.id===req.id).approval.source,'manual');
+  await processRow.getByText('Edit process estimate',{exact:true}).click();
   await processRow.getByLabel('Packaging estimated person-hours').fill('');
   const cleared=page.waitForResponse(response=>response.url().endsWith(route)&&response.request().method()==='PUT');
   await workspace.getByRole('button',{name:'Save Draft',exact:true}).click();assert.ok((await cleared).ok());
-  await workspace.getByText(/Complete batch estimate 0.1944 person-hours/).waitFor();
+  await workspace.locator('.standard-batch-estimate-metric').filter({hasText:'Complete batch estimate'}).getByText('0.1944 person-hours',{exact:true}).waitFor();
   await section.locator(':scope > summary').click();
   page.once('dialog',dialog=>dialog.accept());
   const approved=page.waitForResponse(response=>response.url().endsWith(route+'/approve')&&response.request().method()==='POST');await section.getByRole('button',{name:'Approve Mapped Historical Estimate'}).click();assert.ok((await approved).ok());
