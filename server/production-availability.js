@@ -42,6 +42,11 @@ function exception(data) {
     result.employeeAbsent = true;
     result.absenceReason = typeof data.absenceReason === 'string' ? data.absenceReason.trim().slice(0, 500) : '';
   }
+  if (data.halfDayAbsence != null) {
+    if (!["first","second"].includes(data.halfDayAbsence)) throw fail("Choose the available half of the working day.");
+    result.halfDayAbsence = data.halfDayAbsence;
+  }
+  if (data.calendarAdjustment) result.calendarAdjustment = data.calendarAdjustment;
   if (data.driving) {
     const {mode,hours}=data.driving;
     if (!['all','half','custom'].includes(mode) || (mode==='custom' &&
@@ -63,7 +68,7 @@ function instant(day,time,location) {
   return Math.min(...hits);
 }
 
-function evaluate(day, sources, configured, location, window) {
+function evaluate(day, sources, configured, location, window, skipDurationBreak=false) {
   const dayStart=instant(day,'00:00',location), dayEnd=instant(day,'24:00',location);
   const start=window?Math.max(dayStart,window[0]):dayStart,end=window?Math.min(dayEnd,window[1]):dayEnd;
   const hours = { gross:0, breaks:0, commitments:0, absences:0, net:0 };
@@ -72,7 +77,7 @@ function evaluate(day, sources, configured, location, window) {
   let durationBreak = 0;
   for (const source of sources) {
     const { breakMinutes, ...intervals } = source.intervals;
-    if (breakMinutes) {
+    if (breakMinutes && !skipDurationBreak) {
       try {
         const shifts = intervals.shifts.map(shift => [instant(source.day, shift.start,location), instant(source.day, shift.end,location)]);
         if (shifts.some(([left, right]) => left < end && right > start)) {
@@ -135,7 +140,7 @@ function sourcesFor(day, schedule, exceptions, facility=null, location) {
     const regular = planned(value), extra = override(value);
     if (regular && extra?.mode !== 'replace') sources.push({day:value,intervals:regular});
     if (extra && ['adjust','replace'].includes(extra.mode)) {
-      const {mode,employeeAbsent,absenceReason,driving,...intervals} = extra;
+      const {mode,employeeAbsent,absenceReason,driving,halfDayAbsence,calendarAdjustment,...intervals} = extra;
       sources.push({day:value,intervals});
     }
   }
@@ -146,7 +151,7 @@ function sourcesFor(day, schedule, exceptions, facility=null, location) {
   let window=null;
   if(facility?.mode==='closed')return {...normal,gross:0,breaks:0,commitments:0,absences:0,net:0,configured:true,warnings:[],
     scheduledWorking:0,scheduledBreaks:0,shifts:[],drivingHours:0,employeeAbsent:current?.employeeAbsent||false,
-    absenceReason:current?.absenceReason||'',driving:current?.driving,facility};
+    absenceReason:current?.absenceReason||'',driving:current?.driving,halfDayAbsence:current?.halfDayAbsence,calendarAdjustment:current?.calendarAdjustment,facility};
   if(facility?.mode==='fixed'||facility?.mode==='custom')window=[instant(day,facility.start,location),instant(day,facility.end,location)];
   if(facility?.mode==='half'&&normal.net!=null){
     const start=instant(day,'00:00',location);let low=start,high=instant(day,'24:00',location);
@@ -175,12 +180,27 @@ function sourcesFor(day, schedule, exceptions, facility=null, location) {
     shifts:shiftIntervals,drivingHours:0,facility:facility||null,facilityRetainedUntil:window?new Date(window[1]).toISOString():null};
   if (current?.employeeAbsent) {
     return { ...scheduled, ...roster, commitments: 0, absences: scheduled.net,
-      employeeAbsent: true, absenceReason:current.absenceReason || '', net: configured ? 0 : null };
+      employeeAbsent: true, absenceReason:current.absenceReason || '', ...(current.driving?{driving:current.driving}:{}), ...(current.calendarAdjustment?{calendarAdjustment:current.calendarAdjustment}:{}), net: configured ? 0 : null };
   }
   if (current?.mode === 'off') {
     sources.push({day,intervals:{absences:[{start:'00:00',end:'24:00'}]}});
   }
-  const available=evaluate(day,sources,configured,location,window);
+  let available=evaluate(day,sources,configured,location,window);
+  if (current?.halfDayAbsence && scheduled.net != null && available.net != null) {
+    const start=window?.[0]??instant(day,'00:00',location);
+    const end=window?.[1]??instant(day,'24:00',location);
+    let low=start,high=end;
+    while(low<high){
+      const mid=Math.floor((low+high)/2);
+      if(evaluate(day,working,configured,location,[start,mid]).net>=scheduled.net/2)high=mid;
+      else low=mid+1;
+    }
+    const second=current.halfDayAbsence==='second';
+    const retained=evaluate(day,sources,configured,location,second?[low,end]:[start,low],second);
+    available={...available,absences:retained.net==null?null:available.absences+Math.max(0,available.net-retained.net),net:retained.net,warnings:retained.warnings};
+  }
+  if(current?.halfDayAbsence) roster.halfDayAbsence=current.halfDayAbsence;
+  if(current?.calendarAdjustment) roster.calendarAdjustment=current.calendarAdjustment;
   if (!current?.driving || current.mode==='off') return {...available,...roster};
   const rule=current.driving;
   const driving=scheduled.net==null?null:rule.mode==='all'?scheduled.net:rule.mode==='half'?scheduled.net/2:facility?Math.min(rule.hours,scheduled.net):rule.hours;
@@ -189,6 +209,7 @@ function sourcesFor(day, schedule, exceptions, facility=null, location) {
   if(driving>scheduled.net+1e-9) return {...base,drivingHours:null,net:null,
     warnings:[...base.warnings,'Driving duration exceeds scheduled working hours.']};
   if(rule.mode==='all') return {...base,drivingHours:available.net,net:configured?0:null};
+  if(current?.halfDayAbsence && available.net!=null) return {...base,drivingHours:Math.min(driving,available.net),net:Math.max(0,available.net-driving)};
   if(driving&&(available.absences||available.commitments||available.net==null)) return {...base,drivingHours:null,net:null,
     warnings:[...base.warnings,'Driving may overlap other unavailable time. Available labor needs review.']};
   return {...base,net:Math.max(0,available.net-driving)};

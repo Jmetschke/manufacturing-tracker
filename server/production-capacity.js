@@ -168,10 +168,12 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     if (!Array.isArray(employeeIds) || !employeeIds.length || employeeIds.length > 150 ||
       employeeIds.some(id=>!positiveId(id)) || new Set(employeeIds).size!==employeeIds.length) throw fail('Select distinct employees.');
     const day = date(body.date,false), kind = body.kind;
-    if (!['weekly','exception','absence','staffing'].includes(kind) || (kind!=='weekly' && employeeIds.length!==1)) throw fail('Choose a weekly schedule or one employee exception.');
+    if (!['weekly','exception','absence','staffing','calendar'].includes(kind) || (kind!=='weekly' && employeeIds.length!==1)) throw fail('Choose a weekly schedule or one employee exception.');
     const staffing=kind==='staffing';
     const absence = kind === 'absence';
-    const dailyEdit=absence||staffing;
+    const calendar=kind==='calendar';
+    const dailyEdit=absence||staffing||calendar;
+    if(calendar&&!['absent','half','corrected','restore'].includes(body.action)) throw fail('Choose a calendar adjustment.');
     if(staffing&&!['working','absent','driving'].includes(body.status)) throw fail('Choose a daily staffing status.');
     if (absence && typeof body.employeeAbsent !== 'boolean') throw fail('Choose whether the employee is absent.');
     const days = kind === 'weekly' ? daysBetween(day,addDay(day,6)) : absence ? daysBetween(day,body.through || day,366) : [day];
@@ -184,12 +186,17 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const prior = events.find(row=>row.employee_id===id && row.kind===recordKind && row.effective_date===effective);
       const data = prior ? json(prior) : {mode:'inherit'};
       if (dailyEdit && data.mode === 'off') data.mode = 'inherit';
-      const value=staffing?exception({...data,employeeAbsent:body.status==='absent',absenceReason:body.absenceReason,
-        driving:body.status==='driving'?body.driving:null}):absence
-        ?exception({...data,employeeAbsent:body.employeeAbsent,absenceReason:body.absenceReason}):payload;
+      const value=calendar?exception({
+        ...(body.action==='restore'?{mode:'inherit'}:body.action==='corrected'?{...body.payload,mode:'replace'}:data),
+        driving:data.driving,employeeAbsent:body.action==='absent',
+        absenceReason:body.notes,halfDayAbsence:body.action==='half'?body.availablePortion:null,
+        calendarAdjustment:{action:body.action,role:'administrator',reviewer:text(body.reviewer,200),reason:text(body.notes,1000)}
+      }):staffing?exception({...data,employeeAbsent:body.status==='absent',absenceReason:body.absenceReason,
+        halfDayAbsence:body.status==='driving'?data.halfDayAbsence:null,driving:body.status==='driving'?body.driving:null}):absence
+        ?exception({...data,employeeAbsent:body.employeeAbsent,halfDayAbsence:null,absenceReason:body.absenceReason}):payload;
       if(staffing&&body.status==='driving'&&!value.driving) throw fail('Choose a driving duration.');
       return { employee_id:id,kind:recordKind,effective_date:effective,payload:JSON.stringify(value),
-        notes:dailyEdit ? prior?.notes || '' : text(body.notes,1000),revision:(prior?.revision || 0)+1 };
+        notes:dailyEdit && !calendar ? prior?.notes || '' : text(body.notes,1000),revision:(prior?.revision || 0)+1 };
     }));
     const token = hash([edits,events.filter(row=>employeeIds.includes(row.employee_id)),facilities]);
     const keys = new Set(edits.map(row=>key(row.employee_id,row.kind,row.effective_date)));

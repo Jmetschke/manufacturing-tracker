@@ -158,7 +158,57 @@ window.ProductionCapacity = (() => {
     return employee.name+(employee.facility?' · '+facilityLabel(employee.facility):'')+(employee.active?'':' · Retired')+' · '+(employee.driving?'Driving · '+fmt(employee.drivingHours)+' deducted · ':'')+planned+' · '+fmt(employee.net)+' available'+
       (employee.warnings.length?' · '+employee.warnings.join(' '):'');
   }
-  let staffDate, staffVersion=0;
+  let staffDate, staffVersion=0, staffMode='weekly', staffFilter='';
+  function availabilityCalendar(parent,result,date,selectedEmployee,message) {
+    const people=result.people.filter(person=>person.active && (!staffFilter || String(person.id)===staffFilter));
+    const total=rows=>{
+      const known=rows.filter(row=>row.net!=null);
+      return fmt(known.length?known.reduce((sum,row)=>sum+row.net,0):null)+(known.length!==rows.length?' · incomplete':'');
+    };
+    const rows=day=>day.employees.filter(person=>people.some(row=>row.id===person.id));
+    const refresh=()=>availability(date,selectedEmployee);
+    const edit=(person,day)=>{
+      const dialog=node('dialog'), form=grid(), feedback=status();
+      dialog.className='availability-dialog';
+      const records=result.events.filter(row=>row.employee_id===person.id);
+      const recurring=records.find(row=>row.kind==='weekly'&&row.effective_date<=day.date)?.payload?.[new Date(day.date).getUTCDay()];
+      const prior=records.find(row=>row.kind==='exception'&&row.effective_date===day.date)?.payload;
+      dialog.append(node('h3',person.name+' · '+day.date),node('p',availabilityRow(person)),
+        node('p','Recurring schedule · '+(recurring?.shifts?.map(row=>row.start+'–'+row.end).join(', ')||'No scheduled shifts')),
+        node('p','Date adjustment · '+(prior?.calendarAdjustment?.action||prior?.mode||'None')),form);
+      const action=field(form,'Daily adjustment','select',[['absent','Full Day Absent'],['half','Half Day Absent'],['corrected','Corrected Hours'],['restore','Restore Normal Schedule']]);
+      const half=field(form,'Available portion','select',[['first','First half'],['second','Second half']]);
+      const notes=field(form,'Reason or note','text'), reviewer=field(form,'Reviewing administrator (optional)','text');
+      const corrected=node('div'),read=weeklyDay(corrected,prior?.mode==='replace'?prior:recurring,feedback);
+      dialog.append(corrected,feedback);
+      const payload=()=>({kind:'calendar',date:day.date,employeeIds:[person.id],action:action.value,availablePortion:half.value,notes:notes.value,reviewer:reviewer.value,...(action.value==='corrected'?{payload:read()}:{})});
+      let reviewed,token;
+      const save=button('Save Changes',async()=>{if(JSON.stringify(payload())!==reviewed)throw Error('Preview the current adjustment first.');await write('/availability',{...payload(),token,confirmed:true});calendarData=null;dialog.close();await refresh();},feedback);
+      save.disabled=true;
+      const update=()=>{half.parentElement.hidden=action.value!=='half';corrected.hidden=action.value!=='corrected';reviewed=null;save.disabled=true;};
+      action.onchange=update;update();
+      dialog.append(button('Preview adjusted availability',async()=>{const data=payload(),plan=await api('/availability/preview',data);reviewed=JSON.stringify(data);token=plan.token;feedback.textContent='Effective available labor · '+fmt(plan.preview[0].days[0].net);save.disabled=false;},feedback),save,button('Cancel',()=>dialog.close(),feedback));
+      dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
+    };
+    const cell=(person,day)=>{
+      const control=button(fmt(person.net),()=>edit(person,day),message);
+      control.setAttribute('aria-label','Edit availability for '+person.name+' on '+day.date);
+      const label=person.facility?.mode==='closed'?'Facility closed':person.employeeAbsent?'Absent':person.halfDayAbsence?'Half absent':person.driving?'Driving':person.calendarAdjustment?.action==='corrected'?'Corrected hours':person.gross===0?'Off':'Scheduled';
+      control.append(node('small',label));if(day.facility)control.append(node('small',facilityLabel(day.facility)));return control;
+    };
+    parent.append(node('h4','Availability Calendar'),node('p',(staffMode==='weekly'?'Weekly':'Monthly')+' available labor · '+total(result.dates.flatMap(rows))));
+    const host=node('div');host.className='availability-calendar';parent.append(host);
+    if(staffMode==='weekly'){
+      const table=node('table'),head=node('tr');head.append(node('th','Employee'));
+      for(const day of result.dates)head.append(node('th',day.date));table.append(head);
+      for(const person of people){const row=node('tr');row.append(node('th',person.name));for(const day of result.dates){const td=node('td'),entry=rows(day).find(item=>item.id===person.id);if(entry)td.append(cell(entry,day));row.append(td);}table.append(row);}
+      const footer=node('tr');footer.append(node('th','Daily total'));for(const day of result.dates)footer.append(node('td',total(rows(day))));table.append(footer);host.append(table);
+    }else{
+      const month=node('div'),drill=node('div');month.className='availability-month';
+      for(const day of result.dates)month.append(button(day.date+' · '+total(rows(day)),()=>{drill.replaceChildren(node('h4',day.date));for(const person of rows(day)){const row=node('p',person.name+' ');row.append(cell(person,day));drill.append(row);}},message));
+      host.append(month,drill);
+    }
+  }
   async function availability(date=staffDate||today(),selectedEmployee) {
     staffDate=date;
     const version=++staffVersion, panel=first('employeeAvailabilityPanel');
@@ -166,25 +216,22 @@ window.ProductionCapacity = (() => {
     panel.replaceChildren(node('h3','Employee Availability'),toolbar,message,body);
     const input=field(toolbar,'Availability week containing','date',null,date);
     input.onchange=()=>availability(input.value,selectedEmployee);
-    toolbar.append(button('Previous Week',()=>availability(shift(input.value,-7),selectedEmployee),message),
-      button('Next Week',()=>availability(shift(input.value,7),selectedEmployee),message));
-    const start=sunday(date);
+    const view=field(toolbar,'Availability view','select',[['weekly','Weekly'],['monthly','Monthly']],staffMode);
+    view.onchange=()=>{staffMode=view.value;return availability(date,selectedEmployee);};
+    toolbar.append(button('Today',()=>availability(today(),selectedEmployee),message));
+    const period=direction=>staffMode==='weekly'?shift(date,direction*7):new Date(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7))-1+direction,1)).toISOString().slice(0,10);
+    toolbar.append(button(staffMode==='weekly'?'Previous Week':'Previous Month',()=>availability(period(-1),selectedEmployee),message),
+      button(staffMode==='weekly'?'Next Week':'Next Month',()=>availability(period(1),selectedEmployee),message));
+    const start=staffMode==='weekly'?sunday(date):date.slice(0,7)+'-01';
+    const end=staffMode==='weekly'?shift(start,6):shift(new Date(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7)),1)).toISOString().slice(0,10),-1);
     message.textContent='Loading availability…';
     try {
-      const result=await api('/availability'+range(start,shift(start,6)));
+      const result=await api('/availability'+range(start,end));
       if(version!==staffVersion) return;
       message.textContent='';
-      const weeklyTotals=grid();
-      for(const row of result.dates) {
-        const configured=row.employees.filter(employee=>employee.active && employee.net!=null);
-        const display=detail(row.date+' · '+fmt(configured.length ? configured.reduce((sum,employee)=>sum+employee.net,0):null)+' known'+(row.facility?' · '+facilityLabel(row.facility):''));
-        display.append(list(row.employees.map(availabilityRow)));
-        weeklyTotals.append(display);
-      }
-      const activeDays=result.dates.flatMap(row=>row.employees.filter(person=>person.active));
-      const known=activeDays.filter(person=>person.net!=null);
-      body.append(node('p','Weekly known availability · '+fmt(known.length?known.reduce((sum,person)=>sum+person.net,0):null)+
-        (known.length!==activeDays.length?' · Some schedules unresolved':'')),weeklyTotals);
+      const filter=field(toolbar,'Filter employees','select',[['','All employees'],...result.people.filter(row=>row.active).map(row=>[String(row.id),row.name])],staffFilter);
+      filter.onchange=()=>{staffFilter=filter.value;return availability(date,selectedEmployee);};
+      availabilityCalendar(body,result,date,selectedEmployee,message);
       facilityEditor(body,date,()=>availability(date,selectedEmployee));
       const form=detail('Configure Weekly Schedules and Date Exceptions'), selectors=grid(), editor=node('div'), preview=node('div');
       form.open=true;

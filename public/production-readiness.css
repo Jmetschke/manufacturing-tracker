@@ -75,3 +75,12 @@
 .production-progress details {
   margin-block: .35rem;
 }
+
+.availability-calendar { overflow-x:auto; max-width:100%; }
+.availability-calendar table { width:100%; border-collapse:collapse; }
+.availability-calendar th,.availability-calendar td { padding:.35rem; border:1px solid #aaa5; text-align:center; }
+.availability-calendar th:first-child { position:sticky; left:0; background:var(--surface,#fff); }
+.availability-calendar button { min-width:5rem; white-space:normal; }
+.availability-calendar small { display:block; font-size:.75rem; }
+.availability-month { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.4rem; }
+.availability-dialog { width:min(92vw,38rem); max-height:85vh; overflow:auto; padding:1rem; }

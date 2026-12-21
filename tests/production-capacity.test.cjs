@@ -328,3 +328,22 @@ test('standardized calendar process dates contribute scheduled hours once and un
   await service.allocation(request({batchId:batch,snapshotId:snapshot,requirementId:requirement,workDate:monday,hours:4,legacyTaskId:task}));
   report=await service.dashboard(monday,monday);assert.equal(report.days[0].scheduled,4);assert.equal(report.days[0].processHours.cooking,4);
 });
+
+test('calendar adjustments preserve recurring schedules and facility authority',async t=>{
+  const {service}=await fixture(t);
+  const base={kind:'weekly',date:monday,employeeIds:[1],payload:pattern({shifts:[period('08:00','16:30')],breakMinutes:30})};
+  await set(service,base);
+  for(const location of ['IL','NY']) for(const availablePortion of ['first','second']){
+    const result=sourcesFor(monday,()=>weekly(base.payload),()=>exception({mode:'inherit',halfDayAbsence:availablePortion}),{mode:'half'},location);
+    assert.equal(result.net,2);
+  }
+  const edit={kind:'calendar',date:monday,employeeIds:[1]};
+  await set(service,{...edit,action:'half',availablePortion:'second'});
+  assert.equal((await service.availability(monday,monday)).dates[0].employees[0].net,4);
+  await set(service,{...edit,action:'absent'});
+  assert.equal((await service.availability(monday,monday)).dates[0].employees[0].net,0);
+  await set(service,{...edit,action:'corrected',payload:{shifts:[period('08:00','11:00'),period('12:00','14:00')]}});
+  assert.equal((await service.availability(monday,monday)).dates[0].employees[0].net,5);
+  await set(service,{...edit,action:'restore'});
+  assert.equal((await service.availability(monday,monday)).dates[0].employees[0].net,8);
+});
