@@ -146,10 +146,10 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         const scope=process?standardProcesses.processScope(plan.profileVersionId,process,entry.batch.units):forecastLineIds.has(line.id)?measurementScope(line):null;
         const receiptApplies=prior && scope===prior.task.scope &&
           (!storedReview || storedReview.recordedAt<=prior.receipt.recordedAt) &&
-          (!prior.task.checklistKey || entry.batch.checklist?.[prior.task.checklistKey]);
-        const confirmed=receiptApplies?{status:'completed',
+          (!prior.task.checklistKey || Boolean(entry.batch.checklist?.[prior.task.checklistKey])===(prior.task.completed!==false));
+        const confirmed=receiptApplies?{status:prior.task.completed===false?'ready':'completed',
           source:prior.task.checklistKey?'reviewed checklist link':'sequence confirmation',
-          completedAt:prior.receipt.recordedAt,employeeId:prior.receipt.employeeId,
+          completedAt:prior.task.completed===false?null:prior.receipt.recordedAt,employeeId:prior.receipt.employeeId,
           confirmation:prior.task.direct?'direct':'preceding'}:completion(audited,entry.batch.checklist,observations,id);
         const assigned=active.filter(row=>row.requirement_id===line.id);
         const measurement=measures(line,assigned,dateNow);
@@ -619,6 +619,42 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return employeeProgress(id);
   }
 
+  async function reconcileCompletion(id,body) {
+    if(!uuid(body.requestId)||!text(body.reviewer,200)||body.measurementBasis!=='person-hours'||!Array.isArray(body.entries))throw fail('Confirm person-hours and enter the reviewing administrator.');
+    const key=digest([id,body]);
+    const replay=await confirmations.get(body.requestId);
+    if(replay){if(replay.digest!==key)throw fail('Request ID already used.',409);return details(id);}
+    const detail=await details(id),batch=detail.batch;
+    const revision=await readChecklistRevision(batch.cookDate);
+    if(!batch.processPlan||batch.duplicate||batch.missingCalendar||revision!==body.calendarRevision)throw fail('Reload the current standardized batch before editing.',409);
+    await rescheduleGuard(id);
+    const sessions=await allSql('SELECT * FROM production_labor_sessions WHERE batch_id=? ORDER BY id',[id]);
+    const sessionFingerprint=digest(sessions);
+    const current=new Map();
+    for(const receipt of detail.checklistConfirmations)for(const entry of receipt.laborEntries||[])current.set(entry.id,entry);
+    const tasks=[],laborEntries=[],seen=new Set();
+    for(const entry of body.entries){
+      const line=batch.requirements.find(row=>row.id===entry.id&&row.processKey);
+      if(!line||seen.has(entry.id)||typeof entry.completed!=='boolean')throw fail('Choose distinct applicable processes.');
+      seen.add(entry.id);
+      if(entry.completed&&line.status!=='completed'&&line.processKey==='finalCountEnteredMetrc'&&body.metrcConfirmed!==true)throw fail('Explicitly confirm Final Count in METRC.');
+      if(entry.completed!==(line.status==='completed')){
+        if(!entry.completed&&!text(body.reason,1000))throw fail('Enter a reason for reopening.');
+        tasks.push({id:line.id,name:line.name,scope:line.measurementScope,checklistKey:line.processKey,completed:entry.completed,direct:true});
+      }
+      if(entry.hours==null)continue;
+      if(typeof entry.hours!=='number'||!Number.isFinite(entry.hours)||entry.hours<0||!['total','additional','correction'].includes(entry.mode))throw fail('Enter valid combined person-hours.');
+      const prior=current.get(line.id);
+      if((prior||entry.hours===0||entry.mode==='correction')&&!text(body.reason,1000))throw fail('Enter a reason for corrections or explicit zero.');
+      if(entry.mode==='correction'&&!prior)throw fail('There is no prior administrative entry to correct.');
+      if(entry.mode==='additional'&&(!prior||prior.scope!==line.measurementScope||prior.sessionFingerprint!==sessionFingerprint))throw fail('Confirm an inclusive total before adding unrecorded labor.');
+      laborEntries.push({id:line.id,scope:line.measurementScope,mode:entry.mode,seconds:entry.hours*3600+(entry.mode==='additional'?prior.seconds:0),reviewer:text(body.reviewer,200),reason:text(body.reason,1000),sessionFingerprint,basis:'person-hours'});
+    }
+    if(!tasks.length&&!laborEntries.length)throw fail('Choose a completion or labor adjustment.');
+    await saveConfirmation({operationId:body.requestId,digest:key,batchId:id,cookDate:batch.cookDate,profileVersionId:batch.profileVersionId,snapshotId:batch.snapshotId,employeeId:null,actor:'administrator',reviewer:text(body.reviewer,200),reason:text(body.reason,1000),recordedAt:clock().toISOString(),tasks,laborEntries},revision);
+    return details(id);
+  }
+
   async function saveEmployeeProgress(id,body,admin=false) {
     if((body.markAll===true&&(!admin||body.progress!==100||body.reopen))||!uuid(body.requestId)||!Number.isSafeInteger(body.employeeId)||body.employeeId<1||
         ![0,25,50,75,100].includes(body.progress))throw fail('Select an employee and a progress milestone.');
@@ -824,6 +860,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       }
       return {...data,future:selections};
     }));
+    app.post(root+'/batches/:id/reconcile-completion',wrap(true,req=>reconcileCompletion(req.params.id,req.body||{})));
     app.post(root+'/batches/:id/review',wrap(true,req=>saveReview(req.params.id,req.body || {})));
     app.post(root+'/allocations/preview',wrap(true,req=>allocationPreview(req.body || {})));
     app.post(root+'/allocations',wrap(true,req=>saveAllocation(req.body || {})));

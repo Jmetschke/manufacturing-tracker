@@ -52,4 +52,13 @@ test('split checklist and receipt are atomic; failed audit delivery survives res
   await restarted.flush();
   const saved=primary.prepare('SELECT step,recorded_at,employee_id FROM production_checklist_observations ORDER BY rowid').all();
   assert.deepEqual(saved.map(row=>Object.values(row)),[['cooking',record.recordedAt,7],['packaging',record.recordedAt,7]]);
+  const correction={...record,operationId:'correction',employeeId:null,recordedAt:'2026-12-17T15:00:00.000Z',
+    actor:'administrator',reviewer:'Declared reviewer',tasks:[{id:'first',checklistKey:'cooking',changedChecklist:true,completed:false}],
+    laborEntries:[{id:'first',seconds:7200,basis:'person-hours',mode:'total'}]};
+  const current=await store.read(day);
+  await store.save(day,revision(current),()=>JSON.stringify(['packaging']),{receipt:correction});
+  await restarted.flush();
+  assert.equal((await restarted.get('correction')).laborEntries[0].seconds,7200);
+  assert.equal(primary.prepare('SELECT checked FROM production_checklist_observations ORDER BY rowid DESC LIMIT 1').get().checked,0);
+
 });

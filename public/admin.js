@@ -4845,6 +4845,48 @@ function getBatchesFromScheduleRows(rows) {
   });
 }
 
+function appendCompletionReconciliation(card,batchId,reload) {
+  const panel=document.createElement('details'), heading=document.createElement('summary');
+  heading.textContent='Edit completion and actual labor';panel.append(heading);card.append(panel);
+  panel.addEventListener('toggle',async()=>{
+    if(!panel.open||panel.dataset.loaded)return;
+    const message=document.createElement('p');panel.append(message);
+    try{
+      const root='/admin/outstanding-production/batches/'+encodeURIComponent(batchId);
+      const response=await adminFetch(root),data=await response.json();
+      if(!response.ok)throw Error(data.message);
+      if(!data.batch.processPlan){message.textContent='Historical batch representation retained.';return;}
+      const progress=await adminFetch('/admin/production-progress/'+encodeURIComponent(batchId));
+      if(!progress.ok)throw Error('Unable to load current checklist revision.');
+      const model=await progress.json();
+      const fields=[],latest=new Map();
+      for(const receipt of data.checklistConfirmations)for(const entry of receipt.laborEntries||[])latest.set(entry.id,entry);
+      function input(label,type,parent=panel){
+        const wrap=document.createElement('label'),control=document.createElement('input');control.type=type;wrap.append(document.createTextNode(label+' '),control);parent.append(wrap);return control;
+      }
+      const combined=document.createElement('p');combined.textContent='Recorded employee sessions · '+(data.actual?.finalized==null?'Unknown':(data.actual.finalized/3600000).toFixed(2)+' person-hours');panel.append(combined);
+      for(const line of data.batch.requirements.filter(row=>row.processKey)){
+        const row=document.createElement('div');row.className='capacity-grid';panel.append(row);
+        const complete=input(line.name+' complete','checkbox',row);complete.checked=line.status==='completed';
+        const hours=input('Combined person-hours','number',row);hours.min='0';hours.step='any';
+        const prior=latest.get(line.id);
+        if(prior){hours.placeholder=String(prior.seconds/3600);hours.title='Previous reviewed total';}
+        const mode=document.createElement('select');mode.setAttribute('aria-label',line.name+' measurement type');
+        for(const [value,label] of [['total','Confirmed inclusive total'],['additional','Additional unrecorded labor'],['correction','Correction']])mode.add(new Option(label,value));
+        row.append(mode);fields.push({line,complete,hours,mode});
+      }
+      const all=document.createElement('button');all.type='button';all.textContent='Complete All';all.onclick=()=>fields.filter(row=>row.line.processKey!=='finalCountEnteredMetrc').forEach(row=>row.complete.checked=true);panel.append(all);
+      const metrc=input('Explicitly confirm Final Count in METRC','checkbox'),basis=input('Confirm combined employee person-hours','checkbox'),reviewer=input('Declared reviewing administrator','text'),reason=input('Correction reason / note','text');
+      const save=document.createElement('button');save.type='button';save.textContent='Save completion and labor';panel.append(save);
+      save.onclick=async()=>{save.disabled=true;try{
+        const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:crypto.randomUUID(),calendarRevision:model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,entries:fields.map(row=>({id:row.line.id,completed:row.complete.checked,hours:row.hours.value===''?null:Number(row.hours.value),mode:row.mode.value}))})});
+        const value=await result.json();if(!result.ok)throw Error(value.message);await reload();
+      }catch(error){message.textContent=error.message;}finally{save.disabled=false;}};
+      panel.dataset.loaded='true';
+    }catch(error){message.textContent=error.message;}
+  });
+}
+
 function createBatchTrackerCard(batch, completed) {
   const progress = getBatchProgress(batch);
   const card = document.createElement("article");
@@ -4894,6 +4936,7 @@ function createBatchTrackerCard(batch, completed) {
   }
   card.appendChild(checklist);
   if(batch.batch_id) window.ProductionProgress?.admin(card,batch.batch_id,{readOnly:true});
+  if(batch.batch_id&&batch.processPlan)appendCompletionReconciliation(card,batch.batch_id,loadBatchTracker);
   return card;
 }
 

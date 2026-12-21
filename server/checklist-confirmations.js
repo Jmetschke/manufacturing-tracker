@@ -20,8 +20,8 @@ module.exports = function checklistConfirmations({primary,calendar,location,runS
   async function observe(record,tx) {
     for(const task of record.tasks) if(task.changedChecklist) {
       await runSql(`INSERT INTO production_checklist_observations
-        (batch_id,step,checked,calendar_revision,recorded_at,employee_id) VALUES (?,?,1,?,?,?)`,
-      [record.batchId,task.checklistKey,record.calendarRevision,record.recordedAt,record.employeeId],tx);
+        (batch_id,step,checked,calendar_revision,recorded_at,employee_id) VALUES (?,?,?,?,?,?)`,
+      [record.batchId,task.checklistKey,Number(task.completed!==false),record.calendarRevision,record.recordedAt,record.employeeId],tx);
     }
   }
   async function commit(receipt,saved,tx) {

@@ -2035,8 +2035,8 @@ const outstandingProduction = require("./server/outstanding-production")({
     const payload=parseSchedulePayloadForCleanup(previous?.tasks);
     const target={batch_id:receipt.batchId};
     const entry=productionIdentity.findBatch(payload,target).batch;
-    for(const task of receipt.tasks) if(task.checklistKey && !entry.checklist?.[task.checklistKey]) {
-      require("./server/batch-checklist").updateBatchChecklist(payload,{...target,key:task.checklistKey,completed:true,manual:true});
+    for(const task of receipt.tasks) if(task.checklistKey && Boolean(entry.checklist?.[task.checklistKey])!==(task.completed!==false)) {
+      require("./server/batch-checklist").updateBatchChecklist(payload,{...target,key:task.checklistKey,completed:task.completed!==false,manual:true});
       task.changedChecklist=true;
     }
     entry.progressChecklistRequests={...entry.progressChecklistRequests,sequence:receipt.operationId};
