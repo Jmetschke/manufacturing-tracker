@@ -106,10 +106,11 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
         [site,itemId,body.taskId,body.revision+1,id,body.status,clock().toISOString(),'admin · declared reviewer: '+preview.value.reviewer,body.requestId,digest,JSON.stringify({...preview.value,issues:preview.issues})],tx);return {id};
     });
   }
-  async function processPreview(version,requirementId,scheduled,tx){
+  async function processPreview(version,requirementId,scheduled,tx,proposed=null){
     if(!standard(version))throw fail('Choose a standardized profile.');
     const req=version.requirements.find(row=>row.id===requirementId&&row.disposition==='included');if(!req)throw fail('Choose an applicable process.');
     const item=await product(version.item_id,tx),quantity=amount(scheduled),[catalog,historyRows]=await Promise.all([tasks(item.id,tx),events(item.id,tx)]),current=latest(historyRows);
+    if(proposed)for(const [id,row] of proposed)current.set(id,row);
     const components=[],issues=[],excluded=[],unmapped=[],other=[];const cache=new Map();
     for(const task of catalog){
       const row=current.get(task.id);
@@ -136,6 +137,31 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
     return {profileId:version.id,requirementId,quantity,sourceBasis:version.config.batchBasis,components,knownSeconds,totalSeconds:issues.length?null:knownSeconds,
       excluded,unmapped,other,issues,token:fingerprint([site,version.id,version.revision,requirementId,quantity,components,unmapped,excluded,other,issues])};
   }
+  async function draftPreview(itemId,body){
+    const version=await findProfile(body.versionId);
+    if(version.item_id!==itemId||!standard(version)||!Array.isArray(body.proposals)||body.proposals.length>150||
+      new Set(body.proposals.map(row=>row.taskId)).size!==body.proposals.length)throw fail('Choose a standardized profile and distinct historical tasks.');
+    const proposed=new Map(),errors=[];
+    for(const row of body.proposals){
+      try{
+        const result=await mappingPreview(itemId,{...row,versionId:version.id});
+        proposed.set(row.taskId,{id:'preview:'+row.taskId,revision:row.revision+1,status:row.status,evidence:result.value});
+      }catch(error){if(!error.status)throw error;errors.push({taskId:row.taskId,message:error.message});}
+    }
+    const groups=new Map();
+    for(const row of proposed.values())if(row.status==='mapped'&&row.evidence.alternativeGroup){
+      const key=row.evidence.alternativeGroup.toLowerCase(),method=row.evidence.alternativeMethod.toLowerCase();
+      if(groups.has(key)&&groups.get(key)!==method)errors.push({taskId:row.evidence.taskId,message:'Alternative methods cannot both contribute.'});
+      groups.set(key,method);
+    }
+    const processes=[];
+    if(version.config.batchQuantity)for(const req of version.requirements.filter(row=>row.disposition==='included')){
+      const value=await processPreview(version,req.id,version.config.batchQuantity,undefined,proposed);
+      if(errors.length){value.totalSeconds=null;value.issues.push('Review unsaved mapping issues.');}
+      delete value.token;processes.push(value);
+    }
+    return {provisional:body.proposals.length>0,errors,processes};
+  }
   async function approval(version,req,body,tx){
     if(req.approval&&req.approval.source!=='mapped')throw fail('The existing approved local rate takes precedence.');
     const reviewer=text(body.reviewer,120);if(!reviewer)throw fail('Enter the reviewing administrator name.');
@@ -150,6 +176,7 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
       try{res.json(await handler(req));}catch(error){res.status(error.status||500).json({message:error.status?error.message:'Historical task mapping unavailable.'});}});
     route('get','/:item',req=>view(Number(req.params.item),req.query.versionId));
     route('post','/:item/preview',req=>mappingPreview(Number(req.params.item),req.body||{}));
+    route('post','/:item/draft-preview',req=>draftPreview(Number(req.params.item),req.body||{}));
     route('post','/:item/decision',req=>decide(Number(req.params.item),req.body||{}));
     route('post','/:item/process-preview',async req=>{const version=await findProfile(req.body?.versionId);if(version.item_id!==Number(req.params.item))throw fail('Choose a profile for this product.');return processPreview(version,req.body.requirementId,req.body.quantity);});
   }

@@ -57,7 +57,7 @@ window.ProductionRateMatches = (() => {
       const localSelect=field(fields,'Local entity'),remoteSelect=field(fields,'Peer entity');
       const reason=field(fields,'Individual review reason','textarea');
       const comparison=el('div'),actions=el('div',null,'readiness-controls');
-      content.append(fields,comparison,actions);
+      if(data.exchange.enabled)content.append(fields,comparison,actions);
       const selected=()=>({a:local.get(localSelect.value),b:peer.get(remoteSelect.value)});
       function populate(){
         const term=search.value.trim().toLowerCase();

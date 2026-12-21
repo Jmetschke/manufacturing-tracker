@@ -22,19 +22,19 @@ window.ProductionRateReview=(()=>{
       const reviewerLabel=el('label','Reviewing administrator'),reviewer=el('input');
       reviewer.type='text';reviewer.maxLength=120;reviewer.value=reviewerName;
       reviewer.setAttribute('aria-label','Reviewing administrator');reviewer.oninput=()=>{reviewerName=reviewer.value;};
-      reviewerLabel.append(reviewer);content.append(reviewerLabel);
+      reviewerLabel.append(reviewer);if(data.enabled||data.entries.some(row=>row.accepted))content.append(reviewerLabel);
       async function decide(row,action){
         if(!reviewerName.trim())throw Error('Enter the reviewing administrator name.');
         const token=action==='restore'?row.restoreToken:row.proposal.token;
         if(['accept','restore'].includes(action)&&!confirm(action==='accept'?'Accept this individual measured average?':'Restore this original local manual average?'))return;
         await api('/decision',{action,localKey:row.localKey,token,reviewer:reviewerName,requestId:window.newProductionRequestId()});await load();
       }
-      for(const row of data.entries){
+      for(const row of data.entries.filter(row=>data.enabled||row.accepted)){
         const card=el('article',null,'requirements-card'),proposal=row.proposal,remote=proposal?.proposed;
         card.append(el('h4',[row.product,row.requirement,row.task&&row.task!==row.requirement?row.task:null].filter(Boolean).join(' · ')),
           el('p',row.identity.basis+' · '+row.identity.unit),el('p','Effective average: '+describe(row.effective)));
         if(row.accepted)card.append(el('p','Original local average: '+describe(row.original)),button(row.original?.source==='mapped_historical_estimate'?'Restore Mapped Historical Estimate':'Restore Local Manual Average',()=>decide(row,'restore')));
-        if(remote){
+        if(remote&&data.enabled){
           const delta=remote.value-proposal.current.value;
           card.append(el('p','Current: '+describe(proposal.current)),el('p','Proposed: '+describe(remote)),
             el('p','Completed batches: '+number(remote.sample.batchCount)+' · Measured quantity: '+number(remote.sample.quantity)),

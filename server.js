@@ -2044,7 +2044,24 @@ const outstandingProduction = require("./server/outstanding-production")({
   saveConfirmation:async (receipt,expectedRevision)=>calendarStore.save(receipt.cookDate,expectedRevision,previous=>{
     const payload=parseSchedulePayloadForCleanup(previous?.tasks);
     const target={batch_id:receipt.batchId};
-    const entry=productionIdentity.findBatch(payload,target).batch;
+    if(receipt.legacyLocator){
+      const {batchType,batchIndex,item}=receipt.legacyLocator;
+      const field=batchType==='hijnx'?'batchHijnx':'batchSb';
+      if(typeof payload[field]?.[batchIndex]==='string'&&payload[field][batchIndex].trim()===item)payload[field][batchIndex]={item};
+    }
+    const owner=productionIdentity.findBatch(payload,receipt.legacyLocator||target);
+    const entry=owner.batch;
+    if(receipt.legacyLocator){
+      if(entry.batch_id)throw productionIdentity.conflict('Batch identity changed. Reload the checklist.');
+      entry.batch_id=receipt.batchId;
+    }
+    for(const task of receipt.tasks)if(task.generated){
+      const locator=task.generated, generated=payload[locator.field]?.[locator.index];
+      if(!generated||generated.text!==locator.text||(generated.batch_id&&generated.batch_id!==receipt.batchId)||
+        (generated.batch_task_id&&generated.batch_task_id!==locator.taskId))throw productionIdentity.conflict('Generated task changed. Reload the checklist.');
+      generated.batch_id=receipt.batchId;generated.batch_task_id=locator.taskId;
+      if(!task.identityOnly)generated.completedDates=task.completed===false?[]:[...new Set([...(generated.completedDates||[]),require("./server/production-labor").centralDay(new Date(receipt.recordedAt))])].sort();
+    }
     for(const task of receipt.tasks) if(task.checklistKey && Boolean(entry.checklist?.[task.checklistKey])!==(task.completed!==false)) {
       require("./server/batch-checklist").updateBatchChecklist(payload,{...target,key:task.checklistKey,completed:task.completed!==false,manual:true});
       task.changedChecklist=true;

@@ -158,7 +158,7 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
   const standardRows=batch.processPlan?batch.requirements.filter(row=>row.processKey):null;
   const operationalMilestones=standardRows||confirmedRows;
   const operationallyComplete=Boolean((standardRows?standardRows.length&&standardRows.every(row=>row.status==='completed'&&!(row.review?.reworkSeconds>0)):
-    completeForecast&&!scopeChanges&&rows.length&&confirmedRows.length===rows.length&&!resultRows.some(row=>row.remaining.reworkSeconds>0||row.remaining.conflict))&&
+    (batch.legacyDone||completeForecast&&!scopeChanges&&rows.length&&confirmedRows.length===rows.length)&&!resultRows.some(row=>row.remaining.reworkSeconds>0||row.remaining.conflict))&&
     batch.review?.status!=='closed'&&!pendingSchedule&&!batch.duplicate);
   const knownSum=knownRemaining.reduce((sum,row)=>sum+row.remaining.seconds,0);
   const supported=knownRemaining.filter(row=>!row.remaining.uncertain);
@@ -169,8 +169,9 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
   const approvedTotal=snapshot=>finite(snapshot?.estimate.totalLaborSeconds)?snapshot.estimate.totalLaborSeconds:null;
   const originalSeconds=approvedTotal(original);
   const overdue=batch.requirements.filter(row=>row.overdue&&row.status!=='completed'&&!excluded.has(row.status)).map(row=>row.id);
-  const completedAt=operationallyComplete&&operationalMilestones.every(row=>row.completion?.completedAt)?
+  const completedAt=operationallyComplete&&operationalMilestones.length&&operationalMilestones.every(row=>row.completion?.completedAt)?
     operationalMilestones.map(row=>row.completion.completedAt).sort().at(-1):null;
+  const legacyComplete=Boolean(batch.legacyDone&&operationallyComplete);
   return {
     batchId:batch.id,product:batch.name,itemId:batch.itemId,brand:batch.brand,
     originalForecast:original?{id:original.id,revision:original.revision,seconds:originalSeconds}:null,
@@ -184,7 +185,7 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
     requirements:resultRows,confirmed:{count:confirmedRows.length,eligibleCount:rows.length,completedAt,
       knownLaborSeconds:knownApproved.length?confirmed:null,laborFraction:approved>0&&!scopeChanges?confirmed/approved:null},
     expected:{actualSeconds,provisionalSeconds,laborFraction:approved>0&&actualSeconds!==null&&!scopeChanges?actualSeconds/approved:null,milestones},
-    remaining:{seconds:reliable?knownSum:null,knownSeconds:knownRemaining.length?knownSum:null,supportedSeconds,complete:reliable,
+    remaining:{seconds:legacyComplete?0:reliable?knownSum:null,knownSeconds:legacyComplete?0:knownRemaining.length?knownSum:null,supportedSeconds,complete:reliable||legacyComplete,
       fullUnfinishedSeconds:knownApproved.length?knownApproved.filter(row=>row.status!=='completed').reduce((sum,row)=>sum+row.approvedSeconds,0):null,
       minimumKnownSeconds:knownRemaining.some(row=>row.remaining.minimum!==null)?
         knownRemaining.reduce((sum,row)=>sum+(row.remaining.minimum??0),0):null,unresolvedRequirementIds:unknownRemaining},

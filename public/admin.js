@@ -710,6 +710,18 @@ function normalizeBatchList(value) {
   return singleValue ? [{ legacyIndex: 0, item: singleValue, units: "", checklist: {} }] : [];
 }
 
+function normalizeManagedBatchList(value,payload) {
+  const normalized=normalizeBatchList(value);
+  if(!Array.isArray(value))return normalized;
+  const tasks=[...(Array.isArray(payload.tasks)?payload.tasks:[]),...(Array.isArray(payload.processingTasks)?payload.processingTasks:[])];
+  for(const batch of normalized){
+    if(batch.processPlan||!batch.batch_id||!value[batch.legacyIndex]?.progressChecklistRequests?.sequence)continue;
+    const linked=tasks.filter(task=>task?.batch_id===batch.batch_id&&task.batch_task_id);
+    batch.adminTaskProgress={total:linked.length,completed:linked.filter(task=>task.completedDates?.length).length};
+  }
+  return normalized;
+}
+
 function isHHMM(value) {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
@@ -769,8 +781,8 @@ function parseSchedulePayload(rawValue) {
     if (parsed && !Array.isArray(parsed) && typeof parsed === "object") {
       return {
         ...parsed,
-        batchHijnx: normalizeBatchList(parsed.batchHijnx),
-        batchSb: normalizeBatchList(parsed.batchSb),
+        batchHijnx: normalizeManagedBatchList(parsed.batchHijnx,parsed),
+        batchSb: normalizeManagedBatchList(parsed.batchSb,parsed),
         events: normalizeEventList(parsed.events),
         tasks: Array.isArray(parsed.tasks)
           ? parsed.tasks
@@ -1039,11 +1051,12 @@ function appendBatchList(container, payload, sourceDate = "") {
 function getBatchProgress(batch) {
   const checklist = batch.checklist || {};
   const applicable=batch.processPlan?batchChecklistItems.filter(check=>batch.processPlan.processes.some(row=>row.key===check.key&&row.applicable)):batchChecklistItems;
-  const completed = applicable.filter(check => checklist[check.key]).length;
+  const completed = applicable.filter(check => checklist[check.key]).length+(batch.adminTaskProgress?.completed||0);
+  const total=applicable.length+(batch.adminTaskProgress?.total||0);
   return {
     completed,
-    total: applicable.length,
-    percent: applicable.length ? Math.round((completed / applicable.length) * 100) : 0
+    total,
+    percent: total ? Math.round((completed / total) * 100) : 0
   };
 }
 
@@ -2465,8 +2478,8 @@ function renderAdminFocusedDay(isoDate, payload, projectedTasks, projectedProces
 
   section("Production Batches", block => {
     const batches = [
-      ...payload.batchHijnx.map(batch => ({ label: "Hijnx", ...batch })),
-      ...payload.batchSb.map(batch => ({ label: "SB", ...batch }))
+      ...payload.batchHijnx.map((batch,index) => ({ label: "Hijnx", batchType:"hijnx",batchIndex:batch.legacyIndex??index,scheduleDate:isoDate,...batch })),
+      ...payload.batchSb.map((batch,index) => ({ label: "SB", batchType:"sb",batchIndex:batch.legacyIndex??index,scheduleDate:isoDate,...batch }))
     ];
     if (!batches.length) {
       block.appendChild(createFocusEmpty("No production batches."));
@@ -4846,20 +4859,17 @@ function getBatchesFromScheduleRows(rows) {
   });
 }
 
-function appendCompletionReconciliation(card,batchId,reload) {
+function appendCompletionReconciliation(card,batchId,reload,open=false) {
   const panel=document.createElement('details'), heading=document.createElement('summary');
-  heading.textContent='Edit completion and actual labor';panel.append(heading);card.append(panel);
+  heading.textContent='Edit completion and actual labor';panel.dataset.adminProductionChecklist='';panel.className='admin-completion';panel.append(heading);card.append(panel);
   panel.addEventListener('toggle',async()=>{
     if(!panel.open||panel.dataset.loaded)return;
     const message=document.createElement('p');panel.append(message);
     try{
       const root='/admin/outstanding-production/batches/'+encodeURIComponent(batchId);
-      const response=await adminFetch(root),data=await response.json();
+      const response=await adminFetch(root+'/admin-completion'),data=await response.json();
       if(!response.ok)throw Error(data.message);
-      if(!data.batch.processPlan){message.textContent='Historical batch representation retained.';return;}
-      const progress=await adminFetch('/admin/production-progress/'+encodeURIComponent(batchId));
-      if(!progress.ok)throw Error('Unable to load current checklist revision.');
-      const model=await progress.json();
+      const model=data;
       const fields=[],latest=new Map();
       for(const receipt of data.checklistConfirmations)for(const entry of receipt.laborEntries||[])latest.set(entry.id,entry);
       function input(label,type,parent=panel){
@@ -4867,31 +4877,73 @@ function appendCompletionReconciliation(card,batchId,reload) {
       }
       if(data.measurementEligibility){const status=document.createElement('p');status.textContent=data.measurementEligibility.eligible?'Verified measurement evidence':'Measurement review · '+data.measurementEligibility.reasons.join(', ');panel.append(status);}
       const combined=document.createElement('p');combined.textContent='Recorded employee sessions · '+(data.actual?.finalized==null?'Unknown':(data.actual.finalized/3600000).toFixed(2)+' person-hours');panel.append(combined);
-      for(const line of data.batch.requirements.filter(row=>row.processKey)){
+      for(const line of data.batch.requirements.filter(row=>!['cancelled','closed','not_applicable'].includes(row.status))){
         const row=document.createElement('div');row.className='capacity-grid';panel.append(row);
         const complete=input(line.name+' complete','checkbox',row);complete.checked=line.status==='completed';
-        const hours=input('Combined person-hours','number',row);hours.min='0';hours.step='any';
+        const attribution=document.createElement('small');attribution.textContent=line.completion?.completedAt?('Completed '+line.completion.completedAt+' · '+(line.completion.reviewer||line.completion.employeeName|| (line.completion.employeeId?'Employee '+line.completion.employeeId:'Recorded confirmation'))):line.status==='completed'?'Completed · attribution unavailable':'Open';row.append(attribution);
+        const labor=document.createElement('details');const laborHeading=document.createElement('summary');laborHeading.textContent='Actual labor';labor.append(laborHeading);row.append(labor);
+        const hours=input('Combined person-hours','number',labor);hours.min='0';hours.step='any';
         const prior=latest.get(line.id);
         const actual=data.progress.requirements.find(item=>item.id===line.id);
         const reliable=actual?.attributedSeconds??actual?.phaseSeconds;
-        if(prior){hours.placeholder=prior.seconds==null?'Unknown':String(prior.seconds/3600);hours.title='Previous reviewed total';}
-        else if(reliable!=null){hours.placeholder=String(reliable/3600);hours.title='Existing attributed person-hours for review';}
+        if(prior){hours.value=prior.seconds==null?'':String(prior.seconds/3600);hours.title='Previous reviewed total';}
+        else if(reliable!=null){hours.value=String(reliable/3600);hours.title='Existing attributed person-hours for review';}hours.placeholder='Unknown';
         const mode=document.createElement('select');mode.setAttribute('aria-label',line.name+' measurement type');
         for(const [value,label] of [['total','Confirmed inclusive total'],['additional','Additional unrecorded labor'],['correction','Correction'],['clear','Mark previous measurement unknown']])mode.add(new Option(label,value));
-        row.append(mode);
+        labor.append(mode);
         if(reliable!=null||prior?.seconds!=null){
-          const use=document.createElement('button');use.type='button';use.textContent='Use existing labor for review';use.onclick=()=>{hours.value=(prior?.seconds??reliable)/3600;mode.value=prior?'correction':'total';};row.append(use);
+          const use=document.createElement('button');use.type='button';use.textContent='Use existing labor for review';use.onclick=()=>{hours.value=(prior?.seconds??reliable)/3600;mode.value=prior?'correction':'total';hours.dispatchEvent(new Event('input'));};labor.append(use);
         }
-        fields.push({line,complete,hours,mode});
+        const field={line,complete,hours,mode,edited:false};hours.oninput=()=>{field.edited=true;};
+        mode.onchange=()=>{
+          field.edited=true;
+          hours.disabled=mode.value==='clear';
+          if(mode.value==='additional'){hours.value='';hours.placeholder='Additional hours only';}
+          else if(mode.value==='clear')hours.value='';
+        };
+        fields.push(field);
       }
-      const all=document.createElement('button');all.type='button';all.textContent='Complete All';all.onclick=()=>fields.filter(row=>row.line.processKey!=='finalCountEnteredMetrc').forEach(row=>row.complete.checked=true);panel.append(all);
-      const metrc=input('Explicitly confirm Final Count in METRC','checkbox'),basis=input('Confirm combined employee person-hours, counted once across processes','checkbox'),reviewer=input('Declared reviewing administrator','text'),reason=input('Correction reason / note','text');
-      const save=document.createElement('button');save.type='button';save.textContent='Save completion and labor';panel.append(save);
+      const controls=document.createElement('div');controls.className='readiness-controls';panel.append(controls);
+      const metrc=input('Explicitly confirm Final Count in METRC','checkbox'),laborReview=document.createElement('details'),laborTitle=document.createElement('summary');laborTitle.textContent='Labor correction review';laborReview.append(laborTitle);panel.append(laborReview);
+      const basis=input('Confirm combined employee person-hours, counted once across processes','checkbox',laborReview),reviewer=input('Declared reviewing administrator','text',laborReview),reason=input('Correction reason / note','text',laborReview);
+      const save=document.createElement('button');save.type='button';save.textContent='Save completion and labor';controls.append(save);
+      const waitConfirmation=fields.some(row=>row.line.review?.dependencies?.some(dependency=>dependency.waitHours>0))?input('Confirm all required waiting periods actually elapsed (historical correction)','checkbox'):null;
+      let pending=null;
       save.onclick=async()=>{save.disabled=true;try{
-        const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:crypto.randomUUID(),calendarRevision:model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,entries:fields.map(row=>({id:row.line.id,completed:row.complete.checked,hours:row.hours.value===''?null:Number(row.hours.value),mode:row.mode.value}))})});
-        const value=await result.json();if(!result.ok)throw Error(value.message);await reload();
+        const entries=fields.map(row=>({id:row.line.id,completed:row.complete.checked,hours:row.edited&&row.hours.value!==''&&row.mode.value!=='clear'?Number(row.hours.value):null,mode:row.edited?row.mode.value:'total'}));
+        const body={calendarRevision:model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,confirmedHistoricalWaits:waitConfirmation?.checked===true,entries};
+        const fingerprint=JSON.stringify(body);if(pending?.fingerprint!==fingerprint)pending={fingerprint,requestId:crypto.randomUUID()};
+        const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,requestId:pending.requestId})});
+        const value=await result.json();if(!result.ok)throw Error(value.message);await reload(value.batch.id);
       }catch(error){message.textContent=error.message;}finally{save.disabled=false;}};
+      const all=document.createElement('button');all.type='button';all.textContent='Complete All';all.onclick=()=>{
+        const final=fields.find(row=>row.line.processKey==='finalCountEnteredMetrc'&&row.line.status!=='completed');
+        if(final&&!confirm('Confirm that Final Count has been entered in METRC?'))return;
+        if(final)metrc.checked=true;fields.forEach(row=>row.complete.checked=true);save.click();
+      };controls.prepend(all);
+      const reopen=document.createElement('button');reopen.type='button';reopen.textContent='Reopen Batch';reopen.onclick=()=>{if(confirm('Reopen all completed work in this batch?')){fields.forEach(row=>row.complete.checked=false);save.click();}};controls.append(reopen);
+      if(!data.batch.permanent){
+        const initialize=document.createElement('button');initialize.type='button';initialize.textContent='Enable actual quantity records';
+        initialize.onclick=async()=>{initialize.disabled=true;try{
+          const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:crypto.randomUUID(),calendarRevision:model.calendarRevision,initialize:true,entries:[]})});
+          const value=await result.json();if(!result.ok)throw Error(value.message);await reload(value.batch.id);
+        }catch(error){message.textContent=error.message;}finally{initialize.disabled=false;}};panel.append(initialize);
+      }
       const output=data.output;
+      if(data.evidenceWarning){const warning=document.createElement('p');warning.textContent=data.evidenceWarning;panel.append(warning);}
+      if(data.batch.permanent&&!data.batch.processPlan&&(data.legacyOutputAllowed||data.legacyOutput)){
+        const legacyOutputPanel=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Review actual output (unmapped legacy evidence)';legacyOutputPanel.append(summary);panel.append(legacyOutputPanel);
+        const notice=document.createElement('p');notice.textContent='This quantity is retained in the batch audit history until its product and measurement relationship can be reviewed.';legacyOutputPanel.append(notice);
+        const quantity=input('Actual quantity','number',legacyOutputPanel);quantity.min='0';quantity.step='any';quantity.value=data.legacyOutput?.quantity??'';
+        const unit=input('Measurement unit','text',legacyOutputPanel);unit.value=data.legacyOutput?.unit||'';
+        const note=input('Output review reason','text',legacyOutputPanel);
+        const record=document.createElement('button');record.type='button';record.textContent='Save actual quantity';legacyOutputPanel.append(record);
+        record.onclick=async()=>{record.disabled=true;try{
+          if(quantity.value==='')throw Error('Enter an actual quantity.');
+          const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:crypto.randomUUID(),calendarRevision:model.calendarRevision,reason:note.value,entries:[],legacyOutput:{quantity:Number(quantity.value),unit:unit.value}})});
+          const value=await result.json();if(!result.ok)throw Error(value.message);await reload(value.batch.id);
+        }catch(error){message.textContent=error.message;}finally{record.disabled=false;}};
+      }
       if(output){
         const outputPanel=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Review production output';outputPanel.append(summary);panel.append(outputPanel);
         const basisField=input('Confirmed output basis','text',outputPanel);basisField.value=output.basis||'';
@@ -4901,8 +4953,16 @@ function appendCompletionReconciliation(card,batchId,reload) {
         const superseded=new Set(output.history.map(row=>row.supersedes_id));
         for(const row of output.history.filter(row=>row.kind==='accepted'&&!row.batch_task_id&&!row.phase&&!superseded.has(row.id)))existing.add(new Option(row.quantity+' '+row.basis+' · '+row.effective_at,row.id));
         existing.onchange=()=>{const row=output.history.find(item=>item.id===existing.value);if(row){quantity.value=row.quantity;basisField.value=row.basis;}};
-        outputPanel.append(existing);
-        const outputWrite=async body=>{const response=await adminFetch('/admin/production-output/'+encodeURIComponent(batchId),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,request_id:crypto.randomUUID(),basis:basisField.value,reason:outputReason.value})});if(!response.ok)throw Error((await response.json()).message);await reload();};
+        outputPanel.append(existing);if(existing.options.length===2){existing.selectedIndex=1;existing.onchange();}
+        let pendingOutput=null;
+        const outputWrite=async body=>{
+          const values={...body,basis:basisField.value,reason:outputReason.value};
+          const fingerprint=JSON.stringify(values);
+          if(pendingOutput?.fingerprint!==fingerprint)pendingOutput={fingerprint,requestId:crypto.randomUUID()};
+          const response=await adminFetch('/admin/production-output/'+encodeURIComponent(batchId),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...values,request_id:pendingOutput.requestId})});
+          if(!response.ok)throw Error((await response.json()).message);
+          pendingOutput=null;await reload();
+        };
         for(const [label,action] of [['Confirm planned output basis',()=>outputWrite({kind:'plan',planned:output.planned,previous_plan:output.history.find(row=>row.kind==='plan'&&!superseded.has(row.id))?.id||null})],
           ['Save accepted output',()=>{if(quantity.value==='')throw Error('Enter an actual output quantity.');const row=output.history.find(item=>item.id===existing.value);return outputWrite({kind:'accepted',quantity:Number(quantity.value),...(row?{supersedes_id:row.id,revision:row.revision}:{})});}]]){
           const control=document.createElement('button');control.type='button';control.textContent=label;control.onclick=async()=>{control.disabled=true;try{await action();}catch(error){message.textContent=error.message;}finally{control.disabled=false;}};outputPanel.append(control);
@@ -4910,11 +4970,12 @@ function appendCompletionReconciliation(card,batchId,reload) {
       }
       const audit=document.createElement('details'),auditLabel=document.createElement('summary');auditLabel.textContent='Administrative correction history';audit.append(auditLabel);
       for(const receipt of data.checklistConfirmations.filter(item=>item.actor==='administrator')){
-        const item=document.createElement('p');item.textContent=receipt.recordedAt+' · '+(receipt.reviewer||'Administrator')+' · '+(receipt.reason||'')+' · '+receipt.tasks.map(task=>task.name+' '+(task.completed===false?'reopened':'completed')).join(', ')+' '+(receipt.laborEntries||[]).map(entry=>(entry.seconds==null?'Unknown':entry.seconds/3600+' person-hours')+' ('+entry.mode+')').join(', ');audit.append(item);
+        const item=document.createElement('p');item.textContent=receipt.recordedAt+' · '+(receipt.reviewer||'Administrator')+' · '+(receipt.reason||'')+' · '+receipt.tasks.map(task=>task.name+' '+(task.completed===false?'reopened':'completed')).join(', ')+' '+(receipt.laborEntries||[]).map(entry=>(entry.seconds==null?'Unknown':entry.seconds/3600+' person-hours')+' ('+entry.mode+')').join(', ')+(receipt.legacyOutput?' · Actual output '+receipt.legacyOutput.quantity+' '+receipt.legacyOutput.unit:'');audit.append(item);
       }panel.append(audit);
       panel.dataset.loaded='true';
     }catch(error){message.textContent=error.message;}
   });
+  if(open)panel.open=true;return panel;
 }
 
 function createBatchTrackerCard(batch, completed) {
@@ -4966,64 +5027,23 @@ function createBatchTrackerCard(batch, completed) {
   }
   card.appendChild(checklist);
   if(batch.batch_id) window.ProductionProgress?.admin(card,batch.batch_id,{readOnly:true});
-  if(batch.batch_id&&batch.processPlan)appendCompletionReconciliation(card,batch.batch_id,loadBatchTracker);
+  appendCompletionReconciliation(card,administrativeBatchId(batch),loadBatchTracker);
   return card;
 }
 
+function administrativeBatchId(batch) {
+  return batch.batch_id||'legacy:'+batch.scheduleDate+':'+batch.batchType+':'+batch.batchIndex;
+}
+
 function appendActiveProductionChecklist(card,batch,open=false) {
-  const legacy=document.createElement("details");
-  const heading=document.createElement("summary");
-  heading.textContent="Calendar and Regulatory Milestones";
-  legacy.append(heading);
-  const fields=document.createElement("div");
-  legacy.append(fields);
-  const status=document.createElement("p");
-  status.setAttribute("role","status");
-  legacy.append(status);
-  const render=linked=>{
-    fields.replaceChildren();
-    for(const check of batchChecklistItems) {
-      if(linked.has(check.key))continue;
-      if(batch.processPlan&&!batch.processPlan.processes.some(row=>row.key===check.key&&row.applicable)){const notice=document.createElement('p');notice.textContent=check.label+' · Not Applicable';fields.append(notice);continue;}
-      const label=document.createElement("label");
-      const input=document.createElement("input");
-      input.type="checkbox";
-      input.checked=Boolean(batch.checklist?.[check.key]);
-      label.append(input,document.createTextNode(check.label));
-      fields.append(label);
-      input.onchange=async()=>{
-        input.disabled=true;
-        try {
-          const response=await fetch("/schedule/batch-checklist",{method:"PUT",headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({sourceDate:batch.scheduleDate,base_revision:batch.revision,batch_id:batch.batch_id,
-              batchType:batch.batchType,batchIndex:batch.batchIndex,item:batch.item,key:check.key,completed:input.checked,manual:true})});
-          if(!response.ok)throw new Error(await response.text());
-          await loadDailyReport(batch.batch_id);
-        } catch(error) {
-          input.checked=!input.checked;
-          status.textContent=error.message;
-        } finally {input.disabled=false;}
-      };
-    }
+  const reload=async id=>{
+    if(getActiveAdminTabName()==='calendar'){
+      closeAdminCalendarDayFocus();await loadAdminCalendar();
+    }else await loadDailyReport(id);
   };
-  const compatibility=document.createElement("div");
-  const renderLegacyCompletion=()=>{
-    if(compatibility.childElementCount)return;
-    appendDailyBatchCompletion(compatibility,batch);
-  };
-  const current=batch.batch_id&&window.ProductionProgress?.admin(card,batch.batch_id,{onLoaded:model=>{
-    render(new Set(model.rows.map(row=>row.checklistKey).filter(Boolean)));
-    if(!model.rows.length)renderLegacyCompletion();
-    else compatibility.replaceChildren();
-  }});
-  if(current) {
-    fields.textContent="Open the Production Checklist to identify any reviewed calendar links.";
-    legacy.addEventListener("toggle",()=>{if(legacy.open)current.open();});
-    if(open)current.open();
-  } else {render(new Set());renderLegacyCompletion();}
-  legacy.append(compatibility);
-  legacy.addEventListener("click",event=>event.stopPropagation());
-  card.append(legacy);
+  const panel=appendCompletionReconciliation(card,administrativeBatchId(batch),reload,open);
+  panel.addEventListener('click',event=>event.stopPropagation());
+  if(batch.batch_id)window.ProductionProgress?.admin(card,batch.batch_id,{onSaved:()=>reload(batch.batch_id)});
 }
 
 function formatBatchTrackerDayHeading(isoDate) {
@@ -5091,7 +5111,7 @@ async function loadIncompleteDataBatches(){
         const details=document.createElement('p');details.textContent=row.id+' · Quantity '+row.quantity+' · '+row.reasons.join(', ');article.append(details);
         if(row.remaining){const work=document.createElement('p');work.textContent='Confirmed operational completion · Known remaining labor '+(row.remaining.knownSeconds==null?'Unknown':row.remaining.knownSeconds/3600+' person-hours');article.append(work);}
         for(const entry of row.measurements){const line=document.createElement('p');line.textContent=entry.name+' · '+(entry.seconds==null?'Unknown':entry.seconds/3600+' person-hours');article.append(line);}
-        if(row.legacy){const notice=document.createElement('p');notice.textContent='Historical batch scope requires reviewed identity or requirement evidence before measurement. Existing history is preserved.';article.append(notice);}else appendCompletionReconciliation(article,row.id,loadIncompleteDataBatches);host.append(article);
+        appendCompletionReconciliation(article,row.id,loadIncompleteDataBatches);host.append(article);
       }
     }
     search.oninput=category.onchange=render;render();
@@ -5100,8 +5120,8 @@ async function loadIncompleteDataBatches(){
 
 async function loadBatchTracker() {
   const todayDate = dateOnly(new Date());
-  const from = toIsoDate(addDays(todayDate, -3650));
-  const to = toIsoDate(addDays(todayDate, 1095));
+  const from = document.getElementById("completionHistoryFrom").value || toIsoDate(addDays(todayDate, -3650));
+  const to = document.getElementById("completionHistoryTo").value || toIsoDate(addDays(todayDate, 1095));
   const scheduleRes = await fetch(`/schedule?from=${from}&to=${to}`);
 
   if (!scheduleRes.ok) {
@@ -5126,8 +5146,9 @@ async function loadBatchTracker() {
     })
     .sort((a, b) => b.scheduleDate.localeCompare(a.scheduleDate));
 
-  renderBatchTrackerSection("batchTrackerWorking", workingBatches, "No working batches.");
-  renderBatchTrackerSection("batchTrackerCompleted", completedBatches, "No completed batches.", true);
+  const filter=document.getElementById("completionHistoryStatus").value;
+  renderBatchTrackerSection("batchTrackerWorking", filter==="completed"?[]:workingBatches, "No working batches.");
+  renderBatchTrackerSection("batchTrackerCompleted", filter==="open"?[]:completedBatches, "No completed batches.", true);
 }
 
 async function loadDailyReport(batchId) {
@@ -5147,10 +5168,7 @@ async function loadDailyReport(batchId) {
   let projectedKitchenTasks = buildAdminProjectedTasksByDate(rows, todayDate, todayDate).get(today) || [];
   let projectedProcessingTasks = buildAdminProjectedTasksByDate(rows, todayDate, todayDate, parsed => parsed.processingTasks).get(today) || [];
   const events = buildAdminEventsByDate(rows, todayDate, todayDate).get(today) || [];
-  const batches = [
-    ...payload.batchHijnx.map(batch => ({ label: "Hijnx", ...batch })),
-    ...payload.batchSb.map(batch => ({ label: "SB", ...batch }))
-  ].filter(isBatchInProgress);
+  const batches = getBatchesFromScheduleRows(rows.filter(row=>row.schedule_date===today));
   const workingBatches = getWorkingBatchesFromRows(rows);
   projectedKitchenTasks = filterDailyIncompleteTasks(projectedKitchenTasks, workingBatches);
   projectedProcessingTasks = filterDailyIncompleteTasks(projectedProcessingTasks, workingBatches);

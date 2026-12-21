@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');const {randomUUID}=require('node:crypto');const {once}=require('node:events');const {mkdtemp,rm}=require('node:fs/promises');const {DatabaseSync}=require('node:sqlite');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const {startFixture}=require('./application-shell.cjs');
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});try{for(const [location,mode] of [['IL','primary'],['NY','split']]){
+const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const {startFixture}=require('./application-shell.cjs');
+(async()=>{const browser=await (process.env.BROWSER_ENGINE==='webkit'?webkit.launch():chromium.launch({executablePath:process.env.CHROME_BIN}));try{for(const [location,mode] of [['IL','primary'],['NY','split']]){
  const dir=await mkdtemp('/private/tmp/mt-historical-map-');let fixture=await startFixture(dir,location,mode,{permanent:true});
  try{
   // Seed only synthetic local measurement evidence with the server stopped.
@@ -28,17 +28,24 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const
   for(const task of view.tasks.filter(row=>row.id!==taskA.id))await decide({versionId:draft.id,taskId:task.id,revision:0,status:task.id===taskB.id?'mapped':'excluded',processKey:'packaging',timingBasis:{unit:'bag',confirmed:true},conversion:{method:'group',factor:10,rounding:'exact',confirmed:true},distinctLabor:true,reviewer:'Synthetic Reviewer',reason:'Reviewed fixture'});
   const page=await admin.newPage();await page.goto('/admin.html#section=productionRequirements');await page.waitForLoadState('networkidle');
   await page.evaluate(id=>showAdminTab('productionRequirements',{itemId:id}),item.id);
-  const workspace=page.locator('#productionRequirementsPanel');const advanced=workspace.getByText('Advanced Settings',{exact:true});if(!await advanced.evaluate(el=>el.parentElement.open))await advanced.click();const section=workspace.locator('details').filter({has:page.locator('summary').getByText('Historical Task Mapping',{exact:true})}).last();
-  await section.locator(':scope > summary').click();await section.getByLabel('Historical task',{exact:true}).selectOption(String(taskA.id));
-  await section.getByLabel('Standardized process',{exact:true}).selectOption('packaging');await section.getByLabel('Recorded historical measurement unit').fill('piece');
-  await section.getByLabel('Confirm historical unit and conversion').check();await section.getByLabel('Confirm this is distinct labor and not another recording of the same work').check();
-  await section.getByLabel('Reviewing administrator',{exact:true}).fill('Synthetic Reviewer');await section.getByLabel('Mapping review reason').fill('Reviewed first activity');
-  await section.getByRole('button',{name:'Preview Historical Mapping'}).click();await section.getByLabel('Confirm individual historical mapping').check();await section.getByRole('button',{name:'Save Historical Mapping'}).click();
-  await section.getByText(/Historical Mapping History/).waitFor();
+  const workspace=page.locator('#productionRequirementsPanel');
+  await workspace.locator('.standard-process-row').first().waitFor();assert.equal(await workspace.locator('.standard-process-row').count(),6);
+  const section=workspace.locator('details').filter({has:page.locator('summary').getByText('Historical Task Mapping',{exact:true})}).last();
+  await section.locator(':scope > summary').click();
+  const row=section.locator('.historical-mapping-group').filter({has:page.getByLabel('Map '+taskA.name,{exact:true})});
+  await row.getByLabel('Map '+taskA.name,{exact:true}).selectOption('packaging');
+  await row.getByLabel('Recorded historical measurement unit').fill('piece');
+  await row.getByLabel('Confirm recorded unit and conversion').check();
+  await section.getByLabel('Confirm selected mappings represent distinct labor').check();
+  await section.getByLabel('Reviewing administrator',{exact:true}).fill('Synthetic Reviewer');
+  await section.getByText('Unsaved mapping preview').waitFor();
+  const saved=page.waitForResponse(response=>response.url().endsWith(mapping+'/decision')&&response.request().method()==='POST');
+  await section.getByRole('button',{name:'Save Historical Mappings',exact:true}).click();assert.ok((await saved).ok());
   const req=draft.requirements.find(row=>row.processKey==='packaging');const combined=await api(mapping+'/process-preview',{versionId:draft.id,requirementId:req.id,quantity:250});
   assert.equal(combined.totalSeconds,700);assert.equal(combined.components.length,2);
-  await section.getByText('Preview Combined Process Labor',{exact:true}).click();await section.getByRole('button',{name:'Calculate Combined Process Estimate'}).click();await section.getByText('Total 700 person-seconds').waitFor();
-  await section.getByLabel('Estimate reviewer').fill('Synthetic Reviewer');await section.getByLabel('Mapped estimate approval reason').fill('Reviewed combined activities');await section.getByLabel('Confirm mapped historical process estimate').check();const approved=page.waitForResponse(response=>response.url().endsWith(route+'/approve')&&response.request().method()==='POST');await section.getByRole('button',{name:'Approve Mapped Historical Estimate'}).click();assert.ok((await approved).ok());
+  for(const width of [320,390,768,1024,1440]){await page.setViewportSize({width,height:850});assert.ok(await workspace.locator('.standard-process-row').first().evaluate(el=>el.getBoundingClientRect().width<=innerWidth));}
+  page.once('dialog',dialog=>dialog.accept());
+  const approved=page.waitForResponse(response=>response.url().endsWith(route+'/approve')&&response.request().method()==='POST');await section.getByRole('button',{name:'Approve Mapped Historical Estimate'}).click();assert.ok((await approved).ok());
   draft=await api(route);const profile=await api(route+'/publish',{revision:draft.revision,reason:'Published reviewed mapped process',requestId:randomUUID()});
   const forecast=await api(route+'/forecast-preview',{batchQuantity:250,apply:[],skip:[]});assert.equal(forecast.totalLaborSeconds,700);assert.equal(forecast.rows[0].rateProvenance.source,'mapped_historical_estimate');assert.equal(forecast.rows[0].mappedContributions.length,2);
   const source=await api('/admin/entries');assert.equal(source.length,2);assert.equal(profile.requirements.find(row=>row.id===req.id).approval.source,'mapped');

@@ -104,3 +104,33 @@
 .production-workload-table td,.production-workload-table th { padding:.4rem; border:1px solid #8885; text-align:left; }
 .production-workload-drill article { padding:.5rem; border-bottom:1px solid #8885; overflow-wrap:anywhere; }
 @media(max-width:650px){.production-workload-day{grid-template-columns:1fr;gap:.2rem}.production-workload-day>button{justify-self:start}}
+
+#productionRequirementsPanel .standard-process-main,
+#productionRequirementsPanel .standard-process-header,
+#productionRequirementsPanel .historical-mapping-row {
+  display:grid;
+  grid-template-columns:minmax(8rem,1.15fr) minmax(7rem,1fr) minmax(6rem,.8fr) minmax(8rem,1fr) minmax(7rem,1fr);
+  gap:.55rem;align-items:center;
+}
+#productionRequirementsPanel .standard-process-row,
+#productionRequirementsPanel .historical-mapping-group {padding:.55rem 0;border-top:1px solid #aab5bf66;min-width:0;}
+#productionRequirementsPanel .standard-process-main > *,
+#productionRequirementsPanel .historical-mapping-row > * {min-width:0;overflow-wrap:anywhere;}
+#productionRequirementsPanel input:not([type=checkbox]),
+#productionRequirementsPanel select,
+#productionRequirementsPanel textarea {box-sizing:border-box;width:100%;min-width:0;}
+#productionRequirementsPanel [hidden] {display:none!important;}
+#productionRequirementsPanel .mapping-estimate {padding:.4rem 0;border-top:1px solid #aab5bf66;display:grid;gap:.25rem;}
+.admin-completion {min-width:0;overflow-wrap:anywhere;}
+.admin-completion .capacity-grid {display:grid;grid-template-columns:minmax(9rem,1fr) minmax(7rem,1fr) minmax(7rem,1fr);gap:.45rem;align-items:start;padding:.35rem 0;border-bottom:1px solid #aab5bf66;}
+.admin-completion label {display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;}
+.admin-completion input:not([type=checkbox]),.admin-completion select {max-width:100%;min-width:0;box-sizing:border-box;}
+.admin-completion .readiness-controls {display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0;}
+@media(max-width:850px){
+  #productionRequirementsPanel .standard-process-header,#productionRequirementsPanel .mapping-header {display:none;}
+  #productionRequirementsPanel .standard-process-main,#productionRequirementsPanel .historical-mapping-row {grid-template-columns:repeat(2,minmax(0,1fr));}
+  #productionRequirementsPanel .standard-process-main > :first-child,#productionRequirementsPanel .historical-mapping-row > :first-child {grid-column:1/-1;}
+}
+@media(max-width:480px){
+  .admin-completion .capacity-grid {grid-template-columns:minmax(0,1fr);}
+}

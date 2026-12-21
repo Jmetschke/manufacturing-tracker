@@ -1,0 +1,150 @@
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { once } = require('node:events');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const { startFixture } = require('./application-shell.cjs');
+
+(async () => {
+  const browser = await (process.env.BROWSER_ENGINE === 'webkit' ? webkit.launch() : chromium.launch({executablePath:process.env.CHROME_BIN}));
+  try {
+    for (const [location,mode] of [['IL','primary'],['NY','split'],['NY','single']]) {
+      const dir = await mkdtemp('/private/tmp/mt-admin-completion-');
+      const fixture = await startFixture(dir,location,mode,{permanent:false,legacyGenerated:true});
+      try {
+        const context = await browser.newContext({baseURL:fixture.baseURL,viewport:{width:390,height:850}});
+        assert.ok((await context.request.post('/access',{data:{code:'synthetic-stage1-admin'}})).ok());
+        const api = async path => {
+          const response = await context.request.get(path);
+          assert.ok(response.ok(),await response.text());
+          return response.json();
+        };
+        const catalog = await api('/admin/production-requirements');
+        const item = catalog.items.find(row=>row.name==='Daytime Focus Micro Pump');
+        const page = await context.newPage();
+        page.on('pageerror',error=>console.error(error.message));
+        await page.goto('/admin.html#section=productionRequirements');
+        await page.waitForLoadState('networkidle');
+        await page.evaluate(id=>showAdminTab('productionRequirements',{itemId:id}),item.id);
+        const workspace=page.locator('#productionRequirementsPanel');
+        await workspace.getByRole('button',{name:'Start Standardized Process Draft'}).click();
+        await workspace.locator('.standard-process-row').first().waitFor();
+        assert.equal(await workspace.locator('.standard-process-row').count(),6);
+        for(const row of await workspace.locator('.standard-process-row').all())assert.equal(await row.locator('select').first().inputValue(),'included');
+        await workspace.getByLabel('Standard batch quantity',{exact:true}).fill('250');
+        await workspace.getByLabel('Unit of measurement',{exact:true}).selectOption('piece');
+        await workspace.getByLabel('Cooking estimated person-hours',{exact:true}).fill('1.5');
+        await workspace.getByLabel('Sealed applicability',{exact:true}).selectOption('excluded');
+        const save = page.waitForResponse(response=>response.url().includes('/admin/production-requirements/versions/')&&response.url().endsWith('/approve')&&response.request().method()==='POST');
+        await workspace.getByRole('button',{name:'Save Draft',exact:true}).click();
+        assert.ok((await save).ok(),await (await save).text());
+        const versions=await api('/admin/production-requirements/items/'+item.id+'/versions');
+        const draft=await api('/admin/production-requirements/versions/'+versions.find(row=>row.status==='draft').id);
+        assert.equal(draft.requirements.find(row=>row.processKey==='cooking').approval.seconds,5400);
+        assert.equal(draft.requirements.find(row=>row.processKey==='sealed').disposition,'excluded');
+        assert.deepEqual(draft.review.errors,[]);
+        for(const width of [320,390,768,1024,1440]){
+          await page.setViewportSize({width,height:850});
+          assert.ok(await workspace.locator('.standard-process-row').first().evaluate(el=>el.getBoundingClientRect().width<=innerWidth));
+        }
+        await workspace.getByText('Review and publication',{exact:true}).click();
+        page.once('dialog',dialog=>dialog.accept());
+        const publication=page.waitForResponse(response=>response.url().endsWith('/publish')&&response.request().method()==='POST');
+        await workspace.getByRole('button',{name:'Publish Profile',exact:true}).click();
+        assert.ok((await publication).ok(),await (await publication).text());
+        await page.goto('/admin.html#section=batches');
+        const history=page.locator('#batchTrackerPanel');
+        await history.getByLabel('Product, batch ID or cook date').fill(item.name);
+        await history.getByRole('button',{name:'Search',exact:true}).click();
+        const card=history.locator('.batch-tracker-card').filter({hasText:item.name}).first();
+        await card.getByText('Edit completion and actual labor',{exact:true}).click();
+        const editor=card.locator('.admin-completion');
+        const complete=editor.getByRole('button',{name:'Complete All',exact:true});
+        await complete.waitFor();
+        page.once('dialog',dialog=>dialog.accept());
+        let response=page.waitForResponse(res=>res.url().endsWith('/reconcile-completion')&&res.request().method()==='POST');
+        await complete.click();
+        const completed=await response;assert.ok(completed.ok(),await completed.text());
+        const model=await completed.json(),batchId=model.batch.id;
+        assert.ok(model.batch.permanent);
+        const replay=await context.request.post(completed.url(),{data:completed.request().postDataJSON()});
+        assert.ok(replay.ok(),await replay.text());
+        const replayed=await replay.json();assert.equal(replayed.batch.id,batchId);assert.equal(replayed.checklistConfirmations.length,1);
+        assert.ok(model.batch.requirements.every(row=>row.status==='completed'));
+        assert.ok(model.batch.requirements.some(row=>row.name==='Legacy finishing'&&row.generated?.taskId===row.id));
+        assert.equal(model.progress.classification,'completed');
+        assert.ok((await api('/admin/incomplete-data-batches')).some(row=>row.id===batchId));
+        await card.getByText('Edit completion and actual labor',{exact:true}).click();
+        const reopenedEditor=card.locator('.admin-completion');
+        await reopenedEditor.getByRole('button',{name:'Reopen Batch',exact:true}).waitFor();
+        const cooking=reopenedEditor.locator('.capacity-grid').filter({has:page.getByLabel('Cooking complete',{exact:true})});
+        await cooking.getByText('Actual labor',{exact:true}).click();
+        await cooking.getByLabel('Combined person-hours').fill('2.5');
+        await reopenedEditor.getByText('Labor correction review',{exact:true}).click();
+        await reopenedEditor.getByLabel('Confirm combined employee person-hours, counted once across processes').check();
+        await reopenedEditor.getByLabel('Declared reviewing administrator').fill('Synthetic owner');
+        response=page.waitForResponse(res=>res.url().endsWith('/reconcile-completion')&&res.request().method()==='POST');
+        await reopenedEditor.getByRole('button',{name:'Save completion and labor',exact:true}).click();
+        const labor=await response;assert.ok(labor.ok(),await labor.text());
+        assert.equal((await labor.json()).checklistConfirmations.at(-1).laborEntries[0].seconds,9000);
+        await card.getByText('Edit completion and actual labor',{exact:true}).click();
+        await reopenedEditor.getByRole('button',{name:'Reopen Batch',exact:true}).waitFor();
+        await cooking.getByText('Actual labor',{exact:true}).click();
+        assert.equal(await cooking.getByLabel('Combined person-hours').inputValue(),'2.5');
+        await reopenedEditor.getByText('Review production output',{exact:true}).click();
+        await reopenedEditor.getByLabel('Confirmed output basis').fill('piece');
+        await reopenedEditor.getByLabel('Accepted output quantity').fill('240');
+        response=page.waitForResponse(res=>res.url().includes('/admin/production-output/')&&res.request().method()==='POST');
+        await reopenedEditor.getByRole('button',{name:'Save accepted output',exact:true}).click();
+        const quantity=await response;assert.ok(quantity.ok(),await quantity.text());
+        await card.getByText('Edit completion and actual labor',{exact:true}).click();
+        await reopenedEditor.getByRole('button',{name:'Reopen Batch',exact:true}).waitFor();
+        page.once('dialog',dialog=>dialog.accept());
+        response=page.waitForResponse(res=>res.url().endsWith('/reconcile-completion')&&res.request().method()==='POST');
+        await card.locator('.admin-completion').getByRole('button',{name:'Reopen Batch',exact:true}).click();
+        const reopened=await response;assert.ok(reopened.ok(),await reopened.text());
+        const reopenedModel=await reopened.json();
+        assert.ok(reopenedModel.batch.requirements.every(row=>row.status!=='completed'));
+        assert.equal(reopenedModel.progress.classification,'active');
+        assert.equal(reopenedModel.checklistConfirmations.length,3);
+        await page.goto('/admin.html#section=daily');
+        const active=page.locator('#dailyWorkingBatches .daily-working-batch').filter({hasText:item.name}).first();
+        await active.getByText('Edit completion and actual labor',{exact:true}).click();
+        const activeEditor=active.locator('.admin-completion');
+        await activeEditor.getByLabel('Cooking complete',{exact:true}).check();
+        response=page.waitForResponse(res=>res.url().endsWith('/reconcile-completion')&&res.request().method()==='POST');
+        await activeEditor.getByRole('button',{name:'Save completion and labor',exact:true}).click();
+        const individual=await response;assert.ok(individual.ok(),await individual.text());
+        assert.equal((await individual.json()).batch.requirements.find(row=>row.processKey==='cooking').status,'completed');
+        await page.goto('/admin.html#section=outstandingProduction&batchId='+batchId);
+        await page.getByText('Advanced Filters',{exact:true}).click();
+        await page.getByLabel('Work scope').selectOption('all');
+        await page.getByLabel('Product or permanent batch ID').fill(batchId);
+        await page.getByRole('button',{name:'Apply Work Filters'}).click();
+        const workboard=page.locator('#outstandingProductionPanel');
+        await workboard.getByRole('button',{name:'Manage Checklist',exact:true}).click();
+        const workEditor=workboard.locator('.admin-completion');
+        await workEditor.getByLabel('Cooking complete',{exact:true}).uncheck();
+        response=page.waitForResponse(res=>res.url().endsWith('/reconcile-completion')&&res.request().method()==='POST');
+        await workEditor.getByRole('button',{name:'Save completion and labor',exact:true}).click();
+        const undone=await response;assert.ok(undone.ok(),await undone.text());
+        assert.equal((await undone.json()).batch.requirements.find(row=>row.processKey==='cooking').status,'ready');
+
+        const day=model.batch.cookDate,legacyRoot='/admin/outstanding-production/batches/';
+        const original=await api(legacyRoot+encodeURIComponent('legacy:'+day+':hijnx:0')+'/admin-completion');
+        const initialized=await context.request.post(legacyRoot+encodeURIComponent(original.batch.id)+'/reconcile-completion',{data:{requestId:randomUUID(),calendarRevision:original.calendarRevision,initialize:true,entries:[]}});
+        assert.ok(initialized.ok(),await initialized.text());
+        const unmapped=await initialized.json();
+        const output=await context.request.post(legacyRoot+unmapped.batch.id+'/reconcile-completion',{data:{requestId:randomUUID(),calendarRevision:unmapped.calendarRevision,entries:[],reason:'Reviewed unmapped fixture quantity',legacyOutput:{unit:'piece',quantity:490}}});
+        assert.ok(output.ok(),await output.text());assert.equal((await output.json()).legacyOutput.quantity,490);
+        await context.close();
+        console.log(location,mode,'simplified draft and legacy completion/reopening passed');
+      } catch(error) {
+        console.error(fixture.getLog());throw error;
+      } finally {
+        const exited=once(fixture.child,'exit');fixture.child.kill();await exited;
+        await rm(dir,{recursive:true,force:true});
+      }
+    }
+  } finally { await browser.close(); }
+})().catch(error=>{console.error(error);process.exitCode=1;});

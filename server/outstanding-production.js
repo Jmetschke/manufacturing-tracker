@@ -1,7 +1,7 @@
 const workState=require('./production-work-state');
 const { randomUUID, createHash } = require('node:crypto');
-const { uuid,batches,generatedTasks } = require('./production-identity');
-const { date,fail,text } = require('./production-requirement-config');
+const { uuid,batches,generatedTasks,resolveParent } = require('./production-identity');
+const { date,fail,text,basis } = require('./production-requirement-config');
 const { centralDay,centralMidnight,nextDay } = require('./production-labor');
 const { KEYS } = require('./batch-checklist');
 const { calculateManufacturingProgress,measurementScope } = require('./manufacturing-progress');
@@ -93,8 +93,11 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     ]);
     const saved=retained.map(row=>({...row,...JSON.parse(row.snapshot_json)}));
     const savedByBatch=new Map(saved.map(row=>[row.batch_id,row]));
-    const receiptByTask=new Map();
-    for(const receipt of receipts) for(const task of receipt.tasks) receiptByTask.set(scopeKey(receipt.batchId,task.id),{receipt,task});
+    const receiptByTask=new Map(),legacyReceiptBatches=new Set();
+    for(const receipt of receipts){
+      if(receipt.legacy)legacyReceiptBatches.add(receipt.batchId);
+      for(const task of receipt.tasks)if(!task.identityOnly)receiptByTask.set(scopeKey(receipt.batchId,task.id),{receipt,task});
+    }
     const forecasts=await capacity.demandCatalog(saved);
     const dateNow=centralDay(clock());
     const byId=new Map(forecasts.map(row=>[row.id,row]));
@@ -149,7 +152,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
           (!prior.task.checklistKey || Boolean(entry.batch.checklist?.[prior.task.checklistKey])===(prior.task.completed!==false));
         const confirmed=receiptApplies?{status:prior.task.completed===false?'ready':'completed',
           source:prior.task.checklistKey?'reviewed checklist link':'sequence confirmation',
-          completedAt:prior.task.completed===false?null:prior.receipt.recordedAt,employeeId:prior.receipt.employeeId,
+          completedAt:prior.task.completed===false?null:prior.receipt.recordedAt,employeeId:prior.receipt.employeeId,reviewer:prior.receipt.reviewer||null,
           confirmation:prior.task.direct?'direct':'preceding'}:completion(audited,entry.batch.checklist,observations,id);
         const assigned=active.filter(row=>row.requirement_id===line.id);
         const measurement=measures(line,assigned,dateNow);
@@ -164,10 +167,15 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       });
       const applicableKeys=standardProcesses.keysFor(entry.batch);
       const checked=applicableKeys.filter(check=>entry.batch.checklist?.[check]).length;
-      const marked=Boolean(record || requirements.some(req=>req.review));
+      const legacyManaged=!plan&&legacyReceiptBatches.has(id);
+      const payload=legacyManaged&&!missingCalendar?parseCalendar(row.tasks):null;
+      const owners=payload?batches(payload):[];
+      const linkedTasks=payload?generatedTasks(payload).filter(({task})=>resolveParent(task,owners)?.key===entry.key):[];
+      const legacyDone=Boolean(payload&&checked===applicableKeys.length&&linkedTasks.every(({task})=>task.completedDates?.length)&&requirements.every(req=>terminal.has(req.status)&&!(req.review?.reworkSeconds>0)));
+      const marked=Boolean(record || requirements.some(req=>req.review)||legacyManaged);
       const tracked=Boolean(plan||forecast?.snapshotId || active.length || marked);
       const historical=!tracked && (row.schedule_date<dateNow || !permanent);
-      const closed=terminal.has(record?.status) || (requirements.length>0 && requirements.every(req=>terminal.has(req.status)&&!(req.review?.reworkSeconds>0)) && !forecast?.estimate?.pending?.length);
+      const closed=legacyDone||terminal.has(record?.status) || (!legacyManaged&&requirements.length>0 && requirements.every(req=>terminal.has(req.status)&&!(req.review?.reworkSeconds>0)) && !forecast?.estimate?.pending?.length);
       const priority=record?.priority ?? Number(entry.batch.priority || 2);
       items.set(id,{id,permanent,name:entry.name,itemId:plan?.itemId??forecast?.itemId ?? null,processPlan:plan??null,brand:entry.type,
         cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? null,
@@ -176,7 +184,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         approvedForecast:forecast?.stale||forecast?.estimate?.totalLaborSeconds==null?null:forecast.estimate.totalLaborSeconds/3600,
         status:record?.status || (historical?'unresolved':closed?'completed':'ready'),
         forecastStatus:!forecast?.estimate?'missing':forecast.stale?'stale':forecast.estimate.totalLaborSeconds==null?'incomplete':'complete',
-        pending:forecast?.estimate?.pending || [],historical,closed,priority,target:record?.target || null,review:record,
+        pending:forecast?.estimate?.pending || [],historical,closed,legacyDone,legacyManaged,priority,target:record?.target || null,review:record,
         generatedTaskIds:generatedTasks(parseCalendar(row.tasks)||{}).filter(({task})=>task.batch_id===id).map(({task})=>task.batch_task_id),
         checklist:{checked,total:applicableKeys.length,steps:entry.batch.checklist || {}},requirements,missingCalendar:Boolean(missingCalendar),
         warnings:[...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
@@ -259,7 +267,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const [items,calendar,facility]=await Promise.all([catalog(),calendarRows(),suppliedDashboard||capacity.dashboard(from,to)]);
     const relevant=items.filter(batch=>!batch.historical&&(!batch.closed||batch.cookDate>=from&&batch.cookDate<=to||batch.requirements.some(req=>req.review?.reworkSeconds>0||req.allocations.some(entry=>entry.work_date>=from&&entry.work_date<=to))));
     const progress=await progressSummaries(relevant);
-    const tasks=require('./production-capacity').legacyAllocations(calendar,parseCalendar,'0001-01-01','9999-12-31',()=>null);
+    const completedLegacyTasks=new Set(calendar.flatMap(day=>generatedTasks(parseCalendar(day.tasks)).filter(({task})=>!task.processKey&&task.completedDates?.length&&uuid(task.batch_task_id)).map(({task})=>task.batch_task_id)));
+    const tasks=require('./production-capacity').legacyAllocations(calendar,parseCalendar,'0001-01-01','9999-12-31',()=>null).filter(task=>!completedLegacyTasks.has(task.taskId));
     for(const day of calendar)for(const task of generatedTasks(parseCalendar(day.tasks)).map(entry=>entry.task)){
       if(task.processKey&&task.requirementId&&/^\d{4}-\d{2}-\d{2}$/.test(task.scheduleDate||'')&&!tasks.some(row=>row.taskId===task.batch_task_id)){
         tasks.push({date:task.scheduleDate,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,hours:0,unresolved:false,confirmedDate:task.generatedTaskPlanned===true&&Number(task.days||1)===1});
@@ -646,37 +655,89 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
   }
 
   const reconciliationQueues=new Map();
+  async function administrativeCompletion(id) {
+    const batch=(await catalog()).find(row=>row.id===id);
+    if(!batch||batch.duplicate||batch.missingCalendar)throw fail('Choose an existing calendar batch.',409);
+    const calendarRevision=await readChecklistRevision(batch.cookDate);
+    if(batch.processPlan){
+      const detail=await details(id);
+      if(calendarRevision!==await readChecklistRevision(batch.cookDate))throw fail('The checklist changed. Reload before editing.',409);
+      const names=new Map((await allSql('SELECT id,name FROM employee_choices')).map(row=>[row.id,row.name]));
+      for(const row of detail.batch.requirements)if(row.completion?.employeeId)row.completion.employeeName=names.get(row.completion.employeeId);
+      return {...detail,batch:{...detail.batch,requirements:detail.batch.requirements.filter(row=>row.processKey)},calendarRevision};
+    }
+    const calendar=await calendarRows(),day=calendar.find(row=>row.schedule_date===batch.cookDate);
+    if(!day)throw fail('The calendar day changed. Reload before editing.',409);
+    const payload=parseCalendar(day.tasks), owners=batches(payload);
+    if(calendarRevision!==await readChecklistRevision(batch.cookDate))throw fail('The checklist changed. Reload before editing.',409);
+    const owner=owners.find(row=>batch.permanent?row.batch.batch_id===id:row.type===batch.brand&&row.index===batch.number-1);
+    if(!owner)throw fail('Reload the calendar batch.',409);
+    const checklistConfirmations=batch.permanent?await confirmations.history(id):[];
+    const latest=new Map(),names=new Map((await allSql('SELECT id,name FROM employee_choices')).map(row=>[row.id,row.name]));
+    for(const receipt of checklistConfirmations)for(const task of receipt.tasks)if(!task.identityOnly)latest.set(task.id,{receipt,task});
+    const rows=standardProcesses.PROCESSES.map(process=>{
+      const linked=batch.requirements.find(row=>row.review?.checklistKey===process.key);
+      return {...linked,id:linked?.id||'milestone:'+process.key,name:process.name,processKey:process.key,
+        measurementScope:linked?.measurementScope||'legacy:'+process.key,status:owner.batch.checklist?.[process.key]?'completed':'ready'};
+    });
+    const taskCounts=new Map();
+    for(const day of calendar)for(const {task} of generatedTasks(parseCalendar(day.tasks)))if(task.batch_task_id)taskCounts.set(task.batch_task_id,(taskCounts.get(task.batch_task_id)||0)+1);
+    for(const {task,field,index} of generatedTasks(payload)){
+      if(resolveParent(task,owners)?.key!==owner.key)continue;
+      if(task.batch_task_id&&(!uuid(task.batch_task_id)||taskCounts.get(task.batch_task_id)!==1))throw fail('Generated task identity is conflicting. Review the calendar before editing.',409);
+      rows.push({id:task.batch_task_id||'generated:'+field+':'+index,name:task.text||'Manufacturing task',
+        measurementScope:'legacy-generated',status:task.completedDates?.length?'completed':'ready',
+        generated:{field,index,text:task.text,taskId:task.batch_task_id||null,previousCompletedDates:task.completedDates||[]}});
+    }
+    for(const req of batch.requirements)if(!rows.some(row=>row.id===req.id)&&!['cancelled','not_applicable','closed'].includes(req.status))rows.push(req);
+    for(const row of rows){
+      const prior=latest.get(row.id);
+      if(prior&&row.status==='completed'&&prior.task.completed!==false&&!prior.task.identityOnly)row.completion={completedAt:prior.receipt.recordedAt,employeeId:prior.receipt.employeeId,employeeName:names.get(prior.receipt.employeeId),reviewer:prior.receipt.reviewer};
+    }
+    const detail=batch.permanent?await details(id):{batch,actual:null,output:null,progress:{requirements:[]}};
+    let legacyOutputAllowed=false;
+    if(batch.permanent&&!detail.output){
+      try{detail.output=await evidence.output(id);}
+      catch(error){legacyOutputAllowed=error.status===404;if(!legacyOutputAllowed)detail.evidenceWarning='Production output is temporarily unavailable.';}
+    }
+    if(batch.permanent&&!detail.actual&&detail.output?.batch?.item_id)detail.actual=await labor.batchActual(id,detail.output.batch.item_id).catch(()=>null);
+    const legacyOutput=checklistConfirmations.filter(receipt=>receipt.legacyOutput).at(-1)?.legacyOutput??null;
+    return {...detail,batch:{...batch,requirements:rows},calendarRevision,checklistConfirmations,legacyOutput,legacyOutputAllowed,
+      legacyLocator:batch.permanent?null:{batchType:owner.type,batchIndex:owner.index,item:owner.name}};
+  }
+
   async function reconcileCompletion(id,body){
     const pending=(reconciliationQueues.get(id)||Promise.resolve()).then(()=>reconcileCompletionOnce(id,body));
     const settled=pending.catch(()=>{});reconciliationQueues.set(id,settled);
     try{return await pending;}finally{if(reconciliationQueues.get(id)===settled)reconciliationQueues.delete(id);}
   }
   async function reconcileCompletionOnce(id,body) {
-    if(!uuid(body.requestId)||!text(body.reviewer,200)||body.measurementBasis!=='person-hours'||!Array.isArray(body.entries))throw fail('Confirm person-hours and enter the reviewing administrator.');
+    if(!uuid(body.requestId)||!Array.isArray(body.entries))throw fail('Choose checklist entries.');
+    const hasLabor=body.entries.some(entry=>entry.hours!=null||entry.mode==='clear');
+    if(hasLabor&&(!text(body.reviewer,200)||body.measurementBasis!=='person-hours'))throw fail('Confirm person-hours and enter the reviewing administrator.');
     const key=digest([id,body]);
     const replay=await confirmations.get(body.requestId);
-    if(replay){if(replay.digest!==key)throw fail('Request ID already used.',409);return details(id);}
-    const detail=await details(id),batch=detail.batch;
+    if(replay){if(replay.digest!==key)throw fail('Request ID already used.',409);return administrativeCompletion(replay.batchId);}
+    const detail=await administrativeCompletion(id),batch=detail.batch;
     const revision=await readChecklistRevision(batch.cookDate);
-    if(!batch.processPlan||batch.duplicate||batch.missingCalendar||revision!==body.calendarRevision){
+    if(batch.duplicate||batch.missingCalendar||revision!==body.calendarRevision||detail.calendarRevision!==revision){
       const committed=await confirmations.get(body.requestId);
       if(committed?.digest===key&&committed.batchId===id)return details(id);
-      throw fail('Reload the current standardized batch before editing.',409);
+      throw fail('Reload the current batch before editing.',409);
     }
-    await rescheduleGuard(id);
+    if(batch.permanent)await rescheduleGuard(id);
     const sessions=await allSql('SELECT * FROM production_labor_sessions WHERE batch_id=? ORDER BY id',[id]);
     const sessionFingerprint=digest(sessions);
     const current=new Map();
     for(const receipt of detail.checklistConfirmations)for(const entry of receipt.laborEntries||[])current.set(entry.id,entry);
     const tasks=[],laborEntries=[],seen=new Set();
     for(const entry of body.entries){
-      const line=batch.requirements.find(row=>row.id===entry.id&&row.processKey);
-      if(!line||seen.has(entry.id)||typeof entry.completed!=='boolean')throw fail('Choose distinct applicable processes.');
+      const line=batch.requirements.find(row=>row.id===entry.id);
+      if(!line||['cancelled','closed','not_applicable'].includes(line.status)||seen.has(entry.id)||typeof entry.completed!=='boolean')throw fail('Choose distinct applicable processes.');
       seen.add(entry.id);
       if(entry.completed&&line.status!=='completed'&&line.processKey==='finalCountEnteredMetrc'&&body.metrcConfirmed!==true)throw fail('Explicitly confirm Final Count in METRC.');
       if(entry.completed!==(line.status==='completed')){
-        if(!entry.completed&&!text(body.reason,1000))throw fail('Enter a reason for reopening.');
-        tasks.push({id:line.id,name:line.name,scope:line.measurementScope,checklistKey:line.processKey,completed:entry.completed,direct:true});
+        tasks.push({id:line.id,name:line.name,scope:line.measurementScope,checklistKey:line.processKey||line.review?.checklistKey,generated:line.generated,completed:entry.completed,direct:true});
       }
       const prior=current.get(line.id);
       if(entry.mode==='clear'){
@@ -702,17 +763,39 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       for(const dependency of line.review?.dependencies||[]){
         const previous=batch.requirements.find(row=>row.id===dependency.id);
         if(!previous||changes.get(previous.id)===false||(previous.status!=='completed'&&changes.get(previous.id)!==true))throw fail('Complete the prerequisite process first.');
-        if(dependency.waitHours>0&&(!previous.completion?.completedAt||Date.parse(previous.completion.completedAt)+dependency.waitHours*3600000>clock().getTime()))throw fail('A required process waiting period has not elapsed.');
+        if(dependency.waitHours>0&&(!previous.completion?.completedAt||Date.parse(previous.completion.completedAt)+dependency.waitHours*3600000>clock().getTime())&&body.confirmedHistoricalWaits!==true)throw fail('Confirm that the required historical waiting period actually elapsed.');
       }
     }
-    if(!tasks.length&&!laborEntries.length)throw fail('Choose a completion or labor adjustment.');
+    let legacyOutput=null;
+    if(body.legacyOutput!=null){
+      if(batch.processPlan||!batch.permanent||(!detail.legacyOutputAllowed&&!detail.legacyOutput))throw fail('Use the normal production output record for this batch.');
+      const value=body.legacyOutput,unit=basis({unit:value.unit,confirmed:true});
+      if(!unit.confirmed||typeof value.quantity!=='number'||!Number.isFinite(value.quantity)||value.quantity<0||value.quantity>1e12||!text(body.reason,1000))throw fail('Enter a confirmed actual quantity, measurement unit and review reason.');
+      legacyOutput={quantity:value.quantity,unit:unit.unit,reason:text(body.reason,1000),previous:detail.legacyOutput?{quantity:detail.legacyOutput.quantity,unit:detail.legacyOutput.unit}:null};
+    }
+    if(!tasks.length&&!laborEntries.length&&!legacyOutput&&!(body.initialize===true&&!batch.permanent))throw fail('Choose a completion or labor adjustment.');
+    const batchId=batch.permanent?id:randomUUID();
+    for(const task of tasks)if(task.generated&&!task.generated.taskId){
+      const oldId=task.id;task.id=randomUUID();task.generated.taskId=task.id;
+      for(const entry of laborEntries)if(entry.id===oldId)entry.id=task.id;
+    }
+    // A labor-only correction also establishes the exact generated task identity.
+    for(const entry of laborEntries){
+      const line=batch.requirements.find(row=>row.id===entry.id);
+      if(line?.generated&&!line.generated.taskId){entry.id=randomUUID();tasks.push({id:entry.id,name:line.name,scope:line.measurementScope,generated:{...line.generated,taskId:entry.id},completed:line.status==='completed',identityOnly:true});}
+    }
+    if(!batch.permanent)for(const line of batch.requirements.filter(row=>row.generated)){
+      if(tasks.some(task=>task.generated?.field===line.generated.field&&task.generated?.index===line.generated.index))continue;
+      const taskId=line.generated.taskId||randomUUID();
+      tasks.push({id:taskId,name:line.name,scope:line.measurementScope,generated:{...line.generated,taskId},completed:line.status==='completed',identityOnly:true});
+    }
     try{
-      await saveConfirmation({operationId:body.requestId,digest:key,batchId:id,cookDate:batch.cookDate,profileVersionId:batch.profileVersionId,snapshotId:batch.snapshotId,employeeId:null,actor:'administrator',reviewer:text(body.reviewer,200),reason:text(body.reason,1000),recordedAt:clock().toISOString(),tasks,laborEntries},revision);
+      await saveConfirmation({operationId:body.requestId,digest:key,batchId,cookDate:batch.cookDate,legacyLocator:detail.legacyLocator,legacy:!batch.processPlan,confirmedHistoricalWaits:body.confirmedHistoricalWaits===true,profileVersionId:batch.profileVersionId,snapshotId:batch.snapshotId,employeeId:null,actor:'administrator',reviewer:text(body.reviewer,200)||'Administrator',reason:text(body.reason,1000)||'Administrative checklist update',recordedAt:clock().toISOString(),tasks,laborEntries,...(legacyOutput?{legacyOutput}:{})},revision);
     }catch(error){
       const committed=await confirmations.get(body.requestId).catch(()=>null);
-      if(committed?.digest!==key||committed.batchId!==id)throw error;
+      if(committed?.digest!==key||committed.batchId!==batchId)throw error;
     }
-    return details(id);
+    return administrativeCompletion(batchId);
   }
 
   async function saveEmployeeProgress(id,body,admin=false) {
@@ -896,7 +979,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const results=[];
     for(const batch of await catalog()){
       if(!batch.processPlan){
-        if(!batch.checklist.total||batch.checklist.checked!==batch.checklist.total)continue;
+        if(!batch.checklist.total||batch.checklist.checked!==batch.checklist.total||(batch.legacyManaged&&!batch.legacyDone))continue;
         let reason='legacy_scope_requires_review';
         if(batch.permanent&&batch.snapshotId&&batch.itemId){
           const detail=await details(batch.id,{skipPreview:true});
@@ -951,6 +1034,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       }
       return {...data,future:selections};
     }));
+    app.get(root+'/batches/:id/admin-completion',wrap(true,req=>administrativeCompletion(req.params.id)));
     app.post(root+'/batches/:id/reconcile-completion',wrap(true,req=>reconcileCompletion(req.params.id,req.body||{})));
     app.post(root+'/batches/:id/review',wrap(true,req=>saveReview(req.params.id,req.body || {})));
     app.post(root+'/allocations/preview',wrap(true,req=>allocationPreview(req.body || {})));

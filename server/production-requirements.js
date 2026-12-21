@@ -221,8 +221,10 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
         const earlier=versions.find(processes.standard);
         const previous=earlier||versions[0];
         settings={...defaults,...previous?.config,standardized:true,effectiveDate:null,processConfirmed:false,processReview:''};
-        requirements=processes.PROCESSES.map(def=>earlier?.requirements.find(row=>row.processKey===def.key)||{
-          ...config.normalizeRequirement({id:randomUUID(),processKey:def.key,name:def.name,phase:def.phase,designation:'required',disposition:'suggested'}),provenance:['Standard production process'],approval:null});
+        requirements=processes.PROCESSES.map((def,index)=>earlier?.requirements.find(row=>row.processKey===def.key)||{
+          ...config.normalizeRequirement({id:randomUUID(),processKey:def.key,name:def.name,phase:def.phase,designation:'required',disposition:'included',
+            processDependencies:body.simpleDefaults===true&&index?[{key:processes.PROCESSES[index-1].key,waitHours:0}]:[],labor:{method:'fixed-batch',waitingSeconds:0},
+            rateState:'unresolved',unresolvedReason:'Labor estimate not yet available.'}),provenance:['Standard production process'],approval:null});
       }else if (source) {
         if(cross&&processes.standard(source))throw fail('Create a separate standardized draft for this product.');
         settings = !cross ? { ...source.config, effectiveDate: null } : { ...defaults,
@@ -611,6 +613,12 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     route('post', '/items/:item/versions', req => create(Number(req.params.item), req.body || {}));
     route('get', '/versions/:version', async req => response(await find(req.params.version), await groupingIssue()));
     route('get', '/versions/:version/audit', req => audit(req.params.version));
+    route('get','/versions/:version/configuration-preview',async req=>{
+      const version=await find(req.params.version);
+      const issue=await groupingIssue();
+      const resolved=planningRates?.resolveVersion(version,await planningRates.context(),version.config.batchQuantity)||version;
+      return forecast.estimateBatch(resolved,version.config.batchQuantity,[],{},issue,[]);
+    });
     route('put', '/versions/:version', req => save(req.params.version, req.body || {}));
     route('post', '/versions/:version/approve', req => approve(req.params.version, req.body || {}));
     route('post', '/versions/:version/publish', req => publish(req.params.version, req.body || {}));

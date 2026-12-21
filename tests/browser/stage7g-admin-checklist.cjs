@@ -1,13 +1,13 @@
 const assert=require('node:assert/strict');
 const {once}=require('node:events');
 const {mkdtemp,rm}=require('node:fs/promises');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const {startFixture,configureChecklist}=require('./application-shell.cjs');
 
 const batch='64e690e0-64fc-4d51-9545-cda522edd7f8';
 const modes=[['IL','primary'],['NY','split'],['NY','single']];
 (async()=>{
-  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
+  const browser=await (process.env.BROWSER_ENGINE==='webkit'?webkit.launch():chromium.launch({executablePath:process.env.CHROME_BIN}));
   try {
     for(const [location,authority] of modes) {
       const dir=await mkdtemp('/private/tmp/mt-7g-admin-checklist-');
@@ -30,7 +30,8 @@ const modes=[['IL','primary'],['NY','split'],['NY','single']];
         await page.getByRole('button',{name:'Apply Work Filters'}).click();
         const panel=page.locator('#outstandingProductionPanel');
         await panel.getByRole('button',{name:'Manage Checklist',exact:true}).click();
-        const checklist=panel.locator('[data-admin-production-checklist]');
+        const checklist=panel.locator('[data-admin-production-checklist]:not(.admin-completion)');
+        if(!await checklist.evaluate(el=>el.open))await checklist.locator(':scope > summary').click();
         await checklist.getByLabel('Confirmation employee').selectOption(String(initial.people[0].id));
         await checklist.getByText(/Later work.*Pending/).click();
         await checklist.getByText('Confirm Requirement Complete',{exact:true}).last().click();
@@ -40,8 +41,9 @@ const modes=[['IL','primary'],['NY','split'],['NY','single']];
         await checklist.getByText('Mark All Complete',{exact:true}).click();
         const dialog=page.getByRole('dialog');
         assert.equal(await dialog.getByText('Optional work',{exact:true}).count(),0);
+        const saved=page.waitForResponse(response=>response.url().endsWith(route)&&response.request().method()==='POST');
         await dialog.getByText('Confirm All Required Tasks',{exact:true}).click();
-        await checklist.getByText(/Later work.*Completed/).waitFor();
+        assert.ok((await saved).ok());
         const model=await (await context.request.get(route)).json();
         assert.equal(model.audit.length,1);
         assert.equal(model.audit[0].actor,'administrator');
