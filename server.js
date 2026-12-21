@@ -31,7 +31,7 @@ const checklistConfirmations = require("./server/checklist-confirmations")({
 });
 const calendarStore = createCalendarStore({ database: calendarDb,
   mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql,
-  withTransaction, commitReceipt:checklistConfirmations.commit,
+  withTransaction, commitReceipt:checklistConfirmations.commit,commitTransition:(...args)=>productionProcessTransition.commit(...args),
   onCommit: async (previous,saved,actor,tx)=>{
     if (!actor?.receipt) await outstandingProduction.observeChecklist(previous,saved,actor,tx);
     await sharedSchedule?.enqueue(previous,saved,tx);
@@ -1986,11 +1986,21 @@ const productionReadiness = require("./server/production-readiness")({
 const planningRates = require('./server/production-planning-rates').createPlanningRates({
   location:db.deploymentIdentity?.code,review:{view:tx=>productionRateReview.view(tx)}
 });
+const historicalMapping=require('./server/production-historical-mapping').createHistoricalMapping({
+  location:db.deploymentIdentity?.code,allSql,getSql,runSql,withTransaction,findProfile:(id,tx)=>productionRequirements.find(id,tx),requireAdmin:requireAdminAccessRoute
+});
 const productionRequirements = require("./server/production-requirements")({
-  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates
+  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates,historicalMapping,
+  protectMapped:async(itemId,requirementId,tx)=>{
+    if(!db.deploymentIdentity?.code)return;
+    const {local}=await productionRateExchange.reviewContext(tx);
+    const record=local.internal.get(require('./server/production-rate-catalog').key(db.deploymentIdentity?.code,'requirement',[itemId,requirementId]));
+    if(record&&await productionRateReview.activeReplacement(record,tx))throw Object.assign(new Error('Restore the individually approved remote replacement before changing the mapped estimate.'),{status:409});
+  }
 });
 productionReadiness.register(app);
 productionRequirements.register(app);
+historicalMapping.register(app);
 const productionForecastSnapshots = require("./server/production-forecast-snapshots")({
   runSql, getSql, allSql, withTransaction, labor: productionLabor, requirements: productionRequirements,
   requireAdmin: requireAdminAccessRoute
@@ -2047,9 +2057,10 @@ const outstandingProduction = require("./server/outstanding-production")({
   }
 });
 outstandingProduction.register(app);
-require('./server/production-process-transition')({calendarStore,calendarRows:()=>getAllScheduleRows(calendarDb),parse:parseSchedulePayloadForCleanup,
-  profiles:{...productionRequirements,matchesProduct:(label,name)=>label===name||productionBatchItemAliases[label]===name},allSql,capacity:productionCapacity,
-  requireAdmin:requireAdminAccessRoute}).register(app);
+const productionProcessTransition=require('./server/production-process-transition')({calendarStore,calendarRows:()=>getAllScheduleRows(calendarDb),parse:parseSchedulePayloadForCleanup,
+  profiles:{...productionRequirements,matchesProduct:(label,name)=>label===name||productionBatchItemAliases[label]===name},allSql,runSql,getSql,calendarDatabase:calendarDb,location:db.deploymentIdentity?.code,capacity:productionCapacity,
+  requireAdmin:requireAdminAccessRoute});
+productionProcessTransition.register(app);
 
 const productionRateExchange = require("./server/production-rate-exchange").createProductionRateExchange({
   location:db.deploymentIdentity?.code,env:process.env,allSql,getSql,runSql,withTransaction,
@@ -2421,6 +2432,8 @@ async function initializeDatabase() {
   await productionLabor.initialize();
   await productionEvidence.initialize();
   await productionRequirements.initialize();
+  await historicalMapping.initialize();
+  await productionProcessTransition.initialize();
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
   await outstandingProduction.initialize();

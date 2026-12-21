@@ -99,10 +99,10 @@ function createRateReview({location,allSql,getSql,runSql,withTransaction,exchang
     const mapping=context.mappings.find(row=>row.localKey===localKey&&compatibleRates(row.identity,identity));
     const record=context.local.internal.get(localKey);
     let effective=local;
-    if(record?.requirement&&local?.source===SOURCE.manual&&local.origin===location&&rateState(local)==='available'&&compatibleRates(local.identity,identity)){
+    if(record?.requirement&&[SOURCE.manual,SOURCE.mapped].includes(local?.source)&&local.origin===location&&rateState(local)==='available'&&compatibleRates(local.identity,identity)){
       const pin=await activeReplacement(record);
       const original=rateFromApproval(record.requirement.approval,identity,location);
-      if(pin&&compatibleRates(pin.evidence.effective.identity,identity)&&original.source===SOURCE.manual&&rateState(original)==='available'&&local.value===original.value)effective=pin.evidence.effective;
+      if(pin&&compatibleRates(pin.evidence.effective.identity,identity)&&original.source===local.source&&rateState(original)==='available'&&local.value===original.value)effective=pin.evidence.effective;
     }
     return resolveRate({location,identity,local:effective,remote:mapping?chooseRemote(context.rates,identity,mapping.measurementEligible):null,
       confirmedMatch:Boolean(mapping)});

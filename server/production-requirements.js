@@ -14,7 +14,7 @@ const profileQuery = `SELECT v.*, CASE WHEN EXISTS (
   SELECT 1 FROM production_profile_events e WHERE e.version_id = v.id AND e.action = 'archive'
 ) THEN 'archived' ELSE v.status END AS visible_status FROM production_profile_versions v`;
 
-module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, planningRates, clock = () => new Date() }) {
+module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, planningRates,historicalMapping,protectMapped=async()=>{}, clock = () => new Date() }) {
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_profiles (
       id TEXT PRIMARY KEY, item_id INTEGER NOT NULL UNIQUE, created_at TEXT NOT NULL
@@ -462,7 +462,10 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       }
     }
     let candidate;
-    if (body.source === 'manual') {
+    if(body.source==='mapped'){
+      if(!historicalMapping||initial.labor.method!=='fixed-batch'||!initial.processKey)throw fail('Choose a standardized fixed-batch process for mapped historical labor.');
+      candidate=await historicalMapping.approval(before,initial,body);
+    }else if (body.source === 'manual') {
       if (body.estimate !== true) throw fail('Explicitly designate the manual value as an estimate.');
       candidate = { source: 'manual', seconds: amount(body.seconds), eligibility: 'Administrator estimate', warnings: [],
         name: 'Manual estimate', sample: null, from: null, to: null };
@@ -482,10 +485,14 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       expectDraft(version, body.revision);
       const req = version.requirements.find(row => row.id === initial.id);
       const previous = req.approval;
+      if(body.source==='mapped'){
+        await protectMapped(version.item_id,req.id,tx);
+        candidate=await historicalMapping.approval(version,req,body,tx);
+      }
       req.approval = { ...candidate, warnings, acknowledgment, reason, approvedAt: now, actor: 'admin',
         itemId: version.item_id, taskId: req.taskId, timingTaskId: req.timingTaskId,
         basis: variable ? req.timingBasis.unit : null, mode: variable ? 'seconds-per-unit' : req.labor.method,
-        estimate: candidate.source === 'manual', versionId, profileVersion: version.version, revision: version.revision + 1 };
+        estimate: ['manual','mapped'].includes(candidate.source), versionId, profileVersion: version.version, revision: version.revision + 1 };
       req.rateState = 'pending';
       req.unresolvedReason = '';
       return { version: await saveVersion(version, tx, now), reason,
@@ -505,6 +512,11 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
         if(prior.some(row=>JSON.parse(row.config_json).standardized))throw fail('Publish a standardized process version for this product.');
       }
       const summary = config.review(version, true);
+      if(historicalMapping)for(const req of version.requirements.filter(row=>row.disposition==='included'&&row.approval?.source==='mapped')){
+        // Publishing a new version must review the same approved mapping evidence.
+        const preview=await historicalMapping.processPreview(version,req.id,version.config.batchQuantity,tx);
+        if(preview.totalSeconds!==req.approval.seconds||JSON.stringify(preview.components.map(row=>[row.mappingId,row.mappingRevision,row.sample.evidenceRevision]))!==JSON.stringify(req.approval.components.map(row=>[row.mappingId,row.mappingRevision,row.sample.evidenceRevision])))throw fail('Mapped evidence changed since approval. Reapprove the process estimate before publication.',409);
+      }
       if (summary.errors.length) throw Object.assign(fail('Resolve the publication validation issues.'), { issues: summary.errors });
       const item = await getSql('SELECT id,name FROM items WHERE id = ?', [version.item_id], tx);
       if (!item || nonproduction.has(normalized(item.name))) throw fail('The product is no longer available for manufacturing.');

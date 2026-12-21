@@ -252,7 +252,7 @@ window.ProductionRequirements = (() => {
       identity.append(controls, copyPanel());
     }
     if (version) renderVersion();
-    if(version?.config.standardized&&version.status==='published')workspace.append(transitionPanel(version));
+    if(version?.config.standardized){window.ProductionHistoricalMapping?.mount(workspace,version,refresh);if(version.status==='published')workspace.append(transitionPanel(version));}
   }
   function transitionPanel(profile){
     const box=node('details'),content=node('div'),result=node('div');box.append(node('summary','Review Active Batch Transition'),content,result);
@@ -612,6 +612,7 @@ window.ProductionRequirements = (() => {
       'Estimated labor · ' + (value.laborSeconds == null ? 'Unresolved' : number(value.laborSeconds) + ' seconds · ' + number(value.personHours) + ' person-hours'),
       'Waiting time · ' + number(value.waitingSeconds) + (value.waitingSeconds == null ? '' : ' seconds'),
       ...value.packagingMaterials.map(material => material.name + ' · ' + unit(material.quantity,material.basis)),
+      ...(value.mappedContributions||[]).map(component=>component.taskName+' · '+number(component.quantity)+' '+component.timingBasis.unit+' · '+number(component.seconds)+' person-seconds'),
       ...value.issues
     ];
     return list(rows);
@@ -653,7 +654,7 @@ window.ProductionRequirements = (() => {
     const section = node('div');
     section.append(node('p',value.totalLaborSeconds == null ? 'Batch labor is unresolved. Known labor subtotal · ' + hours(value.knownLaborSeconds)
       : 'Estimated batch labor · ' + hours(value.totalLaborSeconds)));
-    if (value.phaseTotals.length) section.append(list(value.phaseTotals.map(row => row.phase + ' · ' +
+    if ((value.processTotals||value.phaseTotals).length) section.append(list((value.processTotals||value.phaseTotals).map(row => row.phase + ' · ' +
       (row.totalLaborSeconds == null ? 'Incomplete · Known subtotal ' + hours(row.knownLaborSeconds) : hours(row.totalLaborSeconds)))));
     if (value.warnings.length) section.append(list(value.warnings));
     for (const row of value.rows) section.append(node('h5',row.name),estimateDetails(row));

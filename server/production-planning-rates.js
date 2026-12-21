@@ -8,15 +8,16 @@ function sourceLabel(rate){
   if(rate.source===SOURCE.acceptedRemote)return 'Approved '+rate.origin+' replacement';
   if(remoteSources.has(rate.source))return 'Borrowed from '+rate.origin;
   if(rate.source===SOURCE.manual)return 'Local manual';
+  if(rate.source===SOURCE.mapped)return 'Mapped Historical Estimate';
   if(rate.source===SOURCE.imported)return 'Imported reference';
   return 'Local measured';
 }
 function localProvenance(approval,location){
   if(!approval)return null;
-  const source={manual:SOURCE.manual,exact:SOURCE.historical,family:SOURCE.historical,'task-wide':SOURCE.historical,imported:SOURCE.imported}[approval.source];
+  const source={manual:SOURCE.manual,mapped:SOURCE.mapped,exact:SOURCE.historical,family:SOURCE.historical,'task-wide':SOURCE.historical,imported:SOURCE.imported}[approval.source];
   if(!source||!Number.isFinite(approval.seconds)||approval.seconds<=0)return null;
   const rate={source,origin:location,value:approval.seconds,calculatedAt:approval.approvedAt??null,sample:approval.sample??null};
-  return {...rate,label:sourceLabel(rate)};
+  return {...rate,label:sourceLabel(rate),...(source===SOURCE.mapped?{evidenceRevision:approval.evidenceRevision,components:approval.components}: {})};
 }
 function createPlanningRates({location,review}){
   async function context(tx){

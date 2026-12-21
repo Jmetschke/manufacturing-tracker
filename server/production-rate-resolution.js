@@ -4,13 +4,14 @@ const SOURCE = Object.freeze({
   historical: 'local_historical_task',
   completed: 'local_completed_batch',
   manual: 'local_manual',
+  mapped: 'mapped_historical_estimate',
   imported: 'imported_ghost',
   remoteManual: 'remote_manual_fallback',
   remoteMeasured: 'remote_measured_fallback',
   acceptedRemote: 'accepted_remote_replacement'
 });
 const locations = new Set(['IL', 'NY']);
-const localSources = new Set([SOURCE.historical, SOURCE.completed, SOURCE.manual, SOURCE.imported]);
+const localSources = new Set([SOURCE.historical, SOURCE.completed, SOURCE.manual, SOURCE.mapped, SOURCE.imported]);
 const positive = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
 const label = value => typeof value === 'string' && value.trim().length > 0 && value === value.trim();
 const sharedKey = value => label(value) && !/^\d+$/.test(value);
@@ -57,7 +58,7 @@ function measuredEvidence(rate) {
 // promoted to completed-batch evidence merely because an administrator approved it.
 function rateFromApproval(approval, identity, location) {
   if (!approval) return { state: 'missing' };
-  const source = { manual: SOURCE.manual, exact: SOURCE.historical, family: SOURCE.historical,
+  const source = { manual: SOURCE.manual, mapped:SOURCE.mapped, exact: SOURCE.historical, family: SOURCE.historical,
     'task-wide': SOURCE.historical, imported: SOURCE.imported }[approval.source];
   const compatible = identity?.basis === 'per-unit'
     ? approval.mode === 'seconds-per-unit' && approval.basis === identity.unit
@@ -66,6 +67,7 @@ function rateFromApproval(approval, identity, location) {
   return { source, origin: location, identity, value: approval.seconds,
     state: source && compatible && positive(approval.seconds) ? 'available' : 'invalid',
     approvedAt: approval.approvedAt, originalSource: approval.source,
+    ...(source===SOURCE.mapped?{evidenceRevision:approval.evidenceRevision,components:approval.components}:{}),
     sample: approval.sample ? { ...approval.sample, personSeconds: approval.sample.seconds ?? null } : null };
 }
 
@@ -92,14 +94,14 @@ function resolveRate({ location, identity, local = null, remote = null, confirme
   const localState = suppliedState === 'available' && !localValid && !pinned ? 'invalid' : suppliedState;
   const peer = location === 'IL' ? 'NY' : 'IL';
   const eligible = confirmedMatch === true && eligibleOrigin(remote, peer, identity);
-  const proposal = localState === 'available' && (local.source === SOURCE.manual || pinned) &&
+  const proposal = localState === 'available' && (local.source === SOURCE.manual || local.source===SOURCE.mapped || pinned) &&
     eligible && measuredEvidence(remote) && (!pinned || local.evidenceRevision !== remote.evidenceRevision)
     ? { current: { ...local }, proposed: { ...remote }, evidenceRevision: remote.evidenceRevision } : null;
 
   if (['available', 'excluded', 'zero'].includes(localState)) return { state: localState, localState, rate: local, proposal };
   // An invalid intentional manual configuration is retained for review. Invalid
   // observational data may fall back, with the original state still visible.
-  if (eligible && !(localState === 'invalid' && (local?.source === SOURCE.manual || local?.source === SOURCE.acceptedRemote))) {
+  if (eligible && !(localState === 'invalid' && (local?.source === SOURCE.manual || local?.source===SOURCE.mapped || local?.source === SOURCE.acceptedRemote))) {
     return { state: 'available', localState, rate: { ...remote, originSource: remote.source,
       source: remote.source === SOURCE.manual ? SOURCE.remoteManual : SOURCE.remoteMeasured }, proposal: null };
   }

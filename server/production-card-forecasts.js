@@ -23,7 +23,7 @@ function summarizeWorkload(cards) {
 
 function compact(estimate) {
   return { totalLaborSeconds:estimate.totalLaborSeconds,knownLaborSeconds:estimate.knownLaborSeconds,
-    version:estimate.version,phaseTotals:estimate.phaseTotals,unresolved:estimate.unresolved };
+    version:estimate.version,phaseTotals:estimate.phaseTotals,...(estimate.processTotals?{processTotals:estimate.processTotals}:{}),unresolved:estimate.unresolved };
 }
 
 module.exports = function createCardForecasts({ allSql, calendarRange, parseCalendar, batchAliases, snapshots, requirements,

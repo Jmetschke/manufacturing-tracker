@@ -316,3 +316,24 @@ test('planning consumers use one reviewed origin in both directions, retain loca
     assert.equal(estimateBatch(planner.resolveVersion(version,await planner.context(),100),100,[]).totalLaborSeconds,null);
   }
 });
+
+test('mapped historical estimates offer individual remote replacement review and preserve accepted evidence',async t=>{
+  const il=store('IL'),ny=store('NY'),a=await endpoint(),b=await endpoint(),clock=()=>new Date(when);
+  t.after(()=>{il.db.close();ny.db.close();a.server.close();b.server.close();});
+  for(const [site,data] of [['IL',il],['NY',ny]]){
+    const req={...data.req,processKey:'packaging',processDependencies:[],schedulingNote:'',taskId:null,timingTaskId:null,labor:{method:'fixed-batch'},
+      approval:{...data.req.approval,source:site==='IL'?'mapped':'manual',mode:'fixed-batch',basis:null,seconds:400,evidenceRevision:'mapping-v1'}};
+    data.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify([req]));
+  }
+  const left=await service(a,b,'IL',il,clock),right=await service(b,a,'NY',ny,clock);
+  for(const host of [a,b])await call(host,'/refresh',{kind:'catalog'});
+  for(const host of [a,b])for(const kind of ['product','requirement'])await call(host,'/review',decision(await call(host,''),kind));
+  assert.equal((await left.exportRates()).rates.some(row=>row.source===SOURCE.mapped),false);
+  await call(a,'/refresh',{kind:'rates'});
+  let row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.mapped);assert.equal(row.effective.value,400);
+  assert.equal(row.proposal.proposed.value,300);
+  await reviewCall(a,'/decision',reviewDecision(row,'accept'));row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.acceptedRemote);
+  ny.outstanding.seconds=250;await call(a,'/refresh',{kind:'rates'});row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,300);assert.equal(row.proposal.proposed.value,250);
+  await reviewCall(a,'/decision',reviewDecision(row,'restore'));row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.mapped);assert.equal(row.effective.value,400);
+  assert.ok((await right.exportRates()).rates.some(row=>row.source===SOURCE.manual));
+});

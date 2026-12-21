@@ -74,13 +74,19 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
   const values = quantities(profile, requirement, quantity);
   const { approval, labor } = requirement;
   const issues = [...values.quantityIssues];
-  let laborSeconds = null;
+  let laborSeconds = null,mappedContributions=null;
   if (operationalIssue) {
     values.laborQuantity = null;
     values.laborBasis = null;
     issues.push(operationalIssue);
   } else if (!approval || !Number.isFinite(approval.seconds) || approval.seconds <= 0) {
     issues.push('No approved rate or fixed labor estimate.');
+  } else if(approval.source==='mapped'){
+    try{
+      const mapped=require('./production-historical-mapping').mappedLabor(approval,quantity,profile.batchBasis);
+      if(mapped){laborSeconds=mapped.seconds;mappedContributions=mapped.contributions;values.laborQuantity=1;values.laborBasis='batch';}
+      else issues.push('Mapped historical labor quantity is unresolved.');
+    }catch(error){issues.push(error.message);}
   } else if (variable(labor.method)) {
     if (approval.basis !== requirement.timingBasis.unit || approval.mode !== 'seconds-per-unit') {
       issues.push('The approved rate basis is incompatible with the historical timing basis.');
@@ -104,6 +110,7 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
     appliedConversions:{ scheduled:requirement.scheduleConversion, handled:requirement.handledConversion,
       historical:requirement.timingConversion, finished:requirement.outputConversion },
     approvedRate: approval ? { ...approval } : null,
+    ...(mappedContributions?{mappedContributions}:{}),
     ...(requirement.rateProvenance?{rateProvenance:requirement.rateProvenance}:{}),
     waitingSeconds: labor.waitingSeconds ?? null, issues: [...issues, ...values.outputIssues] };
 }
@@ -153,7 +160,8 @@ function estimateBatch(version, scheduled, decisions, occurrences = {}, operatio
     ...pending.map(req => req.name + ' · Confirm whether this conditional or alternative requirement applies.'),
     ...(knownLaborSeconds == null && rows.some(row => row.laborSeconds != null) ? ['Labor subtotal exceeds the supported numeric range.'] : [])
   ];
-  return { engineVersion: ENGINE_VERSION, versionId: version.id, version: version.version, itemId: version.item_id,
+  return { engineVersion: version.config.standardized?'4':ENGINE_VERSION,
+    ...(version.config.standardized?{processTotals:rows.map(row=>({processKey:row.processKey,phase:row.name,knownLaborSeconds:row.laborSeconds,totalLaborSeconds:row.laborSeconds,unresolved:row.laborSeconds==null?1:0}))}:{}),versionId: version.id, version: version.version, itemId: version.item_id,
     scheduledQuantity: quantity, scheduledBasis: version.config.batchBasis.confirmed ? version.config.batchBasis.unit : null,
     batchCount: 1, apply: [...selected], skip: [...excluded], occurrences, rows, pending: pending.map(req => ({
       id: req.id, name: req.name, phase: req.phase, condition: req.condition, alternative: req.alternative

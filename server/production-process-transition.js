@@ -4,7 +4,22 @@ const {revision}=require('./calendar-store');
 const {makePlan,attach,hash,PROCESSES}=require('./standard-processes');
 const {fail,text}=require('./production-requirement-config');
 
-module.exports=function transitions({calendarStore,calendarRows,parse,profiles,allSql,capacity,requireAdmin,clock=()=>new Date()}){
+module.exports=function transitions({calendarStore,calendarRows,parse,profiles,allSql,runSql,getSql,calendarDatabase,location,capacity,requireAdmin,clock=()=>new Date()}){
+  const site=location||'local';
+  async function initialize(){
+    await runSql(`CREATE TABLE IF NOT EXISTS production_process_transition_events(
+      location TEXT NOT NULL, operation_id TEXT NOT NULL, batch_id TEXT NOT NULL, recorded_at TEXT NOT NULL,
+      calendar_revision TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(location,operation_id))`,[],calendarDatabase);
+    for(const operation of ['UPDATE','DELETE'])await runSql(`CREATE TRIGGER IF NOT EXISTS production_process_transition_no_${operation.toLowerCase()} BEFORE ${operation} ON production_process_transition_events BEGIN SELECT RAISE(ABORT,'Transition history is retained'); END`,[],calendarDatabase);
+  }
+  async function commit(record,saved,tx){
+    const result=await runSql('INSERT INTO production_process_transition_events VALUES (?,?,?,?,?,?)',[site,record.requestId,record.batchId,record.recordedAt,saved.revision,JSON.stringify(record)],tx);
+    if(result.changes!==1)throw fail('Transition receipt was not saved.',409);
+  }
+  async function history(id){
+    if(!uuid(id))throw fail('Choose a permanent production batch.');
+    return (await allSql('SELECT payload,calendar_revision FROM production_process_transition_events WHERE location=? AND batch_id=? ORDER BY recorded_at',[site,id],calendarDatabase)).map(row=>({...JSON.parse(row.payload),calendarRevision:row.calendar_revision}));
+  }
   async function locate(id){
     if(!uuid(id))throw fail('Choose an existing permanent batch.');
     const matches=(await calendarRows()).flatMap(row=>batches(parse(row.tasks)).filter(entry=>entry.batch.batch_id===id).map(entry=>({row,entry})));
@@ -70,14 +85,15 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
       attach(payload,entry,plan,scheduled);
       for(const row of value.rows)if(row.status==='completed')entry.batch.checklist[row.key]=true;
       return JSON.stringify(payload);
-    });
+    },{transition:{...plan.transition,batchId:id,profileVersionId:plan.profileVersionId,processes:plan.processes}});
     return plan;
   }
   function register(app){
+    app.get('/admin/production-process-transition/:id/history',async(req,res)=>{if(!requireAdmin(req,res))return;try{res.json(await history(req.params.id));}catch(error){res.status(error.status||500).json({message:error.status?error.message:'Transition history unavailable.'});}});
     for(const [action,handler] of [['preview',preview],['apply',apply]])app.post('/admin/production-process-transition/:id/'+action,async(req,res)=>{
       if(!requireAdmin(req,res))return;
       try{res.json(await handler(req.params.id,req.body||{}));}catch(error){res.status(error.status||500).json({message:error.status?error.message:'Process transition unavailable.'});}
     });
   }
-  return {preview,apply,register};
+  return {initialize,commit,history,preview,apply,register};
 };

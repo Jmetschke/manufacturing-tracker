@@ -1,7 +1,7 @@
 window.ProductionRateReview=(()=>{
   const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;};
   const number=value=>value==null?'Unavailable':new Intl.NumberFormat(undefined,{maximumFractionDigits:4}).format(value);
-  const names={local_manual:'Local manual',local_historical_task:'Local historical measurement',local_completed_batch:'Local completed-batch measurement',imported_ghost:'Imported reference',remote_manual_fallback:'Borrowed manual',remote_measured_fallback:'Borrowed measured',accepted_remote_replacement:'Accepted remote replacement'};
+  const names={local_manual:'Local manual',mapped_historical_estimate:'Mapped Historical Estimate',local_historical_task:'Local historical measurement',local_completed_batch:'Local completed-batch measurement',imported_ghost:'Imported reference',remote_manual_fallback:'Borrowed manual',remote_measured_fallback:'Borrowed measured',accepted_remote_replacement:'Accepted remote replacement'};
   const describe=rate=>rate?.value!=null?number(rate.value)+' seconds · '+(names[rate.source]||rate.source)+' · '+rate.origin:'No usable rate';
   async function api(path='',body){
     const response=await adminFetch('/admin/production-rate-review'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
@@ -33,7 +33,7 @@ window.ProductionRateReview=(()=>{
         const card=el('article',null,'requirements-card'),proposal=row.proposal,remote=proposal?.proposed;
         card.append(el('h4',[row.product,row.requirement,row.task&&row.task!==row.requirement?row.task:null].filter(Boolean).join(' · ')),
           el('p',row.identity.basis+' · '+row.identity.unit),el('p','Effective average: '+describe(row.effective)));
-        if(row.accepted)card.append(el('p','Original manual average: '+describe(row.original)),button('Restore Local Manual Average',()=>decide(row,'restore')));
+        if(row.accepted)card.append(el('p','Original local average: '+describe(row.original)),button(row.original?.source==='mapped_historical_estimate'?'Restore Mapped Historical Estimate':'Restore Local Manual Average',()=>decide(row,'restore')));
         if(remote){
           const delta=remote.value-proposal.current.value;
           card.append(el('p','Current: '+describe(proposal.current)),el('p','Proposed: '+describe(remote)),
@@ -42,7 +42,7 @@ window.ProductionRateReview=(()=>{
             el('p','Difference: '+number(delta)+' seconds ('+number(delta/proposal.current.value*100)+'%)'));
           if(proposal.deferred)card.append(el('p','Deferred for later review'));
           const controls=el('div',null,'readiness-controls');controls.append(button('Accept Measured Average',()=>decide(row,'accept')),
-            button('Retain Local Manual Average',()=>decide(row,'retain')),button('Decide Later',()=>decide(row,'defer')));card.append(controls);
+            button(row.original?.source==='mapped_historical_estimate'?'Retain Mapped Historical Estimate':'Retain Local Manual Average',()=>decide(row,'retain')),button('Decide Later',()=>decide(row,'defer')));card.append(controls);
         }
         content.append(card);
       }

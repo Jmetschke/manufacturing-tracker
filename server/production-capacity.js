@@ -29,6 +29,8 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
     const generated = new Set(generatedTasks(payload).map(entry=>entry.task));
     for (const task of [...(payload.tasks || []),...(payload.processingTasks || [])]) {
       if (!task?.text) continue;
+      if(task.processKey&&!/^\d{4}-\d\d-\d\d$/.test(task.scheduleDate||''))continue;
+      const parent=task.processKey?batches(payload).find(row=>row.batch.batch_id===task.batch_id):null;
       const productionGenerated = generated.has(task);
       const start = /^\d{4}-\d\d-\d\d$/.test(task.scheduleDate || '') && Number.isFinite(Date.parse(task.scheduleDate))
         ? task.scheduleDate : row.schedule_date;
@@ -54,6 +56,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
       if (unresolved && !dated.has(startDay)) dated.set(startDay,[]);
       for (const [day,assignments] of dated) if (day >= from && day <= to) lines.push({
         date:day,name:task.text,taskId:task.batch_task_id ?? null,batchId:task.batch_id ?? null,
+        ...(task.processKey?{processKey:task.processKey,requirementId:task.requirementId,processCompleted:Boolean(parent?.batch.checklist?.[task.processKey])}:{}),
         generated:productionGenerated,assignments,hours:assignments.reduce((sum,a)=>sum+a.hours,0),unresolved
       });
     }
@@ -383,10 +386,11 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const map = new Map(workers.map(person=>[person.id,person]));
       const dayAllocations = allocations.filter(row=>row.work_date===day);
       const dayLegacy = legacy.filter(row=>row.date===day);
-      const phases = {Cooking:0,Processing:0,Packaging:0,'Other or Unclassified':0};
+      const phases = {Cooking:0,Processing:0,Packaging:0,'Other or Unclassified':0},processHours={};
       let scheduledForecast=0, creditedForecast=0, scheduledLegacy=0, scheduled=0, assigned=0, unassigned=0, unresolved=false;
       const warn = message=>{warnings.add(message);unresolved=true;};
-      function credit(amount,employeeId,phase,hasAssignment=employeeId!=null) {
+      function credit(amount,employeeId,phase,hasAssignment=employeeId!=null,processKey) {
+        if(processKey)processHours[processKey]=(processHours[processKey]||0)+amount;
         scheduled+=amount;
         phases[Object.hasOwn(phases,phase) ? phase : 'Other or Unclassified']+=amount;
         if (hasAssignment) {
@@ -406,7 +410,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         if (replacedByCurrent) warn('Multiple forecast versions allocate this batch on the same date. Older allocations are shown separately pending reconciliation.');
         else {
           creditedForecast += amount;
-          credit(amount,entry.employee_id,line?.phase);
+          credit(amount,entry.employee_id,line?.phase,entry.employee_id!=null,line?.processKey);
           creditedAllocations.push(entry.allocation_id);
         }
         if (!planned || planned.stale || planned.snapshotId!==entry.snapshot_id) warn('Scheduled allocation references an unavailable, stale, or superseded forecast.');
@@ -425,10 +429,13 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         if (entry.unresolved) warn('Legacy planned hours lack an unambiguous allocation or exceed their plan.');
         if (replacements.has(entry.taskId)) continue;
         if (entry.generated) {
-          warn('Generated legacy work may duplicate forecast demand. Review its permanent task allocation.');
-          continue;
+          if(!entry.processKey||allocations.some(row=>row.batch_id===entry.batchId&&row.requirement_id===entry.requirementId)){
+            warn('Generated legacy work may duplicate forecast demand. Review its permanent task allocation.');
+            continue;
+          }
         }
-        for (const item of entry.assignments) credit(item.hours,item.employeeId,null,Boolean(item.name));
+        const standardPhase=entry.processKey?require('./standard-processes').PROCESSES.find(row=>row.key===entry.processKey)?.phase:null;
+        for (const item of entry.assignments) credit(item.hours,item.employeeId,standardPhase,Boolean(item.name),entry.processKey);
         creditedLegacy.push({name:entry.name,hours:entry.hours,batchId:entry.batchId,unresolved:entry.unresolved});
       }
 
@@ -448,7 +455,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       }
       for(const row of scenario?.downstream.filter(entry=>entry.date===day)||[]) {
         const line=scenario.forecast.rows.find(req=>req.id===row.requirementId);
-        credit(row.hours,null,line.phase);
+        credit(row.hours,null,line.phase,false,line.processKey);
         if(line.laborSeconds==null) warn('This hypothetical downstream requirement has unknown forecast labor.');
         else if(scenario.downstream.filter(entry=>entry.requirementId===line.id).reduce((sum,entry)=>sum+entry.hours,0)>line.laborSeconds/3600) {
           warnings.add('Hypothetical downstream allocation exceeds the forecast for '+line.name+'.');
@@ -495,7 +502,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       return {date:day,facility,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
         driving:total('drivingHours'),scheduledWorking:total('scheduledWorking'),
-        available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
+        available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,processHours,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
         scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedLegacy,
         cooks:cooks.map(({estimate,...cook})=>({...cook,rateSources:[...new Set((estimate?.rows||[]).map(row=>row.rateProvenance?.label).filter(Boolean))]}))};

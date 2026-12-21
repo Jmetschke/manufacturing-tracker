@@ -1081,7 +1081,16 @@ function taskWasCompleted(task) {
   return (task.completedDates || []).length > 0;
 }
 
+function standardProcessProjection(task,activeDate,completed){
+  if(!task.processKey)return {neededHours:task.totalHours};
+  const dates=isIsoDate(task.scheduleDate)?getProjectedWorkDates(dateOnly(new Date(task.scheduleDate+'T00:00:00')),task.days):[];
+  const index=dates.findIndex(day=>toIsoDate(day)===activeDate);
+  const assigned=(task.assignments||[]).filter(row=>row.dayIndex===index).reduce((sum,row)=>sum+row.hours,0);
+  const total=dates.length===1?task.totalHours:assigned;
+  return {neededHours:total,completed,completedAny:completed,processKey:task.processKey};
+}
 function shouldShowGeneratedProcessingTask(task, activeDateIso, scheduleDate, batch, completedGeneratedTaskKeys) {
+  if(task.processKey&&batch?.processPlan)return isIsoDate(task.scheduleDate)&&getProjectedWorkDates(dateOnly(new Date(task.scheduleDate+'T00:00:00')),task.days).some(day=>toIsoDate(day)===activeDateIso);
   const completedOnDate = taskWasCompletedOn(task, activeDateIso);
   const completedForBatch = generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
   const isScheduledDay = activeDateIso === scheduleDate;
@@ -1199,9 +1208,9 @@ function buildAdminProjectedTasksByDate(rows, visibleStart, visibleEnd, taskSele
           activeDate = addDays(activeDate, 1)
         ) {
           const activeDateIso = toIsoDate(activeDate);
-          if (activeDateIso < row.schedule_date) continue;
+          if (!task.processKey && activeDateIso < row.schedule_date) continue;
 
-          const completedForBatch = generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
+          const completedForBatch = task.processKey&&batch?.processPlan?Boolean(batch.checklist?.[task.processKey]):generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
           const shouldShow = shouldShowGeneratedProcessingTask(task, activeDateIso, row.schedule_date, batch, completedGeneratedTaskKeys);
 
           if (!shouldShow) continue;
@@ -1209,8 +1218,8 @@ function buildAdminProjectedTasksByDate(rows, visibleStart, visibleEnd, taskSele
             tasksByDate.set(activeDateIso, []);
           }
           tasksByDate.get(activeDateIso).push(createProjectedTask(task, row, taskType, taskIndex, activeDateIso, 0, {
-            neededHours: task.totalHours,
-            remainingHours: completedForBatch ? 0 : task.totalHours
+            ...standardProcessProjection(task,activeDateIso,completedForBatch),
+            remainingHours: completedForBatch ? 0 : standardProcessProjection(task,activeDateIso,completedForBatch).neededHours
           }));
         }
         return;
@@ -1396,9 +1405,9 @@ function buildAdminActiveScheduleByDate(rows, visibleStart, visibleEnd) {
             activeDate = addDays(activeDate, 1)
           ) {
             const activeDateIso = toIsoDate(activeDate);
-            if (activeDateIso < row.schedule_date) continue;
+            if (!task.processKey && activeDateIso < row.schedule_date) continue;
 
-            const completedForBatch = generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
+            const completedForBatch = task.processKey&&batch?.processPlan?Boolean(batch.checklist?.[task.processKey]):generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
             const shouldShow = shouldShowGeneratedProcessingTask(task, activeDateIso, row.schedule_date, batch, completedGeneratedTaskKeys);
 
             if (!shouldShow) continue;
@@ -1406,8 +1415,8 @@ function buildAdminActiveScheduleByDate(rows, visibleStart, visibleEnd) {
               activeSchedule.set(activeDateIso, { batchHijnx: [], batchSb: [], events: [], tasks: [], testPickups: [], processingTasks: [] });
             }
             activeSchedule.get(activeDateIso).processingTasks.push(createProjectedTask(task, row, taskType, taskIndex, activeDateIso, 0, {
-              neededHours: task.totalHours,
-              remainingHours: completedForBatch ? 0 : task.totalHours
+              ...standardProcessProjection(task,activeDateIso,completedForBatch),
+              remainingHours: completedForBatch ? 0 : standardProcessProjection(task,activeDateIso,completedForBatch).neededHours
             }));
           }
           return;
@@ -2370,6 +2379,7 @@ function appendTaskCompletionControl(item, task) {
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.checked = Boolean(task.completed);
+  if(task.processKey){checkbox.disabled=true;label.title="Confirm this process through the Production Checklist.";}
   checkbox.addEventListener("change", () => {
     item.classList.toggle("task-completed", checkbox.checked);
     toggleScheduleTaskCompletion(task, checkbox.checked, checkbox);

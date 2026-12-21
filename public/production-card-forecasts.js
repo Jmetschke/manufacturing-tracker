@@ -70,7 +70,7 @@ window.ProductionCardForecasts = (() => {
     const section = node('div');
     section.append(node('p',value.totalLaborSeconds == null
       ? 'Known subtotal · ' + hours(value.knownLaborSeconds) + ' · Additional labor unknown'
-      : 'Estimated total · ' + hours(value.totalLaborSeconds)),phases(value.phaseTotals));
+      : 'Estimated total · ' + hours(value.totalLaborSeconds)),phases(value.processTotals||value.phaseTotals));
     if (value.warnings.length) section.append(notices(value.warnings));
     for (const row of value.rows) {
       const detail = disclosure(row.name + ' · ' + row.phase + ' · ' + hours(row.laborSeconds));
@@ -101,7 +101,7 @@ window.ProductionCardForecasts = (() => {
       const card = data.cards[status.dataset.forecastChip];
       status.textContent = summary(card);
       if (card?.estimate && !card.stale) {
-        for (const row of card.estimate.phaseTotals) status.append(node('span',row.phase + ' · ' +
+        for (const row of card.estimate.processTotals||card.estimate.phaseTotals) status.append(node('span',row.phase + ' · ' +
           hours(row.totalLaborSeconds ?? row.knownLaborSeconds) + (row.totalLaborSeconds == null ? ' · Incomplete' : '')));
       }
     }

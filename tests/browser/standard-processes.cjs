@@ -44,6 +44,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const
   const preview=await api(transition+'/preview',{versionId:profile.id,mappings:{}});assert.equal(preview.conflicts.length,0);
   const request={versionId:profile.id,mappings:{},token:preview.token,confirmed:true,reviewer:'Synthetic Reviewer',reason:'Individual transition',requestId:randomUUID()};
   assert.equal((await api(transition+'/apply',request)).profileVersionId,profile.id);assert.equal((await api(transition+'/apply',request)).profileVersionId,profile.id);
+  const receipts=await api(transition+'/history');assert.equal(receipts.length,1);assert.equal(receipts[0].requestId,request.requestId);
   const adminPage=await admin.newPage();await adminPage.goto('/admin.html#section=productionRequirements');await adminPage.waitForLoadState('networkidle');await adminPage.locator('#productionRequirementsPanel').getByText('Production Requirements',{exact:true}).waitFor();
   await admin.close();await worker.close();console.log(location+' '+mode+' standardized generation, N/A, employee receipt without forecast, forecast preservation and individual transition passed');
  }catch(error){console.error(fixture.getLog());throw error;}finally{const exited=once(fixture.child,'exit');fixture.child.kill();await exited;await rm(dir,{recursive:true,force:true});}

@@ -692,7 +692,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const raw=new Map(calendar.flatMap(row=>generatedTasks(parseCalendar(row.tasks)).map(({task})=>
       [task.batch_task_id,{task,sourceDate:row.schedule_date}])));
     const legacy=require('./production-capacity').legacyAllocations(calendar,parseCalendar,from,to,()=>null)
-      .filter(line=>line.generated&&line.hours>0&&uuid(line.taskId)&&uuid(line.batchId)&&
+      .filter(line=>!line.processCompleted&&line.generated&&line.hours>0&&uuid(line.taskId)&&uuid(line.batchId)&&
         raw.has(line.taskId)&&!raw.get(line.taskId).task.completedDates?.length);
     const legacyBatches=new Set(legacy.map(line=>line.batchId));
     const rows=all.filter(batch=>!batch.closed&&!batch.missingCalendar&&!batch.duplicate&&

@@ -211,6 +211,6 @@ function review(version, forPublish = false) {
     forecastReady: !errors.length && !forecast.length };
 }
 
-module.exports = { bases, phases, conversions, roundingRules, laborMethods, variable, fail, text, amount, date, id,
+module.exports = { bases, phases, conversions, roundingRules, laborMethods, variable, fail, text, amount, date, id,basis,conversion,
   profile, normalizeRequirement, bindConversion, calculated, rateFingerprint, validatePieceLabor, pieceBasis,
   preview: (...args) => require('./production-forecast').estimateRequirement(...args), review };
