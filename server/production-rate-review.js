@@ -7,7 +7,12 @@ const {SOURCE,rateFromApproval,resolveRate,compatibleRates,rateState}=require('.
 // Decisions overlay the current approved local requirement; published profiles and
 // historical forecasts are immutable. A changed local approval or process requires
 // a new review. An accepted value survives expired caches and mapping retirement.
-const baseline=record=>fingerprint([record.descriptor.contract,record.requirement.approval??null]);
+const baseline=record=>{
+  // The new wire metadata describes the same permanent standardized process.
+  // Existing accepted values remain bound to their original reviewed scope.
+  const {standardProcess,...contract}=record.descriptor.contract||{};
+  return fingerprint([record.descriptor.contract?contract:null,record.requirement.approval??null]);
+};
 const rateKey=rate=>fingerprint([rate.identity,rate.origin,rate.source,rate.value,rate.evidenceRevision,rate.sample]);
 const chooseRemote=(rates,identity,measurementEligible)=>rates.filter(rate=>compatibleRates(rate.identity,identity)&&
   (rate.source!==SOURCE.completed||measurementEligible)).sort((a,b)=>
@@ -73,7 +78,13 @@ function createRateReview({location,allSql,getSql,runSql,withTransaction,exchang
     }
     return {location,enabled,cache,entries,pending:entries.filter(row=>row.proposal).length,history:events};
   }
-  async function decide(body,actor){
+  let decisionQueue=Promise.resolve();
+  function decide(body,actor){
+    const result=decisionQueue.then(()=>decideOnce(body,actor));
+    decisionQueue=result.catch(()=>{});
+    return result;
+  }
+  async function decideOnce(body,actor){
     if(!uuid(body.requestId)||!['accept','retain','defer','restore'].includes(body.action)||typeof body.localKey!=='string'||typeof body.token!=='string')throw fail('Choose an individual average decision.');
     const reviewer=text(body.reviewer,120);
     if(!reviewer)throw fail('Enter the reviewing administrator name.');

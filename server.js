@@ -801,6 +801,7 @@ function runSql(sql, params = [], database = db) {
   });
 }
 
+const localTransactionQueues = new WeakMap();
 async function withTransaction(operation, database = db) {
   if (typeof database.transaction === "function") {
     const transaction = await database.transaction("write");
@@ -819,20 +820,29 @@ async function withTransaction(operation, database = db) {
     }
   }
 
-  await runSql("BEGIN TRANSACTION", [], database);
+  // SQLite exposes a single transaction per connection. Serialize local writes
+  // so independent review receipts cannot accidentally share a transaction.
+  const previous=localTransactionQueues.get(database)||Promise.resolve();
+  const pending=previous.then(async()=>{
+    await runSql("BEGIN TRANSACTION", [], database);
 
-  try {
-    const result = await operation(database);
-    await runSql("COMMIT", [], database);
-    return result;
-  } catch (err) {
     try {
-      await runSql("ROLLBACK", [], database);
-    } catch (rollbackErr) {
-      console.error("Rollback failed:", rollbackErr.message);
+      const result = await operation(database);
+      await runSql("COMMIT", [], database);
+      return result;
+    } catch (err) {
+      try {
+        await runSql("ROLLBACK", [], database);
+      } catch (rollbackErr) {
+        console.error("Rollback failed:", rollbackErr.message);
+      }
+      throw err;
     }
-    throw err;
-  }
+  });
+  const settled=pending.catch(()=>{});
+  localTransactionQueues.set(database,settled);
+  try{return await pending;}
+  finally{if(localTransactionQueues.get(database)===settled)localTransactionQueues.delete(database);}
 }
 
 function allSql(sql, params = [], database = db) {

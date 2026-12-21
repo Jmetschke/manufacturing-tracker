@@ -3601,4 +3601,6 @@ window.addEventListener("afterprint", () => {
   document.body.classList.remove("printing-schedule");
 });
 
-window.productionTrackerLaunchReady.then(load);
+// Wait for the remaining application scripts, including navigation, before
+// the cached build check can start the page's first data load.
+window.addEventListener('DOMContentLoaded',()=>window.productionTrackerLaunchReady.then(load),{once:true});

@@ -23,6 +23,7 @@ function compatibility(local,remote,rows,localEntries,peerEntries) {
   if(!currentPair(rows,'product',local.productKey,remote.productKey,localEntries,peerEntries))return 'Confirm the product equivalence first.';
   if((local.taskKey||remote.taskKey)&&!currentPair(rows,'task',local.taskKey,remote.taskKey,localEntries,peerEntries))return 'Confirm the timing task equivalence first.';
   const a=local.contract,b=remote.contract;
+  if(Boolean(a?.standardProcess)!==Boolean(b?.standardProcess)||a?.standardProcess&&fingerprint(a.standardProcess)!==fingerprint(b.standardProcess))return 'Standardized process identity or measurement methodology differs.';
   if(!a?.ready||!b?.ready)return 'Both requirements need confirmed process, quantity and conversion definitions.';
   if(a.basis!==b.basis||a.unit!==b.unit||a.method!==b.method)return 'Measurement units or labor calculation methods differ.';
   if(fingerprint(a.batchSize)!==fingerprint(b.batchSize))return 'Standard batch sizes or bases differ.';

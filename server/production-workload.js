@@ -146,7 +146,7 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
     scheduledHours:sum(selectedCommitments.filter(row=>row.classification==='scheduled')),overdueHours:sum(selectedCommitments.filter(row=>row.classification==='overdue')),
     unscheduledHours:selected.reduce((total,row)=>total+(row.unallocatedHours??0),0),
     projectedHours:sum(selectedProjected),unprojectedHours:selected.reduce((total,row)=>total+(row.projectedRemaining??(row.projectionReason&&row.hours!==null?row.unallocatedHours+sum(row.scheduled.filter(entry=>entry.classification==='overdue')):0)),0),
-    available:dates.some(day=>day.available!==null)?dates.reduce((total,day)=>total+(day.available??0),0):null,
+    available:dates.some(day=>day.available!==null)?dates.reduce((total,day)=>total+(day.available??0),0):null,availabilityIncompleteDays:dates.filter(day=>!day.availabilityComplete).length,
     periodScheduledHours:sum(selectedCommitments.filter(row=>dates.some(day=>day.date===row.date))),required:dates.reduce((total,day)=>total+day.required,0),shortageDays:dates.filter(day=>day.capacity.shortage>epsilon).length}};
 }
 module.exports={calculateWorkload};

@@ -5089,6 +5089,7 @@ async function loadIncompleteDataBatches(){
         const article=document.createElement('article');article.className='batch-tracker-card';
         const heading=document.createElement('h4');heading.textContent=row.name+' · '+(row.legacy?'Cook date '+row.date+' · completion date unresolved':row.date);article.append(heading);
         const details=document.createElement('p');details.textContent=row.id+' · Quantity '+row.quantity+' · '+row.reasons.join(', ');article.append(details);
+        if(row.remaining){const work=document.createElement('p');work.textContent='Confirmed operational completion · Known remaining labor '+(row.remaining.knownSeconds==null?'Unknown':row.remaining.knownSeconds/3600+' person-hours');article.append(work);}
         for(const entry of row.measurements){const line=document.createElement('p');line.textContent=entry.name+' · '+(entry.seconds==null?'Unknown':entry.seconds/3600+' person-hours');article.append(line);}
         if(row.legacy){const notice=document.createElement('p');notice.textContent='Historical batch scope requires reviewed identity or requirement evidence before measurement. Existing history is preserved.';article.append(notice);}else appendCompletionReconciliation(article,row.id,loadIncompleteDataBatches);host.append(article);
       }
@@ -7249,4 +7250,6 @@ async function initAdmin() {
   await window.ApplicationShell.restoreSection();
 }
 
-window.productionTrackerLaunchReady.then(initAdmin);
+// Wait for the remaining application scripts, including navigation, before
+// the cached build check can start the page's first data load.
+window.addEventListener('DOMContentLoaded',()=>window.productionTrackerLaunchReady.then(initAdmin),{once:true});

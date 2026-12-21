@@ -253,10 +253,10 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return {page:page.page,eligibleBatches:completed.length,rows:aggregateRequirementPerformance(detailed,query.phase,query.requirement)};
   }
 
-  async function workload(query={}){
+  async function workload(query={},suppliedDashboard=null){
     const from=date(query.from,false),to=date(query.to,false);
     require('./production-availability').daysBetween(from,to,42);
-    const [items,calendar,facility]=await Promise.all([catalog(),calendarRows(),capacity.dashboard(from,to)]);
+    const [items,calendar,facility]=await Promise.all([catalog(),calendarRows(),suppliedDashboard||capacity.dashboard(from,to)]);
     const relevant=items.filter(batch=>!batch.historical&&(!batch.closed||batch.cookDate>=from&&batch.cookDate<=to||batch.requirements.some(req=>req.review?.reworkSeconds>0||req.allocations.some(entry=>entry.work_date>=from&&entry.work_date<=to))));
     const progress=await progressSummaries(relevant);
     const tasks=require('./production-capacity').legacyAllocations(calendar,parseCalendar,'0001-01-01','9999-12-31',()=>null);
@@ -645,14 +645,24 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     return employeeProgress(id);
   }
 
-  async function reconcileCompletion(id,body) {
+  const reconciliationQueues=new Map();
+  async function reconcileCompletion(id,body){
+    const pending=(reconciliationQueues.get(id)||Promise.resolve()).then(()=>reconcileCompletionOnce(id,body));
+    const settled=pending.catch(()=>{});reconciliationQueues.set(id,settled);
+    try{return await pending;}finally{if(reconciliationQueues.get(id)===settled)reconciliationQueues.delete(id);}
+  }
+  async function reconcileCompletionOnce(id,body) {
     if(!uuid(body.requestId)||!text(body.reviewer,200)||body.measurementBasis!=='person-hours'||!Array.isArray(body.entries))throw fail('Confirm person-hours and enter the reviewing administrator.');
     const key=digest([id,body]);
     const replay=await confirmations.get(body.requestId);
     if(replay){if(replay.digest!==key)throw fail('Request ID already used.',409);return details(id);}
     const detail=await details(id),batch=detail.batch;
     const revision=await readChecklistRevision(batch.cookDate);
-    if(!batch.processPlan||batch.duplicate||batch.missingCalendar||revision!==body.calendarRevision)throw fail('Reload the current standardized batch before editing.',409);
+    if(!batch.processPlan||batch.duplicate||batch.missingCalendar||revision!==body.calendarRevision){
+      const committed=await confirmations.get(body.requestId);
+      if(committed?.digest===key&&committed.batchId===id)return details(id);
+      throw fail('Reload the current standardized batch before editing.',409);
+    }
     await rescheduleGuard(id);
     const sessions=await allSql('SELECT * FROM production_labor_sessions WHERE batch_id=? ORDER BY id',[id]);
     const sessionFingerprint=digest(sessions);
@@ -696,7 +706,12 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       }
     }
     if(!tasks.length&&!laborEntries.length)throw fail('Choose a completion or labor adjustment.');
-    await saveConfirmation({operationId:body.requestId,digest:key,batchId:id,cookDate:batch.cookDate,profileVersionId:batch.profileVersionId,snapshotId:batch.snapshotId,employeeId:null,actor:'administrator',reviewer:text(body.reviewer,200),reason:text(body.reason,1000),recordedAt:clock().toISOString(),tasks,laborEntries},revision);
+    try{
+      await saveConfirmation({operationId:body.requestId,digest:key,batchId:id,cookDate:batch.cookDate,profileVersionId:batch.profileVersionId,snapshotId:batch.snapshotId,employeeId:null,actor:'administrator',reviewer:text(body.reviewer,200),reason:text(body.reason,1000),recordedAt:clock().toISOString(),tasks,laborEntries},revision);
+    }catch(error){
+      const committed=await confirmations.get(body.requestId).catch(()=>null);
+      if(committed?.digest!==key||committed.batchId!==id)throw error;
+    }
     return details(id);
   }
 
@@ -899,8 +914,9 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       }
       if(!batch.permanent||!batch.requirements.filter(row=>row.processKey).every(row=>row.status==='completed'))continue;
       const detail=await details(batch.id,{skipPreview:true});
+      if(detail.progress.classification!=='completed')continue;
       const eligibility=detail.measurementEligibility;
-      if(!eligibility.eligible)results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:detail.progress.confirmed?.completedAt||batch.cookDate,quantity:batch.quantity,...eligibility});
+      if(!eligibility.eligible)results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:detail.progress.confirmed?.completedAt||batch.cookDate,quantity:batch.quantity,remaining:detail.progress.remaining,...eligibility});
     }
     return results;
   }

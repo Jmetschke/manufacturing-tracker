@@ -197,7 +197,7 @@ test('standardized operational completion can establish measured labor without a
   detail.batch.profileVersionId=profileId;
   detail.batch.processPlan={profileVersionId:profileId,processes:[{id:requirementId,key:'counted',applicable:true}]};
   Object.assign(detail.batch.requirements[0],{processKey:'counted',measurementScope:'scope'});
-  detail.measurementProfile={id:profileId,item_id:itemId,config:{processConfirmed:true,batchQuantity:100,batchBasis:{confirmed:true,unit:'piece'}},requirements:[{id:requirementId,processKey:'counted',reviewed:true,disposition:'included',labor:{method:'quantity'},taskBasis:{confirmed:true,unit:'piece'},timingBasis:{confirmed:true,unit:'piece'},outputBasis:{confirmed:true,unit:'piece'},scheduleConversion:{method:'unit',factor:1,rounding:'exact',confirmed:true},outputConversion:{method:'unit',factor:1,rounding:'exact',confirmed:true}}]};
+  detail.measurementProfile={id:profileId,item_id:itemId,config:{standardized:true,processConfirmed:true,batchQuantity:100,batchBasis:{confirmed:true,unit:'piece'}},requirements:[{id:requirementId,processKey:'counted',phase:'Packaging',reviewed:true,disposition:'included',labor:{method:'quantity'},taskBasis:{confirmed:true,unit:'piece'},timingBasis:{confirmed:true,unit:'piece'},outputBasis:{confirmed:true,unit:'piece'},scheduleConversion:{method:'unit',factor:1,rounding:'exact',confirmed:true},outputConversion:{method:'unit',factor:1,rounding:'exact',confirmed:true}}]};
   detail.history=[];detail.progress.finalizedComplete=false;
   detail.checklistConfirmations=[];
   sample.localScope=standardizedMeasurementScope(detail.batch.processPlan,'piece');

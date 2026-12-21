@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const {once}=require('node:events');
 const {mkdtemp,rm}=require('node:fs/promises');
 const {randomUUID}=require('node:crypto');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');
+const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');
 const {startFixture}=require('./application-shell.cjs');
 const root='/admin/production-capacity/availability';
 const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -20,7 +20,7 @@ async function save(client,employeeId,date,payload,kind='weekly') {
   assert.ok(result.ok(),await result.text());
 }
 (async()=>{
- const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
+ const browser=await (process.env.BROWSER_ENGINE==='webkit'?webkit.launch():chromium.launch({executablePath:process.env.CHROME_BIN}));
  try{
   for(const [location,mode] of [['IL','primary'],['NY','split']]){
    const directory=await mkdtemp('/private/tmp/mt-copy-availability-');

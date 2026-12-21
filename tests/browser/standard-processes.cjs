@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');const {randomUUID}=require('node:crypto');const {once}=require('node:events');const {mkdtemp,rm}=require('node:fs/promises');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const {startFixture}=require('./application-shell.cjs');
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});try{for(const [location,mode] of [['IL','primary'],['NY','split'],['NY','single']]){
+const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const {startFixture}=require('./application-shell.cjs');
+(async()=>{const browser=await (process.env.BROWSER_ENGINE==='webkit'?webkit.launch():chromium.launch({executablePath:process.env.CHROME_BIN}));try{for(const [location,mode] of [['IL','primary'],['NY','split'],['NY','single']]){
  const dir=await mkdtemp('/private/tmp/mt-standard-');let fixture=await startFixture(dir,location,mode,{permanent:true});
  try{
   let admin=await browser.newContext({baseURL:fixture.baseURL,viewport:{width:390,height:850}}),worker=await browser.newContext({baseURL:fixture.baseURL});
@@ -41,12 +41,16 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const
   const reconcilePath='/admin/outstanding-production/batches/'+batch.batch_id+'/reconcile-completion';
   const review=await api('/admin/production-progress/'+batch.batch_id);
   const requestBody={requestId:randomUUID(),calendarRevision:review.calendarRevision,reviewer:'Synthetic administrator',measurementBasis:'person-hours',metrcConfirmed:true,entries:review.rows.map(row=>({id:row.id,completed:true,hours:null,mode:'total'}))};
-  const reconciled=await api(reconcilePath,requestBody);
+  const [reconciled,duplicate]=await Promise.all([api(reconcilePath,requestBody),api(reconcilePath,requestBody)]);
+  assert.equal(reconciled.checklistConfirmations.filter(row=>row.operationId===requestBody.requestId).length,1);
+  assert.equal(duplicate.checklistConfirmations.filter(row=>row.operationId===requestBody.requestId).length,1);
   assert.equal(reconciled.progress.classification,'completed');
   const queue=await api('/admin/incomplete-data-batches');
   assert.ok(queue.some(row=>row.id===batch.batch_id));
-  const queuePage=await admin.newPage();await queuePage.goto('/admin.html#section=incompleteDataBatches');
-  await queuePage.locator('#incompleteDataBatchesPanel').getByText(batch.batch_id,{exact:false}).waitFor();
+  const queuePage=await admin.newPage();queuePage.on('pageerror',error=>console.error('Queue browser error',error.message));await queuePage.goto('/admin.html#section=incompleteDataBatches');
+  await queuePage.waitForLoadState('networkidle');
+  try{await queuePage.locator('#incompleteDataBatchesPanel').getByText(batch.batch_id,{exact:false}).waitFor();}
+  catch(error){console.error('Queue page',queuePage.url(),await queuePage.locator('#incompleteDataBatchesPanel').textContent(),await queuePage.evaluate(async()=>({active:document.querySelector('.admin-panel.active')?.id,launch:await Promise.race([window.productionTrackerLaunchReady?.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),500))]),message:document.getElementById('message')?.textContent})));throw error;}
   await queuePage.locator('#incompleteDataBatchesPanel').getByText('Edit completion and actual labor',{exact:true}).click();
   await queuePage.locator('#incompleteDataBatchesPanel').getByRole('button',{name:'Complete All',exact:true}).waitFor();
   await queuePage.close();
@@ -62,11 +66,16 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const
   assert.equal(forecast.estimate.rows.find(row=>row.processKey==='cooking').rateProvenance.source,'local_completed_batch');
   assert.equal((await api(progressPath,null,'GET',worker.request)).rows[0].status,'completed');
   const reopen=await api('/admin/production-progress/'+batch.batch_id);
-  const reopened=await api(reconcilePath,{...requestBody,requestId:randomUUID(),calendarRevision:reopen.calendarRevision,reason:'Synthetic correction',entries:[{id:review.rows[1].id,completed:false,hours:2,mode:'total'}]});
+  const correction={...requestBody,requestId:randomUUID(),calendarRevision:reopen.calendarRevision,reason:'Synthetic correction',entries:[{id:review.rows[1].id,completed:false,hours:2,mode:'total'}]};
+  const rival={...correction,requestId:randomUUID(),entries:[{...correction.entries[0],hours:3}]};
+  const responses=await Promise.all([admin.request.post(reconcilePath,{data:correction}),admin.request.post(reconcilePath,{data:rival})]);
+  assert.deepEqual(responses.map(response=>response.status()).sort(),[200,409]);
+  const reopened=await responses.find(response=>response.ok()).json();
   assert.equal(reopened.batch.requirements.find(row=>row.id===review.rows[1].id).status,'ready');
   assert.deepEqual((await api(snapshotPath)).snapshots[0].estimate,forecast.estimate);
   const invalidated=await api(route+'/forecast-preview',{batchQuantity:250,apply:[],skip:[]});
   assert.equal(invalidated.rows.find(row=>row.processKey==='cooking').laborSeconds,null);
+  await api('/admin/production-output/'+batch.batch_id,{request_id:randomUUID(),kind:'accepted',quantity:100,basis:'piece',batch_task_id:batch.processPlan.processes.find(row=>row.key==='packaging').batchTaskId});
   const availabilityPath='/admin/production-capacity/availability';
   const scheduleRequest={kind:'weekly',date:today,employeeIds:[person.id],payload:Array.from({length:7},()=>({shifts:[{start:'08:00',end:'16:00'}]}))};
   const availabilityPlan=await api(availabilityPath+'/preview',scheduleRequest);
@@ -76,7 +85,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');const
   const workloadPath='/admin/outstanding-production/workload?'+new URLSearchParams({from:today,to:horizon,batch:batch.batch_id});
   const workload=await api(workloadPath);
   const packaging=workload.rows.find(row=>row.processKey==='packaging');
-  assert.ok(Math.abs(packaging.hours-500/3600)<1e-8);
+  assert.ok(Math.abs(packaging.hours-300/3600)<1e-8);
   assert.equal(workload.rows.find(row=>row.processKey==='cooking').hours,0);
   assert.deepEqual(await api('/schedule?from='+today+'&to='+today),beforeWorkload);
   const workloadPage=await admin.newPage();await workloadPage.goto('/admin.html#section=productionCapacity');

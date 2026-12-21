@@ -212,12 +212,20 @@ window.ProductionCapacity = (() => {
       const table=node('table'),head=node('tr');head.append(node('th','Employee'));
       for(const day of result.dates)head.append(node('th',day.date));table.append(head);
       for(const person of people){const row=node('tr');row.append(node('th',person.name));for(const day of result.dates){const td=node('td'),entry=rows(day).find(item=>item.id===person.id);if(entry)td.append(cell(entry,day));row.append(td);}table.append(row);}
-      const footer=node('tr');footer.append(node('th','Daily total'));for(const day of result.dates)footer.append(node('td',total(rows(day))));table.append(footer);host.append(table);
+      const footer=node('tr');footer.append(node('th','Daily total'));for(const day of result.dates)footer.append(node('td',total(rows(day))));table.append(footer);
+      const demand=node('tr');demand.append(node('th','Facility outstanding'));for(const day of result.dates){const td=node('td','Loading…');td.dataset.workloadDate=day.date;demand.append(td);}table.append(demand);host.append(table);
     }else{
       const month=node('div'),drill=node('div');month.className='availability-month';
-      for(const day of result.dates)month.append(button(day.date+' · '+total(rows(day)),()=>{drill.replaceChildren(node('h4',day.date));for(const person of rows(day)){const row=node('p',person.name+' ');row.append(cell(person,day));drill.append(row);}},message));
+      for(const day of result.dates){
+        const control=button(day.date+' · '+total(rows(day)),()=>{drill.replaceChildren(node('h4',day.date));for(const person of rows(day)){const row=node('p',person.name+' ');row.append(cell(person,day));drill.append(row);}},message);
+        const demand=node('small');demand.dataset.workloadDate=day.date;control.append(demand);month.append(control);
+      }
       host.append(month,drill);
     }
+    adminFetch('/admin/outstanding-production/workload'+range(result.dates[0].date,result.dates.at(-1).date))
+      .then(response=>response.ok?response.json():Promise.reject(Error('Workload unavailable')))
+      .then(data=>{for(const day of data.days){const cell=host.querySelector('[data-workload-date="'+day.date+'"]');if(cell)cell.textContent=fmt(day.required)+(day.unknown?' + unknown':'')+(day.capacity.shortage>0?' · Shortage '+fmt(day.capacity.shortage):'');}})
+      .catch(()=>{for(const cell of host.querySelectorAll('[data-workload-date]'))cell.textContent='Workload unavailable';});
   }
   async function availability(date=staffDate||today(),selectedEmployee) {
     staffDate=date;

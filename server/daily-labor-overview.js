@@ -7,7 +7,7 @@ module.exports=function dailyLaborOverview({capacity,outstanding,labor,location,
       capacity.dashboard(date,date),outstanding.schedule(date),labor.operationsActivity(date),outstanding.operationsSummary(date)
     ]);
     const day=dashboard.days[0];
-    const centralized=outstanding.workload?await outstanding.workload({from:date,to:date}):null;
+    const centralized=outstanding.workload?await outstanding.workload({from:date,to:date},dashboard):null;
     const remainingDay=centralized?.days[0];
     const credited=new Set(day.creditedAllocations);
     const byRequirement=new Map();

@@ -5,6 +5,7 @@ const {batchMeasurementScope,standardizedMeasurementScope}=require('./production
 const {createRateMatching,confirmedRateMappings}=require('./production-rate-matching');
 const {fingerprint}=require('./production-rate-catalog');
 const {fail}=require('./production-requirement-config');
+const {PROCESSES}=require('./standard-processes');
 
 const MAX_RESPONSE=4*1024*1024;
 const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
@@ -51,8 +52,20 @@ function checkedCatalog(payload,peer) {
           !(c.phase===null||string(c.phase,60))||!hex(c.processFingerprint)||
           !(size===null||(size&& (size.quantity===null||positive(size.quantity))&&(size.unit===null||string(size.unit,60))))||
           (c.ready&&(!c.method||!c.unit||!positive(size?.quantity)||!size.unit)))throw fail('Invalid peer process contract.',502);
+      let standardProcess,processModel;
+      if(c.standardProcess!=null){
+        const p=c.standardProcess;
+        if(row.kind!=='requirement'||!PROCESSES.some(process=>process.key===p.key&&process.phase===c.phase)||p.applicable!==true||p.measurement!=='combined-person-hours'||row.taskKey!==null)throw fail('Invalid standardized peer process.',502);
+        standardProcess={key:p.key,applicable:true,measurement:p.measurement};
+      }
+      if(c.processModel!=null){
+        const model=c.processModel;
+        if(row.kind!=='product'||model.version!==1||model.measurement!=='combined-person-hours'||!Array.isArray(model.applicability)||model.applicability.length!==PROCESSES.length||
+          model.applicability.some((entry,index)=>entry.key!==PROCESSES[index].key||typeof entry.applicable!=='boolean'))throw fail('Invalid standardized peer applicability.',502);
+        processModel={version:1,measurement:model.measurement,applicability:model.applicability.map(entry=>({key:entry.key,applicable:entry.applicable}))};
+      }
       contract={ready:c.ready,method:c.method,basis:c.basis,unit:c.unit,
-        batchSize:size?{quantity:size.quantity,unit:size.unit}:null,phase:c.phase,processFingerprint:c.processFingerprint};
+        batchSize:size?{quantity:size.quantity,unit:size.unit}:null,phase:c.phase,processFingerprint:c.processFingerprint,...(standardProcess?{standardProcess}:{}),...(processModel?{processModel}:{})};
     }
     const clean={kind:row.kind,key:row.key,name:row.name,aliases:row.aliases,brand:row.brand,
       productKey:row.productKey,taskKey:row.taskKey,contract,requirements:row.requirements};
@@ -66,6 +79,12 @@ function checkedCatalog(payload,peer) {
     (row.kind!=='product'&&row.requirements.length>0)||row.requirements.some(id=>keys.get(id)?.productKey!==row.key))) {
     throw fail('Ambiguous peer catalog relationships.',502);
   }
+  for(const product of entries.filter(row=>row.contract?.processModel)){
+    const expected=product.contract.processModel.applicability.filter(row=>row.applicable).map(row=>row.key);
+    const actual=product.requirements.map(id=>keys.get(id)?.contract?.standardProcess?.key);
+    if(expected.length!==actual.length||expected.some((value,index)=>value!==actual[index]))throw fail('Standardized peer applicability does not match requirements.',502);
+  }
+  if(entries.some(row=>row.contract?.standardProcess&&!keys.get(row.productKey)?.contract?.processModel))throw fail('Standardized requirement has no reviewed process model.',502);
   return {location:peer,entries};
 }
 
@@ -115,7 +134,7 @@ function createProductionRateExchange({location,env,allSql,getSql,runSql,withTra
       if(mapping.kind==='requirement'){
         const approval=record.requirement.approval;
         const rate=rateFromApproval(approval,mapping.identity,location);
-        if(instant(approval?.approvedAt)&&eligibleOrigin(rate,location,mapping.identity)&&!(await review?.activeReplacement(record))){
+        if((!record.requirement.processKey||rate.source==='local_manual')&&instant(approval?.approvedAt)&&eligibleOrigin(rate,location,mapping.identity)&&!(await review?.activeReplacement(record))){
           const safe={...rate,calculatedAt:approval.approvedAt,
             evidenceRevision:fingerprint([record.profileId,record.localId,approval.source,approval.seconds,approval.approvedAt,rate.sample])};
           rates.push(checkedRate(safe,location));
@@ -124,7 +143,8 @@ function createProductionRateExchange({location,env,allSql,getSql,runSql,withTra
       if(!mapping.measurementEligible||mapping.identity.basis==='per-occurrence'||!record.profileId)continue;
       const itemId=mapping.kind==='product'?record.localId:record.itemId;
       const standardized=await outstanding.standardizedBatches?.(itemId,record.profileId)||[];
-      if(standardized.length){
+      if(record.requirement?.processKey||record.config?.standardized){
+        if(!standardized.length)continue;
         const scopes=new Set(standardized.map(batch=>standardizedMeasurementScope(batch.processPlan,record.descriptor.contract.batchSize.unit)));
         if(scopes.size===1){
           const result=await outstanding.completedAverages({location,identity:mapping.identity,localItemId:itemId,

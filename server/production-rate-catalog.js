@@ -2,6 +2,7 @@ const {createHash}=require('node:crypto');
 const {centralDay}=require('./production-labor');
 const {quantities}=require('./production-forecast');
 const {variable}=require('./production-requirement-config');
+const {PROCESSES}=require('./standard-processes');
 const {groupingSuggestions}=require('./production-grouped-tasks');
 const {nonProductionBatchItemNames}=require('../public/production-calendar-config');
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -31,7 +32,9 @@ function requirementContract(config,req) {
         (mode!=='per-unit'||positive(resolved.laborQuantity))&&positive(resolved.finishedOutputQuantity);
     }catch{ready=false;}
   }
-  const process={...(req.processKey?{processKey:req.processKey,dependencies:req.processDependencies,schedulingNote:req.schedulingNote}:{}),phase:req.phase,designation:req.designation,disposition:req.disposition,
+  const standardProcess=req.processKey?{key:req.processKey,applicable:req.disposition==='included',measurement:'combined-person-hours'}:null;
+  if(standardProcess&&(!config.standardized||!PROCESSES.some(row=>row.key===standardProcess.key&&row.phase===req.phase)||!standardProcess.applicable||req.taskId!=null||req.timingTaskId!=null))ready=false;
+  const process={...(standardProcess?{processKey:req.processKey,dependencies:req.processDependencies,schedulingNote:req.schedulingNote}:{}),phase:req.phase,designation:req.designation,disposition:req.disposition,
     condition:norm(req.condition),alternative:norm(req.alternative),taskBasis:basis(req.taskBasis),
     timingBasis:basis(req.timingBasis),outputBasis:basis(req.outputBasis),scheduleConversion:conversion(req.scheduleConversion),
     timingConversion:conversion(req.timingConversion),handledConversion:conversion(req.handledConversion),
@@ -39,7 +42,7 @@ function requirementContract(config,req) {
     outputSource:req.outputSource||null,labor:{method:method||null,setupSeconds:req.labor?.setupSeconds??null,waitingSeconds:req.labor?.waitingSeconds??null},
     materials:(req.packagingMaterials||[]).map(row=>({name:norm(row.name),basis:basis(row.basis),conversion:conversion(row.conversion)}))};
   return {ready,method:method||null,basis:mode,unit:unit||null,batchSize,
-    phase:req.phase||null,processFingerprint:fingerprint([batchSize,process])};
+    phase:req.phase||null,processFingerprint:fingerprint([batchSize,process]),...(standardProcess?{standardProcess}:{})};
 }
 
 function descriptor(value) {
@@ -67,7 +70,10 @@ async function buildCatalog({location,allSql,clock=()=>new Date(),tx}) {
     if(excluded.has(norm(item.name)))continue;
     const productKey=key(location,'product',item.id), version=latest.get(item.id);
     const config=version?JSON.parse(version.config_json):null;
-    const requirements=version?JSON.parse(version.requirements_json).filter(row=>row.disposition==='included'):[];
+    const allRequirements=version?JSON.parse(version.requirements_json):[];
+    const requirements=allRequirements.filter(row=>row.disposition==='included');
+    if(config?.standardized)requirements.sort((a,b)=>PROCESSES.findIndex(row=>row.key===a.processKey)-PROCESSES.findIndex(row=>row.key===b.processKey));
+    const processModel=config?.standardized?{version:1,measurement:'combined-person-hours',applicability:PROCESSES.map(process=>({key:process.key,applicable:allRequirements.some(req=>req.processKey===process.key&&req.disposition==='included')}))}:null;
     const related=[];
     for(const req of requirements){
       const timingTaskId=req.timingTaskId??req.taskId;
@@ -81,9 +87,9 @@ async function buildCatalog({location,allSql,clock=()=>new Date(),tx}) {
     }
     const batchSize=config?{quantity:config.batchQuantity??null,unit:config.batchBasis?.unit??null}:null;
     const ready=Boolean(config?.processConfirmed&&config.batchBasis?.confirmed&&positive(batchSize?.quantity)&&
-      related.length&&related.every(row=>row.contract.ready)&&requirements.every(row=>row.designation==='required'));
+      related.length&&related.every(row=>row.contract.ready)&&requirements.every(row=>row.designation==='required')&&(!processModel||allRequirements.length===PROCESSES.length&&new Set(allRequirements.map(row=>row.processKey)).size===PROCESSES.length&&PROCESSES.every(process=>allRequirements.some(row=>row.processKey===process.key))));
     const contract=config?{ready,method:'batch',basis:'per-batch',unit:batchSize.unit,batchSize,phase:null,
-      processFingerprint:fingerprint([batchSize,related.map(row=>row.contract.processFingerprint)])}:null;
+      processFingerprint:fingerprint([batchSize,related.map(row=>row.contract.processFingerprint),...(processModel?[processModel]:[])]),...(processModel?{processModel}:{})}:null;
     add({kind:'product',key:productKey,name:clean(item.name),aliases:[...new Set([
       item.common_name,item.distru_name,...String(item.alternate_names||'').split(/[\n;|]/),
       ...aliases.filter(row=>row.item_id===item.id).map(row=>row.metrc_name)].map(clean).filter(Boolean))].slice(0,40),

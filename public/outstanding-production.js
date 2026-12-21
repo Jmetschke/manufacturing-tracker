@@ -413,7 +413,7 @@ window.OutstandingProduction=(()=>{
         const totals=data.summary;
         summary.replaceChildren(node('p','Known outstanding across backlog · '+hours(totals.knownHours)+' · '+totals.unknownProcesses+' unknown requirements in '+totals.unknownBatches+' batches · '+totals.uncertainProcesses+' uncertain remaining estimates'),
           node('p','Scheduled '+hours(totals.scheduledHours)+' · Overdue '+hours(totals.overdueHours)+' · Unscheduled '+hours(totals.unscheduledHours)),
-          node('p','Period filtered confirmed labor '+hours(totals.periodScheduledHours)+' · Facility capacity '+hours(totals.available)+' · Confirmed outstanding demand and other commitments '+hours(totals.required)+' · '+totals.shortageDays+' shortage days'),
+          node('p','Period filtered confirmed labor '+hours(totals.periodScheduledHours)+' · '+(totals.availabilityIncompleteDays?'Known facility capacity (partial)':'Facility capacity')+' '+hours(totals.available)+' · Confirmed outstanding demand and other commitments '+hours(totals.required)+' · '+totals.shortageDays+' shortage days'),
           node('p','Advisory projected '+hours(totals.projectedHours)+' · Known labor still unprojected '+hours(totals.unprojectedHours)),
           node('p','Scheduled = confirmed today or later; overdue = confirmed dates in the past; unscheduled = remaining labor without allocations. Projections are advisory and never change schedules.'));
         if(data.warnings.length)summary.append(node('p',data.warnings.length+' batches require identity or calendar review.'));
@@ -435,6 +435,22 @@ window.OutstandingProduction=(()=>{
           processSummary.append(button(process.name+' · '+hours(total)+' · '+selected.filter(row=>row.hours===null).length+' unknown',()=>showRows(selected,process.name),notice));
         }
         summary.append(processSummary,button('Inspect all batches and processes',()=>showRows(data.rows,'All matching requirements'),notice));
+        const products=details('Remaining labor by product and batch');
+        const grouped=new Map();
+        for(const row of data.rows.filter(row=>!row.completed)){
+          if(!grouped.has(row.product))grouped.set(row.product,new Map());
+          const batches=grouped.get(row.product);
+          if(!batches.has(row.batchId))batches.set(row.batchId,[]);
+          batches.get(row.batchId).push(row);
+        }
+        const describe=rows=>hours(rows.reduce((sum,row)=>sum+(row.hours??0),0))+' · '+rows.filter(row=>row.hours===null).length+' unknown';
+        for(const [name,batches] of grouped){
+          const group=details(name+' · '+describe([...batches.values()].flat()));
+          for(const [id,rows] of batches)group.append(button(rows[0].cookDate+' · '+id+' · Priority '+rows[0].priority+' · '+describe(rows),()=>showRows(rows,name+' · '+id),notice));
+          products.append(group);
+        }
+        summary.append(products);
+
         chart.replaceChildren();
         const max=Math.max(1,...data.days.map(day=>Math.max(day.available??0,day.required+day.projected.reduce((sum,row)=>sum+row.hours,0))));
         const table=node('table');table.className='production-workload-table';
@@ -456,7 +472,7 @@ window.OutstandingProduction=(()=>{
           if(day.available!=null){const marker=node('span');marker.className='workload-capacity-marker';marker.style.left=(day.available/max*100)+'%';bar.append(marker);}
           line.append(dateButton,bar,numbers);chart.append(line);
           const tr=node('tr'),dateCell=node('td');dateCell.append(button(day.date,()=>showRows([...day.filtered,...day.filteredProjected],day.date),notice));tr.append(dateCell);
-          for(const value of [hours(day.available),hours(day.required),hours(day.filtered.reduce((sum,row)=>sum+(row.hours??0),0))+(day.filtered.some(row=>row.hours===null)?' + unknown':''),hours(projected),day.capacity.shortage>0?'Shortage '+hours(day.capacity.shortage):day.capacity.unused!==null?'Surplus '+hours(day.capacity.unused):'Incomplete'])tr.append(node('td',value));
+          for(const value of [hours(day.available)+(day.availabilityComplete?'':' + unknown'),hours(day.required),hours(day.filtered.reduce((sum,row)=>sum+(row.hours??0),0))+(day.filtered.some(row=>row.hours===null)?' + unknown':''),hours(projected),day.capacity.shortage>0?'Shortage '+hours(day.capacity.shortage):day.capacity.unused!==null?'Surplus '+hours(day.capacity.unused):'Incomplete'])tr.append(node('td',value));
           table.append(tr);
         }
         const alt=details('Numerical daily workload table');alt.open=true;const scroll=node('div');scroll.className='workload-table-scroll';scroll.append(table);alt.append(scroll);chart.append(alt);

@@ -5,7 +5,7 @@ const {randomUUID}=require('node:crypto');
 const {once}=require('node:events');
 const express=require('express');
 const {SOURCE}=require('../server/production-rate-resolution');
-const {aggregateCompletedBatches}=require('../server/production-average-measurements');
+const {aggregateCompletedBatches,completedBatchSample,standardizedMeasurementScope}=require('../server/production-average-measurements');
 const {createProductionRateExchange,exchangeConfig,checkedRate}=require('../server/production-rate-exchange');
 const {createRateReview}=require('../server/production-rate-review');
 const {requirementContract}=require('../server/production-rate-catalog');
@@ -36,9 +36,10 @@ function store(location){
   db.prepare('INSERT INTO production_forecast_snapshots VALUES (?,?,?,?,?)').run(batch,item,version,1,JSON.stringify({estimate:{scheduledBasis:'piece',rows:[{
     id:req.id,phase:'Packaging',taskId:task,approvedRate:{mode:'seconds-per-unit'},laborBasis:'piece',finishedOutputBasis:'piece',fixedLaborSeconds:0
   }]}}));
+  let transactions=Promise.resolve();
   const params=({allSql:async(sql,args=[])=>db.prepare(sql).all(...args),
     getSql:async(sql,args=[])=>db.prepare(sql).get(...args),runSql:async(sql,args=[])=>db.prepare(sql).run(...args),
-    withTransaction:async fn=>{db.exec('BEGIN');try{const result=await fn(db);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}});
+    withTransaction:fn=>{const operation=transactions.then(async()=>{db.exec('BEGIN');try{const result=await fn(db);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}});transactions=operation.catch(()=>{});return operation;}});
   const outstanding={seconds:300,completedAverages:async input=>{
     assert.equal(input.localItemId,item);
     assert.ok(input.localScope);
@@ -61,7 +62,7 @@ async function service(host,peer,location,data,clock){
   host.app.get('/internal/production-rates/v1/catalog',(req,res)=>instance.response(req,res,'catalog'));
   host.app.get('/internal/production-rates/v1/rates',(req,res)=>instance.response(req,res,'rates'));
   instance.register(host.app);await instance.initialize();
-  const review=createRateReview({location,...data.params,exchange:instance,clock,
+  const review=createRateReview({location,...data.params,exchange:instance,localMeasured:data.outstanding.localMeasured,clock,
     requireAdmin:(req,res)=>req.get('x-test-admin')==='yes'||(res.status(403).end(),false)});
   await review.initialize();review.register(host.app);instance.attachReview(review);instance.review=review;
   return instance;
@@ -317,13 +318,26 @@ test('planning consumers use one reviewed origin in both directions, retain loca
   }
 });
 
+function standardize(data,req){
+  const {PROCESSES}=require('../server/standard-processes');
+  const config={...profile(),standardized:true};
+  const requirements=PROCESSES.map(process=>process.key===req.processKey?{...req,name:process.name,phase:process.phase}:
+    {...requirement(null),id:randomUUID(),name:process.name,phase:process.phase,processKey:process.key,disposition:'excluded',approval:null,processDependencies:[],schedulingNote:''});
+  const plan={profileVersionId:data.version,itemId:data.item,processes:requirements.map(row=>({id:row.id,key:row.processKey,applicable:row.disposition==='included',batchTaskId:row.disposition==='included'?randomUUID():null}))};
+  data.db.prepare('UPDATE production_profile_versions SET config_json=?,requirements_json=?').run(JSON.stringify(config),JSON.stringify(requirements));
+  data.db.prepare('DELETE FROM production_forecast_snapshots').run();
+  const batchId=randomUUID();
+  data.outstanding.standardizedBatches=async()=>[{id:batchId,processPlan:plan}];
+  return {config,requirements,plan,batchId};
+}
+
 test('mapped historical estimates offer individual remote replacement review and preserve accepted evidence',async t=>{
   const il=store('IL'),ny=store('NY'),a=await endpoint(),b=await endpoint(),clock=()=>new Date(when);
   t.after(()=>{il.db.close();ny.db.close();a.server.close();b.server.close();});
   for(const [site,data] of [['IL',il],['NY',ny]]){
     const req={...data.req,processKey:'packaging',processDependencies:[],schedulingNote:'',taskId:null,timingTaskId:null,labor:{method:'fixed-batch'},
       approval:{...data.req.approval,source:site==='IL'?'mapped':'manual',mode:'fixed-batch',basis:null,seconds:400,evidenceRevision:'mapping-v1'}};
-    data.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify([req]));
+    standardize(data,req);
   }
   const left=await service(a,b,'IL',il,clock),right=await service(b,a,'NY',ny,clock);
   for(const host of [a,b])await call(host,'/refresh',{kind:'catalog'});
@@ -336,4 +350,67 @@ test('mapped historical estimates offer individual remote replacement review and
   ny.outstanding.seconds=250;await call(a,'/refresh',{kind:'rates'});row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,300);assert.equal(row.proposal.proposed.value,250);
   await reviewCall(a,'/decision',reviewDecision(row,'restore'));row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.mapped);assert.equal(row.effective.value,400);
   assert.ok((await right.exportRates()).rates.some(row=>row.source===SOURCE.manual));
+});
+
+test('standardized compatibility and real measured evidence without snapshots, protected local values and concurrent decisions',async t=>{
+  const il=store('IL'),ny=store('NY'),a=await endpoint(),b=await endpoint(),clock=()=>new Date(when);
+  t.after(()=>{il.db.close();ny.db.close();a.server.close();b.server.close();});
+  const {createHash}=require('node:crypto');
+  const {processScope}=require('../server/standard-processes');
+  const fixture=(location,data)=>{
+    const req={...data.req,processKey:'packaging',processDependencies:[],schedulingNote:'',taskId:null,timingTaskId:null,approval:location==='IL'?data.req.approval:null};
+    const {config,requirements,plan,batchId}=standardize(data,req);
+    const process=plan.processes.find(row=>row.applicable),scope=processScope(data.version,process,100);
+    const batch={id:batchId,itemId:data.item,quantity:100,profileVersionId:data.version,processPlan:plan,requirements:[{id:process.id,processKey:process.key,status:'completed',measurementScope:scope}]};
+    const outputRow=(task,kind)=>({id:randomUUID(),batch_id:batchId,item_id:data.item,batch_task_id:task,phase:null,basis:'piece',kind,quantity:100,revision:1,effective_at:when,recorded_at:when});
+    const detail={batch,measurementProfile:{id:data.version,item_id:data.item,config,requirements},progress:{batchId,classification:'completed',confirmed:{completedAt:when}},history:[],actual:{finalized:null,open:0,pending:0,unlinked:0},output:{available:true,planned:100,basis:'piece',history:[outputRow(null,'plan'),outputRow(null,'accepted'),outputRow(process.batchTaskId,'accepted')]}};
+    data.outstanding.valid=location==='NY';
+    data.outstanding.completedAverages=async input=>{
+      detail.checklistConfirmations=data.outstanding.valid?[{laborEntries:[{id:process.id,scope,basis:'person-hours',seconds:data.outstanding.seconds,sessionFingerprint:createHash('sha256').update('[]').digest('hex')}]}]:[];
+      const sample=completedBatchSample({...input,detail,sessions:[]});
+      return {rate:aggregateCompletedBatches([sample],when),excluded:sample.eligible?[]:[sample.reason]};
+    };
+    data.outstanding.localMeasured=async(record,identity)=> (await data.outstanding.completedAverages({location,identity,localItemId:data.item,
+      localScope:standardizedMeasurementScope(plan,'piece'),requirementId:record.localId})).rate;
+    return {req,requirements,config,plan};
+  };
+  const local=fixture('IL',il),remote=fixture('NY',ny);
+  const left=await service(a,b,'IL',il,clock),right=await service(b,a,'NY',ny,clock);
+  for(const host of [a,b])await call(host,'/refresh',{kind:'catalog'});
+  for(const host of [a,b])await call(host,'/review',decision(await call(host,''),'product'));
+  // Same product, incompatible standardized process identity must remain blocked.
+  const changed=remote.requirements.map(row=>row.processKey==='packaging'?{...row,outputConversion:{...equal,method:'group',factor:2}}:row);
+  ny.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify(changed));
+  await call(a,'/refresh',{kind:'catalog'});
+  await call(a,'/review',decision(await call(a,''),'requirement'),400);
+  ny.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify(remote.requirements));
+  await call(a,'/refresh',{kind:'catalog'});
+  for(const host of [a,b])await call(host,'/review',decision(await call(host,''),'requirement'));
+  for(const host of [a,b])await call(host,'/refresh',{kind:'rates'});
+  let row=(await reviewCall(a)).entries[0];
+  assert.equal(row.effective.source,SOURCE.manual);assert.equal(row.proposal.proposed.value,3);
+  assert.equal((await reviewCall(b)).entries[0].effective.source,SOURCE.completed);
+  assert.equal(ny.db.prepare('SELECT COUNT(*) n FROM production_forecast_snapshots').get().n,0);
+  assert.ok((await right.exportRates()).rates.some(rate=>rate.source===SOURCE.completed));
+  // Two different decisions race against one proposal. Exactly one wins.
+  const accepts=reviewDecision(row,'accept'),retains=reviewDecision(row,'retain');
+  const send=body=>fetch(a.url+'/admin/production-rate-review/decision',{method:'POST',headers:{'x-test-admin':'yes','content-type':'application/json'},body:JSON.stringify(body)});
+  const outcomes=await Promise.all([send(accepts),send(retains)]);
+  assert.deepEqual(outcomes.map(r=>r.status).sort(),[200,409]);
+  const success=outcomes[0].ok?accepts:retains;
+  const repeated=await send(success);assert.equal(repeated.status,200);
+  row=(await reviewCall(a)).entries[0];
+  if(row.accepted)await reviewCall(a,'/decision',reviewDecision(row,'restore'));
+  ny.outstanding.seconds=250;await call(a,'/refresh',{kind:'rates'});
+  row=(await reviewCall(a)).entries[0];assert.equal(row.proposal.proposed.value,2.5);
+  await reviewCall(a,'/decision',reviewDecision(row,'accept'));
+  ny.outstanding.valid=false;await call(a,'/refresh',{kind:'rates'});
+  row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,2.5);assert.equal(row.proposal,null);
+  await reviewCall(a,'/decision',reviewDecision(row,'restore'));
+  il.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify(local.requirements.map(req=>({...req,approval:null}))));
+  ny.outstanding.valid=true;await call(a,'/refresh',{kind:'rates'});
+  assert.equal((await reviewCall(a)).entries[0].effective.source,SOURCE.remoteMeasured);
+  il.outstanding.valid=true;
+  assert.equal((await reviewCall(a)).entries[0].effective.source,SOURCE.completed);
+  assert.ok((await left.exportRates()).rates.every(rate=>rate.origin==='IL'&&rate.source===SOURCE.completed));
 });
