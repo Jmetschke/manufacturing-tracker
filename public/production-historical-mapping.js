@@ -9,23 +9,23 @@ window.ProductionHistoricalMapping=(()=>{
   }
   function button(label,handler,feedback){const result=el('button',label);result.type='button';result.onclick=async()=>{result.disabled=true;try{await handler();feedback.textContent='';}catch(error){feedback.textContent=error.message;}finally{result.disabled=false;}};return result;}
   function sample(row){return `${number(row.secondsPerUnit)} seconds per recorded unit · ${number(row.quantity)} recorded quantity · ${number(row.valid)} observations · ${row.first||'Unknown date'} to ${row.last||'Unknown date'}`;}
-  function mount(parent,version,onApproved,{needSaved=()=>{},onDirty=()=>{}}={}){
+  function mount(parent,version,onApproved,{needSaved=()=>{},onDirty=()=>{},onSaved=()=>{}}={}){
     const section=el('details',null,'requirements-card'),feedback=el('p'),content=el('div');
     feedback.setAttribute('role','status');
     section.append(el('summary','Historical Task Mapping'),feedback,content);parent.append(section);
     const root='/admin/historical-task-mapping/'+version.item_id;
-    let loaded=false, generation=0, timer, reviewerName="";
+    let loaded=false, generation=0, timer;
     async function load(){
       const data=await api(root+'?versionId='+encodeURIComponent(version.id));
       content.replaceChildren();
-      const reviewer=field(content,'Reviewing administrator',{value:reviewerName});reviewer.oninput=()=>{reviewerName=reviewer.value;};
+      content.append(el('p','Map tasks to their production process. Timing evidence and measurement units are reviewed separately.'));
       const rows=[], table=el('div',null,'historical-mapping-table'), output=el('section',null,'requirements-card');
       content.append(table);
       const header=el('div',null,'historical-mapping-row mapping-header');
       for(const title of ['Historical task','Average sec/unit','Observations','Standardized process','Status'])header.append(el('strong',title));
       table.append(header);
       for(const task of data.tasks){
-        const prior=task.mapping,old=prior?.evidence||{};
+        const prior=task.mapping,old=task.timingEvidence||prior?.evidence||{};
         const group=el('article',null,'historical-mapping-group'),row=el('div',null,'historical-mapping-row');
         table.append(group);group.append(row);
         row.append(el('strong',task.name),el('span',number(task.sample.secondsPerUnit)),el('span',number(task.sample.valid)));
@@ -39,41 +39,41 @@ window.ProductionHistoricalMapping=(()=>{
         const factor=field(special,'Conversion factor',{type:'number',value:old.conversion?.factor??1});factor.step='any';
         const rounding=field(special,'Rounding',{choices:[['exact','Exact'],['up','Round up'],['down','Round down'],['nearest','Nearest']],value:old.conversion?.rounding||'exact'});
         const extras=el('div',null,'requirements-grid');advanced.append(extras);
-        const distinct=field(extras,'Confirm distinct labor (no duplicate work)',{type:'checkbox',value:old.distinctLabor});
+        const distinct=field(extras,'Include distinct labor (uncheck for overlapping or duplicate work)',{type:'checkbox',value:old.distinctLabor??true});
         const from=field(extras,'Sample start date',{type:'date',value:old.from||''}),to=field(extras,'Sample end date',{type:'date',value:old.to||''});
         const alternativeGroup=field(extras,'Alternative workflow group',{value:old.alternativeGroup||''}),alternativeMethod=field(extras,'Selected alternative method',{value:old.alternativeMethod||''});
         const reason=field(extras,'Optional review note',{value:''});
         const isMapped=()=>data.processes.some(p=>p.key===select.value);
-        const sameUnit=()=>historicalBasis.value.trim().toLowerCase()===data.config.batchBasis.unit&&Boolean(data.config.batchBasis.unit);
+        const sameUnit=()=>historicalBasis.value.trim().toLowerCase()===data.config.batchBasis.unit&&data.config.batchBasis.confirmed;
+        const exactUnit=()=>sameUnit()&&method.value==='unit'&&rounding.value==='exact';
+        const usable=task.sample.secondsPerUnit>0;
         function visibility(){
-          unitBox.hidden=!isMapped();special.hidden=sameUnit()&&method.value==='unit'&&rounding.value==='exact';
+          unitBox.hidden=!isMapped()||!usable;special.hidden=exactUnit();confirmation.parentElement.hidden=exactUnit();distinct.parentElement.hidden=!usable;
         }
         const state={task,status,revision:prior?.revision||0,dirty:false,body(){
           const mapped=isMapped(),unit=historicalBasis.value.trim().toLowerCase();
-          const exact=sameUnit()&&method.value==='unit'&&rounding.value==='exact';
+          const exact=exactUnit();
           return {versionId:version.id,taskId:task.id,revision:state.revision,status:mapped?'mapped':select.value,processKey:mapped?select.value:null,
-            timingBasis:{unit,confirmed:confirmation.checked},conversion:{method:exact?'unit':method.value,factor:exact?1:Number(factor.value),rounding:exact?'exact':rounding.value,confirmed:confirmation.checked},
-            distinctLabor:distinct.checked||allDistinct.checked,from:from.value||null,to:to.value||null,alternativeGroup:alternativeGroup.value,alternativeMethod:alternativeMethod.value,
-            reviewer:reviewer.value,reason:reason.value||'Administrator reviewed historical task mapping: '+select.options[select.selectedIndex].text};
+            ...(usable?{timingBasis:{unit,confirmed:exact||confirmation.checked},conversion:unit?{method:exact?'unit':method.value,factor:exact?1:Number(factor.value),rounding:exact?'exact':rounding.value,confirmed:exact||confirmation.checked}:null}:{}),
+            distinctLabor:distinct.checked,from:from.value||null,to:to.value||null,alternativeGroup:alternativeGroup.value,alternativeMethod:alternativeMethod.value,
+            reason:reason.value||'Administrator reviewed historical task mapping: '+select.options[select.selectedIndex].text};
         }};
         const changed=()=>{state.dirty=true;onDirty(true);status.textContent='Unsaved';visibility();schedulePreview();};
         for(const control of [historicalBasis,method,factor,rounding])control.addEventListener('input',()=>{confirmation.checked=false;});
         group.addEventListener('input',changed);group.addEventListener('change',changed);rows.push(state);visibility();
       }
-      const allDistinct=field(content,'Confirm selected mappings represent distinct labor',{type:'checkbox'});
-      allDistinct.onchange=()=>schedulePreview();
       const save=button('Save Historical Mappings',async()=>{
         needSaved();
-        if(!reviewer.value.trim())throw Error('Enter the reviewing administrator.');
-        for(const row of rows.filter(row=>row.dirty).sort((a,b)=>Number(a.body().status==='mapped')-Number(b.body().status==='mapped'))){
+        let savedAny=false;
+        try{for(const row of rows.filter(row=>row.dirty).sort((a,b)=>Number(a.body().status==='mapped')-Number(b.body().status==='mapped'))){
           const body=row.body(),key=JSON.stringify(body);
           if(row.pending?.key!==key){
             const preview=await api(root+'/preview',body);
             row.pending={key,body:{...body,token:preview.token,confirmed:true,requestId:window.newProductionRequestId()}};
           }
           await api(root+'/decision',row.pending.body);
-          row.dirty=false;row.revision++;row.pending=null;row.status.textContent='Saved';onDirty(rows.some(row=>row.dirty));
-        }
+          savedAny=true;row.dirty=false;row.revision++;row.pending=null;row.status.textContent='Saved';onDirty(rows.some(row=>row.dirty));
+        }}finally{if(savedAny)await onSaved();}
         await load();
       },feedback);
       content.append(save,output);
@@ -87,7 +87,7 @@ window.ProductionHistoricalMapping=(()=>{
         if(sequence!==generation||!output.isConnected)return;
         output.replaceChildren(el('h4','Combined historical labor per standard batch'));
         if(value.provisional)output.append(el('p','Unsaved mapping preview'));
-        for(const row of rows.filter(row=>row.dirty))row.status.textContent=value.errors.find(error=>error.taskId===row.task.id)?.message||'Ready to review';
+        for(const row of rows.filter(row=>row.dirty))row.status.textContent=value.errors.find(error=>error.taskId===row.task.id)?.message||(row.task.sample.secondsPerUnit>0?'Ready to save':'Ready to save · no usable timing');
         for(const process of value.processes){
           const name=data.processes.find(p=>p.id===process.requirementId)?.name;
           const card=el('div',null,'mapping-estimate');
@@ -97,10 +97,9 @@ window.ProductionHistoricalMapping=(()=>{
           for(const issue of process.issues)details.append(el('p',issue));card.append(details);
           if(version.status==='draft'&&!proposals.length&&process.totalSeconds>0&&!version.requirements.some(req=>req.id===process.requirementId&&req.approval&&req.approval.source!=='mapped'))card.append(button('Approve Mapped Historical Estimate',async()=>{
             needSaved();if(rows.some(row=>row.dirty))throw Error('Save mapping changes first.');
-            if(!reviewer.value.trim())throw Error('Enter the reviewing administrator.');
-            if(!confirm('Approve '+name+' using the reviewed historical estimate?'))return;
+                if(!confirm('Approve '+name+' using the reviewed historical estimate?'))return;
             const current=await api(root+'/process-preview',{versionId:version.id,requirementId:process.requirementId,quantity:data.config.batchQuantity});
-            await onApproved(await api('/admin/production-requirements/versions/'+version.id+'/approve',{revision:version.revision,requirementId:process.requirementId,source:'mapped',token:current.token,reason:'Administrator approved combined mapped historical labor.',reviewer:reviewer.value,requestId:window.newProductionRequestId()}));
+            await onApproved(await api('/admin/production-requirements/versions/'+version.id+'/approve',{revision:version.revision,requirementId:process.requirementId,source:'mapped',token:current.token,reason:'Administrator approved combined mapped historical labor.',requestId:window.newProductionRequestId()}));
           },feedback));
           output.append(card);
         }

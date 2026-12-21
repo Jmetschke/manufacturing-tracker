@@ -10,6 +10,8 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core'
     taskA=db.prepare("SELECT id,name FROM tasks WHERE name='Counting (5\'\'s)'").get();
     if(!taskA)taskA=db.prepare('SELECT id,name FROM tasks ORDER BY id LIMIT 1').get();
     taskB=db.prepare('SELECT id,name FROM tasks WHERE id<>? ORDER BY id LIMIT 1').get(taskA.id);
+    const taskC=db.prepare('SELECT id FROM tasks WHERE id NOT IN (?,?) ORDER BY id LIMIT 1').get(taskA.id,taskB.id);
+    db.prepare('INSERT OR IGNORE INTO item_task_assignments(item_id,task_id) VALUES (?,?)').run(item.id,taskC.id);
     const insert=db.prepare('INSERT INTO time_logs(item_id,task_id,employee,work_date,start_time,end_time,duration_seconds,quantity) VALUES(?,?,?,?,?,?,?,?)');
     insert.run(item.id,taskA.id,'Synthetic Employee','2026-12-17','2026-12-17T08:00:00Z','2026-12-17T09:00:00Z',200,100);
     insert.run(item.id,taskB.id,'Synthetic Employee','2026-12-17','2026-12-17T09:00:00Z','2026-12-17T10:00:00Z',80,10);
@@ -35,15 +37,49 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core'
   const row=section.locator('.historical-mapping-group').filter({has:page.getByLabel('Map '+taskA.name,{exact:true})});
   await row.getByLabel('Map '+taskA.name,{exact:true}).selectOption('packaging');
   await row.getByLabel('Recorded historical measurement unit').fill('piece');
-  await row.getByLabel('Confirm recorded unit and conversion').check();
-  await section.getByLabel('Confirm selected mappings represent distinct labor').check();
-  await section.getByLabel('Reviewing administrator',{exact:true}).fill('Synthetic Reviewer');
+  assert.equal(await row.getByLabel('Confirm recorded unit and conversion').isVisible(),false);
+  assert.equal(await section.getByLabel('Reviewing administrator',{exact:true}).count(),0);
   await section.getByText('Unsaved mapping preview').waitFor();
   const saved=page.waitForResponse(response=>response.url().endsWith(mapping+'/decision')&&response.request().method()==='POST');
   await section.getByRole('button',{name:'Save Historical Mappings',exact:true}).click();assert.ok((await saved).ok());
   const req=draft.requirements.find(row=>row.processKey==='packaging');const combined=await api(mapping+'/process-preview',{versionId:draft.id,requirementId:req.id,quantity:250});
   assert.equal(combined.totalSeconds,700);assert.equal(combined.components.length,2);
+  const processRow=workspace.locator('.standard-process-row').filter({has:page.getByLabel('Packaging applicability',{exact:true})});
+  await processRow.getByText(/Combined historical average · 2.8 sec\/piece.*2 contributing tasks/).waitFor();
+  assert.equal(await processRow.getByLabel('Packaging estimated person-hours').getAttribute('placeholder'),'0.1944');
+  await processRow.getByText(/Combined historical average/).click();
+  await processRow.getByText(new RegExp(taskA.name.replace(/[.*+?^{}$()|[\]\\]/g,'\\$&')+' ·')).first().waitFor();
+  await workspace.getByText(/Complete batch estimate 0.1944 person-hours/).waitFor();
+  assert.equal((await api(route)).requirements.find(row=>row.id===req.id).approval,null);
+
+  const missingTask=view.tasks.find(task=>task.sample.valid===0);
+  assert.ok(missingTask);
+  if(missingTask){
+    const missingRow=section.locator('.historical-mapping-group').filter({has:page.getByLabel('Map '+missingTask.name,{exact:true})});
+    await missingRow.getByLabel('Map '+missingTask.name,{exact:true}).selectOption('packaging');
+    assert.equal(await missingRow.getByLabel('Recorded historical measurement unit').isVisible(),false);
+    const savedMissing=page.waitForResponse(response=>response.url().endsWith(mapping+'/decision')&&response.request().method()==='POST');
+    await section.getByRole('button',{name:'Save Historical Mappings',exact:true}).click();assert.ok((await savedMissing).ok());
+    await processRow.getByText(/Partial historical subtotal · 2.8 sec\/piece/).waitFor();
+    await workspace.getByText(/Partial known subtotal 0.1944 person-hours/).waitFor();
+    await missingRow.getByLabel('Map '+missingTask.name,{exact:true}).selectOption('excluded');
+    const savedExcluded=page.waitForResponse(response=>response.url().endsWith(mapping+'/decision')&&response.request().method()==='POST');
+    await section.getByRole('button',{name:'Save Historical Mappings',exact:true}).click();assert.ok((await savedExcluded).ok());
+    await processRow.getByText(/Combined historical average · 2.8 sec\/piece/).waitFor();
+  }
   for(const width of [320,390,768,1024,1440]){await page.setViewportSize({width,height:850});assert.ok(await workspace.locator('.standard-process-row').first().evaluate(el=>el.getBoundingClientRect().width<=innerWidth));}
+  // A saved manual estimate has precedence while the historical breakdown remains visible.
+  await processRow.getByLabel('Packaging estimated person-hours').fill('1');
+  const manualSaved=page.waitForResponse(response=>response.url().endsWith(route+'/approve')&&response.request().method()==='POST');
+  await workspace.getByRole('button',{name:'Save Draft',exact:true}).click();assert.ok((await manualSaved).ok());
+  await workspace.getByText(/Complete batch estimate 1 person-hours/).waitFor();
+  await processRow.getByText(/Combined historical average · 2.8 sec\/piece.*2 contributing tasks/).waitFor();
+  assert.equal((await api(route)).requirements.find(row=>row.id===req.id).approval.source,'manual');
+  await processRow.getByLabel('Packaging estimated person-hours').fill('');
+  const cleared=page.waitForResponse(response=>response.url().endsWith(route)&&response.request().method()==='PUT');
+  await workspace.getByRole('button',{name:'Save Draft',exact:true}).click();assert.ok((await cleared).ok());
+  await workspace.getByText(/Complete batch estimate 0.1944 person-hours/).waitFor();
+  await section.locator(':scope > summary').click();
   page.once('dialog',dialog=>dialog.accept());
   const approved=page.waitForResponse(response=>response.url().endsWith(route+'/approve')&&response.request().method()==='POST');await section.getByRole('button',{name:'Approve Mapped Historical Estimate'}).click();assert.ok((await approved).ok());
   draft=await api(route);const profile=await api(route+'/publish',{revision:draft.revision,reason:'Published reviewed mapped process',requestId:randomUUID()});

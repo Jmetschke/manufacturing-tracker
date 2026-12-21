@@ -501,7 +501,10 @@ window.ProductionRequirements = (() => {
       input.disabled=!draft||req.disposition!=='included';
       const source=node('span',null,'standard-rate-source'),state=node('span',null,'standard-config-status');
       main.append(source,state);card.append(main);
-      display.set(req.id,{source,state});inputs.set(req.id,input);
+      const historical=node('details',null,'standard-historical-estimate');
+      const historicalHeading=node('summary','Historical labor estimate'),historicalBody=node('div');
+      historical.append(historicalHeading,historicalBody);card.append(historical);
+      display.set(req.id,{source,state,historical,historicalHeading,historicalBody});inputs.set(req.id,input);
       input.addEventListener('input',()=>{
         if(input.value===''&&!manual&&!manualEntries.has(req.id))return;
         if(input.value===''&&!manual){manualEntries.delete(req.id);}
@@ -524,26 +527,45 @@ window.ProductionRequirements = (() => {
     summary.append(node('h4','Batch labor summary'),summaryValues,review);
     review.append(node('summary','Review and publication'));
     const reviewBody=node('div');review.append(reviewBody);
-    let estimates=new Map(),renderedVersion=version.id,renderedRevision=version.revision;
+    let estimates=new Map(),historicalEstimates=new Map(),historicalLoaded=false,renderedVersion=version.id,renderedRevision=version.revision;
     function updateSummary(){
-      let known=0,missing=0,applicable=0;
+      let known=0,knownCount=0,missing=0,applicable=0,previewCount=0;
+      const dirty=JSON.stringify([version.config,version.requirements])!==original;
       for(const req of version.requirements){
-        const {source,state}=display.get(req.id);
+        const {source,state,historical,historicalHeading,historicalBody}=display.get(req.id);
+        historical.hidden=req.disposition!=='included';
         if(req.disposition!=='included'){source.textContent='—';state.textContent=req.disposition==='excluded'?'Not Applicable':'Needs review';state.dataset.state='unknown';continue;}
         applicable++;
         const pending=manualEntries.has(req.id),entered=manualEntries.get(req.id),estimate=estimates.get(req.id);
-        // Once the editable scope changes, stored previews are clearly marked
-        // stale. Raw fixed-batch approvals remain visible for review only.
-        const dirty=JSON.stringify([version.config,version.requirements])!==original;
-        const seconds=pending?(Number.isFinite(entered)&&entered>0?entered*3600:null):dirty?null:estimate?.laborSeconds??null;
-        const provenance=pending?'Manual estimate · unsaved':estimate?.rateProvenance?.label||req.approval?.name||'Estimate unavailable';
+        const mapped=dirty?null:historicalEstimates.get(req.id);
+        const contribution=mapped?.totalSeconds??mapped?.knownSeconds??null;
+        const components=mapped?.components||[],contributors=components.filter(row=>row.seconds!=null).length;
+        const average=contribution!=null&&mapped.quantity>0?contribution/mapped.quantity:null;
+        historicalHeading.textContent=contribution==null?'Historical labor · unavailable · '+contributors+' contributing tasks':
+          (mapped.totalSeconds==null?'Partial historical subtotal · ':'Combined historical average · ')+number(average)+' sec/'+(mapped.sourceBasis?.unit||'standard unit')+' · '+hoursLabel(contribution)+' per batch · '+contributors+' contributing tasks';
+        historicalBody.replaceChildren();
+        if(components.length)for(const component of components){
+          const body=component.seconds==null?'Unavailable':hoursLabel(component.seconds)+' per batch · '+number(component.seconds/mapped.quantity)+' sec/'+(mapped.sourceBasis?.unit||'standard unit');
+          historicalBody.append(node('p',component.taskName+' · '+body+' · '+number(component.sample?.valid??0)+' observations'));
+          for(const issue of component.issues||[])historicalBody.append(node('p',issue));
+        }
+        for(const issue of mapped?.issues||[])historicalBody.append(node('p',issue));
+        if(!mapped)historicalBody.append(node('p',dirty?'Save configuration to recalculate historical labor.':historicalLoaded?'Set a standard batch quantity and map historical activities.':'Loading saved historical mappings…'));
+        let seconds=pending?(Number.isFinite(entered)&&entered>0?entered*3600:null):dirty?null:estimate?.laborSeconds??null;
+        let provenance=pending?'Manual estimate · unsaved':estimate?.rateProvenance?.label||req.approval?.name||'Estimate unavailable';
+        let partial=false;
+        if(seconds==null&&!pending&&!dirty&&contribution!=null){
+          seconds=contribution;partial=mapped.totalSeconds==null;previewCount++;
+          provenance=partial?'Mapped historical · partial subtotal':'Mapped historical estimate · pending approval';
+        }
         source.textContent=provenance;
         inputs.get(req.id).placeholder=seconds==null?'Unknown':number(seconds/3600);
-        if(seconds!=null){known+=seconds;state.textContent=pending?'Ready to save':'Estimated';state.dataset.state='ready';}
-        else{missing++;state.textContent=dirty&&!pending?'Save to recalculate':'Estimate incomplete';state.dataset.state='unknown';}
+        if(seconds!=null){known+=seconds;knownCount++;state.textContent=partial?'Partial historical subtotal · review missing evidence':pending?'Ready to save':'Estimated';state.dataset.state=partial?'unknown':'ready';}
+        else{state.textContent=dirty&&!pending?'Save to recalculate':'Estimate unavailable · '+(mapped?.issues?.[0]||estimate?.issues?.[0]||'No usable labor estimate');state.dataset.state='unknown';}
+        if(seconds==null||partial)missing++;
       }
       summaryValues.replaceChildren(node('p',applicable+' applicable processes · '+missing+' unresolved estimates'),
-        node('strong',missing?'Known subtotal '+hoursLabel(applicable>missing?known:null):'Total '+hoursLabel(applicable?known:null)));
+        node('strong',knownCount===0?'Batch labor estimate unavailable':missing?'Partial known subtotal '+hoursLabel(known):'Complete batch estimate '+hoursLabel(known)+(previewCount?' · includes unapproved mapped estimates':'')));
       reviewBody.replaceChildren();
       if(hasEdits())reviewBody.append(node('p','Save the reviewed configuration to refresh publication checks.'));
       else{
@@ -578,7 +600,13 @@ window.ProductionRequirements = (() => {
       if(version?.id!==renderedVersion||version.revision!==renderedRevision||!rows.isConnected)return;
       estimates=new Map(value.rows.map(row=>[row.id,row]));updateSummary();
     }).catch(error=>{if(rows.isConnected)message(error.message);});
-    window.ProductionHistoricalMapping?.mount(workspace,version,refresh,{needSaved,onDirty:value=>{mappingDirty=value;}});
+    async function refreshHistorical(){
+      const response=await api('/admin/historical-task-mapping/'+version.item_id+'/draft-preview',{method:'POST',body:{versionId:renderedVersion,proposals:[]}});
+      if(version?.id!==renderedVersion||version.revision!==renderedRevision||!rows.isConnected)return;
+      historicalEstimates=new Map(response.processes.map(row=>[row.requirementId,row]));historicalLoaded=true;updateSummary();
+    }
+    refreshHistorical().catch(error=>{if(rows.isConnected)message(error.message);});
+    window.ProductionHistoricalMapping?.mount(workspace,version,refresh,{needSaved,onDirty:value=>{mappingDirty=value;},onSaved:refreshHistorical});
     if(version.status==='published')workspace.append(transitionPanel(version));
     const history=node('details');history.append(node('summary','Forecasts, archive and audit history'),versionActions(draft,{hidePublish:true}));workspace.append(history);
   }

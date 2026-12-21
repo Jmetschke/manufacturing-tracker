@@ -65,7 +65,8 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
     const [catalog,historyRows,data]=await Promise.all([tasks(itemId,tx),events(itemId,tx),samples(item,null,null,tx)]);
     const current=latest(historyRows);
     return {item,versionId,profileStatus:version.status,config:version.config,processes:version.requirements.map(req=>({id:req.id,key:req.processKey,name:req.name,applicable:req.disposition==='included',method:req.labor.method})),
-      tasks:catalog.map(task=>({ ...task,sample:data.get(task.id)||missingSample(),mapping:current.get(task.id)||null })),history:historyRows};
+      tasks:catalog.map(task=>({ ...task,sample:data.get(task.id)||missingSample(),mapping:current.get(task.id)||null,
+        timingEvidence:historyRows.findLast(row=>row.task_id===task.id&&row.status==='mapped')?.evidence||null })),history:historyRows};
   }
   async function mappingPreview(itemId,body,tx){
     const item=await product(itemId,tx),version=await findProfile(body.versionId,tx);
@@ -75,7 +76,7 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
     if(!task||!['mapped','excluded','deferred','inactive'].includes(body.status))throw fail('Choose an individual historical task and mapping decision.');
     if((prior?.revision||0)!==body.revision)throw fail('Historical mapping changed. Refresh before reviewing.',409);
     if(body.status==='inactive'&&!prior)throw fail('Choose an existing mapping to deactivate.');
-    const reason=text(body.reason,1000),reviewer=text(body.reviewer,120);
+    const reason=text(body.reason,1000),reviewer=text(body.reviewer,120)||'Shared administrator';
     const from=date(body.from),to=date(body.to);if(from&&to&&from>to)throw fail('Choose a valid sample date range.');
     const sample=(await samples(item,from,to,tx)).get(task.id)||missingSample();
     const value={taskId:task.id,taskName:task.name,profileVersionId:version.id,status:body.status,reason,reviewer,from,to,sample};
@@ -83,27 +84,42 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
     if(body.status==='mapped'){
       const process=version.requirements.find(req=>req.processKey===body.processKey&&req.disposition==='included');
       if(!process)throw fail('Choose an applicable standardized process.');
-      const timingBasis=basis(body.timingBasis),sourceBasis=version.config.batchBasis,rule=bindConversion(conversion(body.conversion),sourceBasis,timingBasis);
-      if(!rule||!sourceBasis.confirmed||!timingBasis.confirmed||!rule.confirmed)throw fail('Confirm the recorded measurement unit and quantity conversion.');
-      const quantity=calculated(rule,amount(version.config.batchQuantity),sourceBasis,timingBasis,true);
-      if(body.distinctLabor!==true)throw fail('Confirm this historical activity represents distinct labor.');
+      // The task relationship is valid independently of its timing evidence.
+      // Reuse only a previously confirmed unit, or a unit explicitly declared
+      // for this historical activity. A matching product unit alone is not evidence.
+      const old=(prior?.status==='mapped'?prior:historyRows.findLast(row=>row.task_id===task.id&&row.status==='mapped'))?.evidence||{},sourceBasis=version.config.batchBasis;
+      const timingBasis=basis(Object.hasOwn(body,"timingBasis")?body.timingBasis:old.timingBasis);
+      let rule=conversion(Object.hasOwn(body,"conversion")?body.conversion:old.conversion);
+      if(timingBasis.confirmed&&sourceBasis.confirmed&&timingBasis.unit===sourceBasis.unit&&(!rule||(rule.method==='unit'&&rule.rounding==='exact'))){
+        rule=conversion({method:'unit',factor:1,rounding:'exact',confirmed:true});
+      }
+      rule=bindConversion(rule,sourceBasis,timingBasis);
       const alternativeGroup=text(body.alternativeGroup,120),alternativeMethod=text(body.alternativeMethod,120);
       if(Boolean(alternativeGroup)!==Boolean(alternativeMethod))throw fail('Provide both the alternative workflow group and selected method.');
-      if(alternativeGroup&&[...current.values()].some(row=>row.status==='mapped'&&row.task_id!==task.id&&row.evidence.alternativeGroup.toLowerCase()===alternativeGroup.toLowerCase()&&row.evidence.alternativeMethod.toLowerCase()!==alternativeMethod.toLowerCase()))throw fail('Mutually exclusive alternative methods cannot both contribute. Exclude or deactivate the other method first.',409);
-      Object.assign(value,{processKey:process.processKey,processId:process.id,sourceBasis,timingBasis,conversion:rule,distinctLabor:true,alternativeGroup,alternativeMethod,quantity});
-      issues.push(...sampleIssues(sample));if(!(quantity>0))issues.push('The conversion produces no positive historical labor quantity.');
+      if(alternativeGroup&&[...current.values()].some(row=>row.status==='mapped'&&row.task_id!==task.id&&(row.evidence.alternativeGroup||'').toLowerCase()===alternativeGroup.toLowerCase()&&(row.evidence.alternativeMethod||'').toLowerCase()!==alternativeMethod.toLowerCase()))throw fail('Mutually exclusive alternative methods cannot both contribute. Exclude or deactivate the other method first.',409);
+      const distinctLabor=Object.hasOwn(body,'distinctLabor')?body.distinctLabor===true:old.distinctLabor===true;
+      Object.assign(value,{processKey:process.processKey,processId:process.id,sourceBasis,timingBasis,conversion:rule,distinctLabor,alternativeGroup,alternativeMethod,quantity:null});
+      issues.push(...sampleIssues(sample));
+      if(sample.secondsPerUnit>0){
+        if(!sourceBasis.confirmed||!timingBasis.confirmed||!rule?.confirmed||!version.config.batchQuantity)issues.push('Confirm the recorded measurement unit and quantity conversion.');
+        else {
+          value.quantity=calculated(rule,amount(version.config.batchQuantity),sourceBasis,timingBasis,true);
+          if(!(value.quantity>0))issues.push('The conversion produces no positive historical labor quantity.');
+        }
+        if(!distinctLabor)issues.push('Review whether this historical activity represents distinct labor.');
+      }
     }
     return {token:fingerprint([site,itemId,version.id,version.revision,historyRows.map(row=>row.id),value,issues]),value,issues};
   }
   async function decide(itemId,body){
-    if(!uuid(body.requestId)||body.confirmed!==true||!text(body.reason,1000)||!text(body.reviewer,120))throw fail('Confirm the individual mapping, reviewing administrator and reason.');
+    if(!uuid(body.requestId)||body.confirmed!==true||!text(body.reason,1000))throw fail('Confirm the individual mapping and reason.');
     const digest=fingerprint(body);
     return withTransaction(async tx=>{
       const existing=await getSql('SELECT id,request_hash FROM production_historical_mapping_events WHERE location=? AND request_id=?',[site,body.requestId],tx);
       if(existing){if(existing.request_hash!==digest)throw fail('Request already used for another mapping.',409);return {id:existing.id};}
       const preview=await mappingPreview(itemId,body,tx);if(preview.token!==body.token)throw fail('Mapping or historical evidence changed. Preview again.',409);
       const id=randomUUID();await runSql('INSERT INTO production_historical_mapping_events VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-        [site,itemId,body.taskId,body.revision+1,id,body.status,clock().toISOString(),'admin · declared reviewer: '+preview.value.reviewer,body.requestId,digest,JSON.stringify({...preview.value,issues:preview.issues})],tx);return {id};
+        [site,itemId,body.taskId,body.revision+1,id,body.status,clock().toISOString(),body.reviewer?.trim()?'admin · declared reviewer: '+preview.value.reviewer:'admin · shared administrator',body.requestId,digest,JSON.stringify({...preview.value,issues:preview.issues})],tx);return {id};
     });
   }
   async function processPreview(version,requirementId,scheduled,tx,proposed=null){
@@ -122,7 +138,9 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
       const range=JSON.stringify([value.from,value.to]);if(!cache.has(range))cache.set(range,await samples(item,value.from,value.to,tx));
       const currentSample=cache.get(range).get(task.id)||missingSample();
       const warnings=sampleIssues(currentSample);
-      if(value.sample.evidenceRevision!==currentSample.evidenceRevision)warnings.push('Historical evidence changed. Reconfirm this mapping.');
+      if(value.sample?.evidenceRevision!==currentSample.evidenceRevision)warnings.push('Historical evidence changed. Reconfirm this mapping.');
+      if(!value.distinctLabor&&currentSample.secondsPerUnit>0)warnings.push('Review whether this activity represents distinct labor.');
+      if(currentSample.secondsPerUnit>0&&(!value.timingBasis?.confirmed||!value.conversion?.confirmed))warnings.push('Recorded measurement unit or conversion is unresolved.');
       const component={mappingId:row.id,mappingRevision:row.revision,taskId:task.id,taskName:task.name,sourceBasis:value.sourceBasis,timingBasis:value.timingBasis,
         conversion:value.conversion,sample:value.sample,alternativeGroup:value.alternativeGroup,alternativeMethod:value.alternativeMethod};
       try{if(warnings.length)components.push({...component,quantity:null,seconds:null,issues:warnings});else components.push({...contribution(component,quantity,version.config.batchBasis),issues:[]});}
@@ -164,7 +182,7 @@ function createHistoricalMapping({location,allSql,getSql,runSql,withTransaction,
   }
   async function approval(version,req,body,tx){
     if(req.approval&&req.approval.source!=='mapped')throw fail('The existing approved local rate takes precedence.');
-    const reviewer=text(body.reviewer,120);if(!reviewer)throw fail('Enter the reviewing administrator name.');
+    const reviewer=text(body.reviewer,120)||'Shared administrator';
     const preview=await processPreview(version,req.id,version.config.batchQuantity,tx);
     if(preview.token!==body.token||!(preview.totalSeconds>0))throw fail('Review a current complete mapped process estimate before approval.',409);
     return {source:'mapped',name:'Mapped Historical Estimate',reviewer,seconds:preview.totalSeconds,eligibility:'Individually reviewed historical activities and quantity conversions',warnings:[],

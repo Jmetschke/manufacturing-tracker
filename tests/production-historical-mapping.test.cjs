@@ -62,3 +62,21 @@ test('mapped estimates are protected local planning rates and individually repla
  assert.equal(resolveRate({location,identity,local:mapped,remote:{...measured,source:SOURCE.manual},confirmedMatch:true}).proposal,null);
  assert.equal(eligibleOrigin(mapped,location,identity),false);assert.equal(resolveRate({location,identity,local:mapped}).rate.source,SOURCE.mapped);}
 });
+
+test('mapping without observations or a declared reviewer persists independently of usable labor',async t=>{
+ const {db,service,versions}=await fixture(t),v=versions[0],req=v.requirements.find(row=>row.processKey==='packaging');
+ const base={versionId:v.id,processKey:'packaging',status:'mapped',revision:0,reason:'Reviewed task relationship'};
+ await save(service,1,{...base,taskId:3});
+ await save(service,1,{...base,taskId:1,distinctLabor:true,timingBasis:basis('piece')});
+ await save(service,1,{...base,taskId:2,distinctLabor:true,timingBasis:basis('bag'),conversion:rule('group',20)});
+ const preview=await service.processPreview(v,req.id,5000);
+ assert.equal(preview.totalSeconds,null);assert.equal(preview.knownSeconds,12000);
+ assert.equal(preview.components.find(row=>row.taskId===3).seconds,null);
+ assert.equal(preview.components.find(row=>row.taskId===1).seconds,10000);
+ assert.equal((await service.view(1,v.id)).history[0].actor,'admin · shared administrator');
+ await save(service,1,{...base,taskId:3,status:'excluded',revision:1});
+ const complete=await service.processPreview(v,req.id,5000);
+ assert.equal(complete.totalSeconds,12000);
+ assert.equal((await service.approval(v,req,{token:complete.token})).reviewer,'Shared administrator');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM time_logs').get().n,4);
+});
