@@ -149,52 +149,126 @@ window.ProductionCapacity = (() => {
       form.open=true;
       body.append(form);form.append(selectors,node('p',help),editor,preview);
       const active=result.people.filter(employee=>employee.active);
-      const employee=field(selectors,'Copy or edit employee schedule','select',[['','Choose employee'],...active.map(row=>[row.id,row.name])],selectedEmployee);
+      const employee=field(selectors,'Employee schedule','select',[['','Choose employee'],...active.map(row=>[row.id,row.name])],selectedEmployee);
       const kind=field(selectors,'Availability record','select',[['weekly','Weekly recurring schedule'],['absence','Employee absence'],['exception','Advanced single date exception']]);
       const effective=field(selectors,'Effective or exception date','date',null,date);
       const notes=field(selectors,'Administrator notes','text');
       const targets=detail('Choose employees for a bulk schedule');
       const checks=active.map(person=>[person.id,field(targets,person.name,'checkbox')]);
       form.append(targets);
-      let getPayload, absenceFields;
-      function draw() {
+      const copy=detail('Copy Schedule'), copyPreview=node('div');
+      const source=field(copy,'Copy schedule from employee','select',[['','Choose source employee']]);
+      copy.append(node('p','Copy into the current employee’s editable schedule for the selected effective date.'),
+        copyPreview);
+      selectors.after(copy);
+      let getPayload, absenceFields, events=result.events, dateVersion=0, loadingDate=false;
+      const selectedRecord=(records,person,recordKind,day)=>records.find(row=>
+        row.employee_id===Number(person)&&row.kind===(recordKind==='weekly'?'weekly':'exception')&&
+        (recordKind==='weekly'?row.effective_date<=day:row.effective_date===day));
+      const selectedDestination=()=>selectedRecord(events,employee.value,kind.value,effective.value);
+      function showEditor(payload, original) {
         editor.replaceChildren();preview.replaceChildren();
-        const chosen=result.events.find(row=>row.employee_id===Number(employee.value) && row.kind===(kind.value==='weekly'?'weekly':'exception') &&
-          (kind.value==='weekly' ? row.effective_date<=effective.value : row.effective_date===effective.value));
-        notes.value=chosen?.notes || '';
         if(kind.value==='weekly') {
           const fields=weekdays.map((name,index)=>{
-            const row=detail(name);editor.append(row);return weeklyDay(row,chosen?.payload[index],message);
+            const row=detail(name);editor.append(row);return weeklyDay(row,payload?.[index],message);
           });
           getPayload=()=>fields.map(read=>read());
         } else if(kind.value==='absence') {
-          const current=chosen?.payload;
-          const absent=field(editor,'Employee absent','checkbox',null,current ? current.employeeAbsent || current.mode==='off' : true);
+          const absent=field(editor,'Employee absent','checkbox',null,payload ? payload.employeeAbsent || payload.mode==='off' : true);
           const through=field(editor,'Through date (optional)','date',null,effective.value);
-          const reason=field(editor,'Absence reason (optional)','text',null,current?.absenceReason);
+          const reason=field(editor,'Absence reason (optional)','text',null,payload?.absenceReason);
           absenceFields=()=>({employeeAbsent:absent.checked,through:through.value,absenceReason:reason.value});
         } else {
           const modes=[['adjust','Add shifts, commitments or absences'],['replace','Replace day shifts and commitments'],
             ['off','Full-day absence'],['inherit','Use recurring schedule']];
-          const mode=field(editor,'Exception type','select',modes,chosen?.payload.mode || 'adjust');
-          const read=intervals(editor,chosen?.payload);
-          getPayload=()=>({...chosen?.payload,mode:mode.value,...read()});
+          const mode=field(editor,'Exception type','select',modes,payload?.mode || 'adjust');
+          const read=intervals(editor,payload);
+          const breaks=field(editor,'Total daily break','select',[
+            ['0','No break'],...Array.from({length:24},(_,i)=>[String((i+1)*10),((i+1)*10)+' minutes']),
+            ['timed','Use exact break times']
+          ],payload?.breakMinutes || (payload?.breaks?.length?'timed':'0'));
+          getPayload=()=>{
+            const values=read();
+            if(breaks.value!=='timed')values.breaks=[];
+            return {...original,...values,breakMinutes:breaks.value==='timed'?undefined:Number(breaks.value),mode:mode.value};
+          };
         }
         targets.hidden=kind.value!=='weekly';
         notes.parentElement.hidden=kind.value==='absence';
       }
-      employee.onchange=kind.onchange=effective.onchange=draw;draw();
-      form.append(button('Preview Availability Change',async()=>{
+      function draw() {
+        copyPreview.replaceChildren();
+        const selected=selectedDestination();
+        notes.value=selected?.notes || '';
+        source.replaceChildren(new Option('Choose source employee',''),...active
+          .filter(person=>String(person.id)!==employee.value).map(person=>new Option(person.name,person.id)));
+        copy.hidden=!employee.value||kind.value==='absence';
+        showEditor(selected?.payload,selected?.payload);
+      }
+      function describeDay(day) {
+        const lines=Object.entries(groups).flatMap(([key,title])=>day?.[key]?.length?
+          [title+': '+day[key].map(interval=>interval.start+'–'+interval.end).join(', ')]:[]);
+        if(day?.breakMinutes!=null)lines.push('Total break: '+day.breakMinutes+' min');
+        return lines.join(' · ')||'Scheduled day off';
+      }
+      source.onchange=()=>copyPreview.replaceChildren();
+      copy.append(button('Preview Copy Schedule',async()=>{
+        copyPreview.replaceChildren();
+        if(loadingDate)throw new Error('Wait for the selected date to load.');
+        const sourceId=source.value,destinationId=employee.value,recordKind=kind.value,day=effective.value;
+        if(!sourceId||sourceId===destinationId||!destinationId||recordKind==='absence')throw new Error('Choose a different source employee and a destination schedule.');
+        const latest=await api('/availability'+range(day,day));
+        if(version!==staffVersion||source.value!==sourceId||employee.value!==destinationId||kind.value!==recordKind||effective.value!==day)return;
+        const record=selectedRecord(latest.events,sourceId,recordKind,day);
+        if(!record||!latest.people.some(person=>person.active&&String(person.id)===sourceId))throw new Error('The source has no saved schedule for this date and record type.');
+        const destination=active.find(person=>String(person.id)===destinationId);
+        const from=active.find(person=>String(person.id)===sourceId);
+        const copyDay=value=>Object.fromEntries([...Object.keys(groups),'breakMinutes'].filter(key=>value[key]!=null).map(key=>[key,structuredClone(value[key])]));
+        const copied=recordKind==='weekly'?record.payload.map(copyDay):{...copyDay(record.payload),mode:record.payload.mode};
+        copyPreview.replaceChildren(node('p','Copy '+from.name+' → '+destination.name+' · Source effective '+record.effective_date+' · Destination effective '+day+
+          (recordKind==='weekly'?' · Recurring weekly pattern':' · Single date only')),
+          list(recordKind==='weekly'?copied.map((value,index)=>weekdays[index]+': '+describeDay(value)):
+            [copied.mode+' · '+describeDay(copied)]),
+          node('p','This replaces the destination draft. Save it through the availability review. Source records and the destination’s attendance and driving assignments stay intact.'));
+        const confirm=field(copyPreview,'Confirm replacement of destination draft','checkbox');
+        copyPreview.append(button('Use Copied Schedule',()=>{
+          if(!confirm.checked)throw new Error('Confirm replacing the destination draft.');
+          const original=recordKind==='exception'?getPayload():selectedDestination()?.payload;
+          showEditor(copied,original);
+          checks.forEach(([,input])=>{input.checked=false;});
+          copyPreview.replaceChildren(node('p','Copied to draft. Review or adjust the fields, then use Preview Availability Change.'));
+        },message),button('Cancel Copy',()=>copyPreview.replaceChildren(),message));
+      },message));
+      employee.onchange=kind.onchange=()=>{if(!loadingDate)draw();};
+      effective.onchange=async()=>{
+        const request=++dateVersion,day=effective.value;
+        loadingDate=true;copyPreview.replaceChildren();preview.replaceChildren();
+        try{
+          if(!day)throw new Error('Choose an effective date.');
+          const response=await api('/availability'+range(day,day));
+          if(request!==dateVersion||version!==staffVersion)return;
+          events=response.events;
+          draw();
+        }catch(error){if(request===dateVersion)message.textContent=error.message;}
+        finally{if(request===dateVersion)loadingDate=false;}
+      };
+      draw();
+      function readDraft() {
         const bulk=checks.filter(([,input])=>input.checked).map(([employee])=>employee);
         const employeeIds=kind.value==='weekly' && bulk.length ? bulk : [Number(employee.value)];
-        const payload={employeeIds,kind:kind.value,date:effective.value,
+        return {employeeIds,kind:kind.value,date:effective.value,
           ...(kind.value==='absence'?absenceFields():{notes:notes.value,payload:getPayload()})};
+      }
+      form.append(button('Preview Availability Change',async()=>{
+        if(loadingDate)throw new Error('Wait for the selected date to load.');
+        const payload=readDraft();
         const plan=await api('/availability/preview',payload);
         preview.replaceChildren(list(plan.preview.map(person=>person.name+' · '+fmt(person.total)+': '+person.days.map(row=>
           row.date+' '+fmt(row.net)+(row.warnings.length?' '+row.warnings.join(' '):'')).join(' | '))));
         const reviewed=field(preview,'Confirm these employee availability changes','checkbox');
         preview.append(button('Save Reviewed Availability',async()=>{
           if(!reviewed.checked) throw new Error('Confirm the preview first.');
+          if(JSON.stringify(readDraft())!==JSON.stringify(payload))throw new Error('Availability draft changed. Preview the current changes before saving.');
           await write('/availability',{...payload,token:plan.token,confirmed:true});
           await availability(effective.value,employee.value);
         },message));
