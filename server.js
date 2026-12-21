@@ -2048,6 +2048,12 @@ const productionRateExchange = require("./server/production-rate-exchange").crea
   outstanding:outstandingProduction,requireAdmin:requireAdminAccessRoute
 });
 productionRateExchange.register(app);
+const productionRateReview = require('./server/production-rate-review').createRateReview({
+  location:db.deploymentIdentity?.code,allSql,getSql,runSql,withTransaction,
+  exchange:productionRateExchange,requireAdmin:requireAdminAccessRoute
+});
+productionRateExchange.attachReview(productionRateReview);
+productionRateReview.register(app);
 
 const productionRescheduling = require("./server/production-rescheduling")({
   allSql,getSql,runSql,withTransaction,calendarDb,primaryDb:db,split:hasSeparateCalendarDb,
@@ -2412,6 +2418,7 @@ async function initializeDatabase() {
   await outstandingProduction.initialize();
   await checklistConfirmations.initialize();
   await productionRateExchange.initialize();
+  await productionRateReview.initialize();
   await productionRescheduling.initialize();
   await seedInitialItems();
   await seedItemProductionCompanies();

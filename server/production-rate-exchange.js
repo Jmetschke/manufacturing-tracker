@@ -100,11 +100,12 @@ function createProductionRateExchange({location,env,allSql,getSql,runSql,withTra
   clock=()=>new Date(),fetcher=fetch}) {
   const config=exchangeConfig(env,location);
   const matching=createRateMatching({location,allSql,getSql,runSql,withTransaction,clock});
-  let running=false,exporting=false;
-  async function context() {
-    const [local,remote,rows]=await Promise.all([matching.catalog(),matching.cache('catalog'),matching.current()]);
-    const mappings=remote?.fresh?confirmedRateMappings(local.catalog,remote.payload,rows):[];
-    return {local,mappings};
+  let running=false,exporting=false,review;
+  async function context(tx) {
+    const [local,remote,rows]=await Promise.all([matching.catalog(tx),matching.cache('catalog',tx),matching.current(tx)]);
+    const knownMappings=remote?confirmedRateMappings(local.catalog,remote.payload,rows):[];
+    const mappings=remote?.fresh?knownMappings:[];
+    return {local,mappings,knownMappings,rows};
   }
   async function exportRates() {
     const {local,mappings}=await context();
@@ -114,7 +115,7 @@ function createProductionRateExchange({location,env,allSql,getSql,runSql,withTra
       if(mapping.kind==='requirement'){
         const approval=record.requirement.approval;
         const rate=rateFromApproval(approval,mapping.identity,location);
-        if(instant(approval?.approvedAt)&&eligibleOrigin(rate,location,mapping.identity)){
+        if(instant(approval?.approvedAt)&&eligibleOrigin(rate,location,mapping.identity)&&!(await review?.activeReplacement(record))){
           const safe={...rate,calculatedAt:approval.approvedAt,
             evidenceRevision:fingerprint([record.profileId,record.localId,approval.source,approval.seconds,approval.approvedAt,rate.sample])};
           rates.push(checkedRate(safe,location));
@@ -179,13 +180,15 @@ function createProductionRateExchange({location,env,allSql,getSql,runSql,withTra
     }catch{res.status(503).json({message:'Aggregate exchange is temporarily unavailable.'});}
     finally{if(kind==='rates')exporting=false;}
   }
-  async function eligibleCachedRates(){
-    if(!config.enabled)return [];
-    const [{mappings},cached]=await Promise.all([context(),matching.cache('rates')]);
-    if(!cached?.fresh)return [];
-    return cached.payload.rates.filter(rate=>eligibleOrigin(rate,config.peer,rate.identity)&&
-      mappings.some(mapping=>compatibleRates(rate.identity,mapping.identity)));
+  async function reviewContext(tx){
+    const [{local,mappings,knownMappings,rows},cached]=await Promise.all([context(tx),matching.cache('rates',tx)]);
+    const rates=config.enabled&&cached?.fresh?cached.payload.rates.filter(rate=>eligibleOrigin(rate,config.peer,rate.identity)&&
+      mappings.some(mapping=>compatibleRates(rate.identity,mapping.identity)&&(rate.source!=='local_completed_batch'||mapping.measurementEligible))):[];
+    return {local,mappings:config.enabled?mappings:[],knownMappings,rows,rates,enabled:config.enabled,
+      cache:cached?{retrievedAt:cached.retrieved_at,fresh:cached.fresh}:null};
   }
+  async function eligibleCachedRates(){return (await reviewContext()).rates;}
+  function attachReview(service){review=service;}
   function register(app){
     const root='/admin/production-rate-matches';
     const route=(method,path,handler)=>app[method](root+path,async(req,res)=>{
@@ -199,7 +202,7 @@ function createProductionRateExchange({location,env,allSql,getSql,runSql,withTra
     route('post','/refresh',req=>refresh(req.body?.kind));
     route('get','/history/:id',req=>matching.history(req.params.id));
   }
-  return {initialize:matching.initialize,register,response,refresh,exportRates,eligibleCachedRates,matching};
+  return {initialize:matching.initialize,register,response,refresh,exportRates,eligibleCachedRates,reviewContext,attachReview,matching};
 }
 
 module.exports={createProductionRateExchange,exchangeConfig,authenticated,checkedCatalog,checkedRate,fetchPeer};

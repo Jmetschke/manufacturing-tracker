@@ -7,6 +7,7 @@ const express=require('express');
 const {SOURCE}=require('../server/production-rate-resolution');
 const {aggregateCompletedBatches}=require('../server/production-average-measurements');
 const {createProductionRateExchange,exchangeConfig,checkedRate}=require('../server/production-rate-exchange');
+const {createRateReview}=require('../server/production-rate-review');
 const {requirementContract}=require('../server/production-rate-catalog');
 
 const when='2026-12-18T18:00:00.000Z';
@@ -38,12 +39,12 @@ function store(location){
   const params=({allSql:async(sql,args=[])=>db.prepare(sql).all(...args),
     getSql:async(sql,args=[])=>db.prepare(sql).get(...args),runSql:async(sql,args=[])=>db.prepare(sql).run(...args),
     withTransaction:async fn=>{db.exec('BEGIN');try{const result=await fn(db);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}});
-  const outstanding={completedAverages:async input=>{
+  const outstanding={seconds:300,completedAverages:async input=>{
     assert.equal(input.localItemId,item);
     assert.ok(input.localScope);
     return {rate:aggregateCompletedBatches([{eligible:true,origin:location,identity:input.identity,localScope:input.localScope,
-      batchId:batch,quantity:100,personSeconds:300,sessionCount:2,reviewedTaskLogCount:0,outputRecordCount:1,
-      completedDate:'2026-12-18',evidenceRevision:'verified-local-fixture'}],when)};
+      batchId:batch,quantity:100,personSeconds:outstanding.seconds,sessionCount:2,reviewedTaskLogCount:0,outputRecordCount:1,
+      completedDate:'2026-12-18',evidenceRevision:'verified-local-fixture-'+outstanding.seconds}],when)};
   }};
   return {db,item,task,version,req,params,outstanding};
 }
@@ -60,6 +61,9 @@ async function service(host,peer,location,data,clock){
   host.app.get('/internal/production-rates/v1/catalog',(req,res)=>instance.response(req,res,'catalog'));
   host.app.get('/internal/production-rates/v1/rates',(req,res)=>instance.response(req,res,'rates'));
   instance.register(host.app);await instance.initialize();
+  const review=createRateReview({location,...data.params,exchange:instance,clock,
+    requireAdmin:(req,res)=>req.get('x-test-admin')==='yes'||(res.status(403).end(),false)});
+  await review.initialize();review.register(host.app);instance.attachReview(review);instance.review=review;
   return instance;
 }
 const root='/admin/production-rate-matches';
@@ -188,4 +192,93 @@ test('correcting an ambiguous match preserves the prior decision and blocks stal
   assert.equal(matches.find(row=>row.match_id===corrected.id).status,'confirmed');
   assert.equal((await call(a,'/history/'+first.id)).length,2);
   await call(a,'/review',{...change,requestId:randomUUID()},409);
+});
+
+async function reviewCall(host,path='',body,expected=200,admin=true){
+  const response=await fetch(host.url+'/admin/production-rate-review'+path,{method:body?'POST':'GET',
+    headers:{...(admin?{'x-test-admin':'yes'}:{}),...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+  const raw=await response.text();assert.equal(response.status,expected,raw);return raw?JSON.parse(raw):null;
+}
+const reviewDecision=(entry,action)=>({localKey:entry.localKey,action,reviewer:'Synthetic Administrator',token:action==='restore'?entry.restoreToken:entry.proposal.token,requestId:randomUUID()});
+test('Phase 3 individual decisions, fallback, evidence changes, restoration and outages in both directions',async t=>{
+  const il=store('IL'),ny=store('NY'),a=await endpoint(),b=await endpoint();
+  let now=new Date(when);const clock=()=>now;
+  t.after(()=>{il.db.close();ny.db.close();a.server.close();b.server.close();});
+  const left=await service(a,b,'IL',il,clock),right=await service(b,a,'NY',ny,clock);
+  for(const host of [a,b])await call(host,'/refresh',{kind:'catalog'});
+  for(const host of [a,b])for(const kind of ['product','task','requirement'])await call(host,'/review',decision(await call(host,''),kind));
+  for(const host of [a,b])await call(host,'/refresh',{kind:'rates'});
+  for(const [host,service,local,peer] of [[a,left,il,ny],[b,right,ny,il]]){
+    const before=local.db.prepare('SELECT * FROM production_profile_versions').all(),snapshots=local.db.prepare('SELECT * FROM production_forecast_snapshots').all();
+    await reviewCall(host,'',undefined,403,false);
+    let view=await reviewCall(host),row=view.entries[0];assert.equal(view.pending,1);
+    assert.equal(row.effective.value,4);assert.equal(row.proposal.proposed.value,3);
+    const missing=await service.review.resolve({identity:row.identity,localKey:row.localKey,local:null});
+    assert.equal(missing.rate.source,SOURCE.remoteMeasured);
+    assert.equal((await service.review.resolve({identity:row.identity,localKey:row.localKey,local:{...row.original,source:SOURCE.historical}})).rate.value,4);
+    assert.equal((await service.review.resolve({identity:row.identity,localKey:row.localKey,local:{state:'zero',value:0}})).state,'zero');
+    assert.equal((await service.review.resolve({identity:row.identity,localKey:row.localKey,local:{state:'excluded'}})).state,'excluded');
+    const defer=reviewDecision(row,'defer');await reviewCall(host,'/decision',defer,403,false);
+    await reviewCall(host,'/decision',defer);row=(await reviewCall(host)).entries[0];assert.equal(row.proposal.deferred,true);
+    const stale=reviewDecision(row,'accept');await reviewCall(host,'/decision',reviewDecision(row,'retain'));
+    assert.equal((await reviewCall(host)).pending,0);await reviewCall(host,'/decision',stale,409);
+    await call(host,'/refresh',{kind:'rates'});assert.equal((await reviewCall(host)).pending,0);
+    peer.outstanding.seconds=250;await call(host,'/refresh',{kind:'rates'});
+    row=(await reviewCall(host)).entries[0];assert.equal(row.proposal.proposed.value,2.5);
+    const accept=reviewDecision(row,'accept'),receipt=await reviewCall(host,'/decision',accept);
+    assert.deepEqual(await reviewCall(host,'/decision',accept),receipt);
+    row=(await reviewCall(host)).entries[0];assert.equal(row.effective.source,SOURCE.acceptedRemote);assert.equal(row.effective.value,2.5);
+    assert.equal((await service.exportRates()).rates.some(rate=>rate.source===SOURCE.manual),false);
+    assert.equal((await service.review.resolve({identity:row.identity,localKey:row.localKey,local:row.original})).rate.value,2.5);
+    peer.outstanding.seconds=200;await call(host,'/refresh',{kind:'rates'});
+    row=(await reviewCall(host)).entries[0];assert.equal(row.effective.value,2.5);assert.equal(row.proposal.proposed.value,2);
+    const staleEvidence=reviewDecision(row,'accept');peer.outstanding.seconds=175;await call(host,'/refresh',{kind:'rates'});
+    await reviewCall(host,'/decision',staleEvidence,409);
+    row=(await reviewCall(host)).entries[0];const restore=reviewDecision(row,'restore');await reviewCall(host,'/decision',restore);
+    assert.equal((await reviewCall(host)).entries[0].effective.value,4);
+    assert.equal((await reviewCall(host)).history.length,4);
+    assert.deepEqual(local.db.prepare('SELECT * FROM production_profile_versions').all(),before);
+    assert.deepEqual(local.db.prepare('SELECT * FROM production_forecast_snapshots').all(),snapshots);
+    // Reset peer's synthetic evidence for the other direction.
+    peer.outstanding.seconds=300;
+  }
+  await call(a,'/refresh',{kind:'rates'});let row=(await reviewCall(a)).entries[0];
+  ny.outstanding.seconds=125;await call(a,'/refresh',{kind:'rates'});row=(await reviewCall(a)).entries[0];
+  await reviewCall(a,'/decision',reviewDecision(row,'accept'));
+  const match=(await call(a,'')).matches.find(row=>row.kind==='requirement');
+  await call(a,'/review',{action:'deactivate',kind:'requirement',localKey:match.local_key,remoteKey:match.remote_key,
+    revision:match.revision,reason:'Deactivate reviewed relationship',requestId:randomUUID()});
+  const deactivated=(await reviewCall(a)).entries[0];assert.equal(deactivated.effective.value,1.25);assert.equal(deactivated.proposal,null);
+  await new Promise(resolve=>b.server.close(resolve));await call(a,'/refresh',{kind:'rates'},503);
+  now=new Date(Date.parse(when)+25*3600000);
+  row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,1.25);assert.equal(row.proposal,null);
+  assert.equal((await left.review.resolve({identity:row.identity,localKey:row.localKey,local:null})).state,'missing');
+  assert.equal((await left.review.resolve({identity:row.identity,localKey:row.localKey,local:row.original})).rate.value,1.25);
+  await reviewCall(a,'/decision',reviewDecision(row,'restore'));assert.equal((await reviewCall(a)).pending,0);
+});
+
+test('manual-only borrowing, stale local approval and durable decisions are isolated from local profile history',async t=>{
+  const il=store('IL'),ny=store('NY'),a=await endpoint(),b=await endpoint(),clock=()=>new Date(when);
+  t.after(()=>{il.db.close();ny.db.close();a.server.close();b.server.close();});
+  const left=await service(a,b,'IL',il,clock);await service(b,a,'NY',ny,clock);
+  for(const host of [a,b])await call(host,'/refresh',{kind:'catalog'});
+  for(const host of [a,b])for(const kind of ['product','task','requirement'])await call(host,'/review',decision(await call(host,''),kind));
+  await call(a,'/refresh',{kind:'rates'});let row=(await reviewCall(a)).entries[0];
+  const old=reviewDecision(row,'accept');
+  il.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify([{...il.req,approval:{...il.req.approval,seconds:6}}]));
+  await reviewCall(a,'/decision',old,409);
+  row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,6);
+  const receipt=await reviewCall(a,'/decision',reviewDecision(row,'accept'));
+  const reloaded=createRateReview({location:'IL',...il.params,exchange:left,clock});await reloaded.initialize();
+  assert.equal((await reloaded.view()).entries[0].accepted,receipt.id);
+  assert.equal((await reloaded.view()).entries[0].effective.value,3);
+  const isolated=createRateReview({location:'NY',...il.params,exchange:left,clock});
+  assert.equal((await isolated.view()).history.length,0);
+  il.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify([{...il.req,approval:null}]));
+  ny.db.prepare('DELETE FROM production_forecast_snapshots').run();
+  await call(a,'/refresh',{kind:'rates'});row=(await reviewCall(a)).entries[0];
+  assert.equal(row.effective.source,SOURCE.remoteManual);assert.equal(row.proposal,null);
+  il.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify([il.req]));
+  row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,4);assert.equal(row.proposal,null);
+  assert.equal((await reviewCall(a)).history.length,1);
 });
