@@ -291,7 +291,8 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const latest = savedRows || await snapshots.latestFor(calendar.map(batch=>batch.id));
     const byBatch = new Map(latest.map(row=>[row.batch_id,row]));
     return calendar.map(batch=>{
-      const saved = byBatch.get(batch.id);
+      const candidate = byBatch.get(batch.id);
+      const saved=batch.processPlan&&candidate?.profile_version_id!==batch.processPlan.profileVersionId?null:candidate;
       return { id:batch.id,itemId:batch.item_id,name:batch.label,date:batch.date,snapshotId:saved?.id ?? null,
         stale:Boolean(saved && (Number(batch.units || 0)!==(saved.batch.quantity ?? 0) || batch.item_id!==saved.item_id)),
         estimate:saved?.estimate ?? null };

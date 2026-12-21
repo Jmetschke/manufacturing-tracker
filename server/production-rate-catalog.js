@@ -31,7 +31,7 @@ function requirementContract(config,req) {
         (mode!=='per-unit'||positive(resolved.laborQuantity))&&positive(resolved.finishedOutputQuantity);
     }catch{ready=false;}
   }
-  const process={phase:req.phase,designation:req.designation,disposition:req.disposition,
+  const process={...(req.processKey?{processKey:req.processKey,dependencies:req.processDependencies,schedulingNote:req.schedulingNote}:{}),phase:req.phase,designation:req.designation,disposition:req.disposition,
     condition:norm(req.condition),alternative:norm(req.alternative),taskBasis:basis(req.taskBasis),
     timingBasis:basis(req.timingBasis),outputBasis:basis(req.outputBasis),scheduleConversion:conversion(req.scheduleConversion),
     timingConversion:conversion(req.timingConversion),handledConversion:conversion(req.handledConversion),

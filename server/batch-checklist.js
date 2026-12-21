@@ -7,6 +7,7 @@ function updateBatchChecklist(payload, { batch_id, batchType, batchIndex, item, 
   }
   const entry = findBatch(payload, { batch_id, batchType, batchIndex, item });
   const { batch } = entry;
+  if(batch.processPlan&&!batch.processPlan.processes.some(row=>row.key===key&&row.applicable))throw Object.assign(new Error('This process is Not Applicable to the batch.'),{status:400});
   batch.checklist = { ...batch.checklist, [key]: completed };
   return payload;
 }

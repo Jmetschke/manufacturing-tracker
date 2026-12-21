@@ -164,6 +164,7 @@ window.ProductionProgress=(()=>{
             },notice),notice);
           }
         }
+        if(model.notApplicable?.length)content.append(el('p','Not Applicable · '+model.notApplicable.join(', ')));
         if(!model.rows.length)content.append(el('p','No manufacturing requirements are available.'));
         for(const step of model.rows) {
           const state=words(step.sequenceStatus);

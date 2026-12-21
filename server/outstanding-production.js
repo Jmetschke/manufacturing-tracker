@@ -6,6 +6,7 @@ const { centralDay,centralMidnight,nextDay } = require('./production-labor');
 const { KEYS } = require('./batch-checklist');
 const { calculateManufacturingProgress,measurementScope } = require('./manufacturing-progress');
 const { aggregatePerformance,aggregateRequirementPerformance,performanceTotals } = require('./production-performance');
+const standardProcesses=require('./standard-processes');
 const { batchInput } = require('./production-forecast-snapshots');
 
 const states=['not_started','ready','scheduled','in_progress','partial','completed','blocked','not_applicable','cancelled','closed','unresolved'];
@@ -123,23 +124,28 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       const permanent=uuid(entry.batch.batch_id);
       const id=permanent?entry.batch.batch_id:`legacy:${row.schedule_date}:${entry.type}:${entry.index}`;
       if(items.has(id)) {duplicates.add(id);continue;}
-      const forecast=byId.get(id), record=reviewMap.get(scopeKey(id,batchKey));
-      const snapshot=savedByBatch.get(id);
+      const plan=entry.batch.processPlan;
+      const saved=savedByBatch.get(id),compatibleSnapshot=!plan||saved?.profile_version_id===plan.profileVersionId;
+      const forecast=compatibleSnapshot?byId.get(id):null, record=reviewMap.get(scopeKey(id,batchKey));
+      const snapshot=compatibleSnapshot?saved:null;
       const definitions=new Map((snapshot?.requirements_json?JSON.parse(snapshot.requirements_json):[]).map(req=>[req.id,req]));
       const active=byBatch.get(id)||[];
       const lines=new Map((forecast?.estimate?.rows||[]).map(line=>[line.id,line]));
       const forecastLineIds=new Set(lines.keys());
+      if(plan)for(const process of standardProcesses.applicable(plan))if(!lines.has(process.id))lines.set(process.id,{id:process.id,name:process.name,phase:process.phase,processKey:process.key,processScope:standardProcesses.processScope(plan.profileVersionId,process,entry.batch.units)});
       for(const row of active) if(!lines.has(row.requirement_id)) lines.set(row.requirement_id,{id:row.requirement_id,name:'Earlier forecast requirement',phase:'Unclassified'});
-      for(const row of events) if(row.batch_id===id && row.requirement_id!==batchKey && !lines.has(row.requirement_id)) {
+      for(const row of events) if(!plan&&row.batch_id===id && row.requirement_id!==batchKey && !lines.has(row.requirement_id)) {
         const prior=review(row);
         lines.set(row.requirement_id,{id:row.requirement_id,name:prior.name || 'Reviewed requirement',phase:prior.phase || 'Unclassified'});
       }
       const requirements=[...lines.values()].map(line=>{
-        const audited=reviewMap.get(scopeKey(id,line.id));
+        const storedReview=reviewMap.get(scopeKey(id,line.id));
+        const process=plan?.processes.find(row=>row.id===line.id&&row.applicable);
+        const audited=process?{...storedReview,checklistKey:process.key,dependencies:process.dependencies,measurementScope:storedReview?.measurementScope||line.processScope||standardProcesses.processScope(plan.profileVersionId,process,entry.batch.units)}:storedReview;
         const prior=receiptByTask.get(scopeKey(id,line.id));
-        const scope=forecastLineIds.has(line.id)?measurementScope(line):null;
+        const scope=process?standardProcesses.processScope(plan.profileVersionId,process,entry.batch.units):forecastLineIds.has(line.id)?measurementScope(line):null;
         const receiptApplies=prior && scope===prior.task.scope &&
-          (!audited || audited.recordedAt<=prior.receipt.recordedAt) &&
+          (!storedReview || storedReview.recordedAt<=prior.receipt.recordedAt) &&
           (!prior.task.checklistKey || entry.batch.checklist?.[prior.task.checklistKey]);
         const confirmed=receiptApplies?{status:'completed',
           source:prior.task.checklistKey?'reviewed checklist link':'sequence confirmation',
@@ -148,7 +154,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         const assigned=active.filter(row=>row.requirement_id===line.id);
         const measurement=measures(line,assigned,dateNow);
         const needsReconciliation=assigned.some(row=>row.snapshot_id!==forecast?.snapshotId);
-        return { ...measurement,rateProvenance:line.rateProvenance??null,measurementScope:scope,designation:definitions.get(line.id)?.designation,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
+        return { ...measurement,rateProvenance:line.rateProvenance??null,measurementScope:scope,designation:process?'required':definitions.get(line.id)?.designation,processKey:process?.key??null,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
           (assigned.length?'scheduled':'ready'),review:audited,completion:confirmed,progress:confirmed?.status==='completed'?100:audited?.progress??null,
           allocations:assigned,
           futureOnComplete:confirmed?.status==='completed' && assigned.some(row=>row.work_date>=dateNow),
@@ -156,22 +162,23 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
           needsReconciliation, unallocated:needsReconciliation?null:measurement.unallocated,
           potentialExcess:needsReconciliation?measurement.excess:null,excess:needsReconciliation?null:measurement.excess };
       });
-      const checked=KEYS.filter(check=>entry.batch.checklist?.[check]).length;
+      const applicableKeys=standardProcesses.keysFor(entry.batch);
+      const checked=applicableKeys.filter(check=>entry.batch.checklist?.[check]).length;
       const marked=Boolean(record || requirements.some(req=>req.review));
-      const tracked=Boolean(forecast?.snapshotId || active.length || marked);
+      const tracked=Boolean(plan||forecast?.snapshotId || active.length || marked);
       const historical=!tracked && (row.schedule_date<dateNow || !permanent);
       const closed=terminal.has(record?.status) || (requirements.length>0 && requirements.every(req=>terminal.has(req.status)&&!(req.review?.reworkSeconds>0)) && !forecast?.estimate?.pending?.length);
       const priority=record?.priority ?? Number(entry.batch.priority || 2);
-      items.set(id,{id,permanent,name:entry.name,itemId:forecast?.itemId ?? null,brand:entry.type,
+      items.set(id,{id,permanent,name:entry.name,itemId:plan?.itemId??forecast?.itemId ?? null,processPlan:plan??null,brand:entry.type,
         cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? null,
-        snapshotId:forecast?.snapshotId ?? null,version:forecast?.estimate?.version ?? null,profileVersionId:snapshot?.profile_version_id ?? null,
+        snapshotId:forecast?.snapshotId ?? null,version:forecast?.estimate?.version ?? null,profileVersionId:plan?.profileVersionId??snapshot?.profile_version_id ?? null,
         knownForecast:forecast?.estimate?.knownLaborSeconds==null?null:forecast.estimate.knownLaborSeconds/3600,
         approvedForecast:forecast?.stale||forecast?.estimate?.totalLaborSeconds==null?null:forecast.estimate.totalLaborSeconds/3600,
         status:record?.status || (historical?'unresolved':closed?'completed':'ready'),
         forecastStatus:!forecast?.estimate?'missing':forecast.stale?'stale':forecast.estimate.totalLaborSeconds==null?'incomplete':'complete',
         pending:forecast?.estimate?.pending || [],historical,closed,priority,target:record?.target || null,review:record,
         generatedTaskIds:generatedTasks(parseCalendar(row.tasks)||{}).filter(({task})=>task.batch_id===id).map(({task})=>task.batch_task_id),
-        checklist:{checked,total:KEYS.length,steps:entry.batch.checklist || {}},requirements,missingCalendar:Boolean(missingCalendar),
+        checklist:{checked,total:applicableKeys.length,steps:entry.batch.checklist || {}},requirements,missingCalendar:Boolean(missingCalendar),
         warnings:[...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
           ...(!permanent?['This legacy batch needs a permanent calendar identity before it can be scheduled or reviewed here.']:[]),
           ...(missingCalendar?['This batch is retained from forecast or review history. Its current calendar entry is unavailable.']:[]),
@@ -202,7 +209,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     if(!ids.length)return new Map();
     const [history,actual,journal,outputs]=await Promise.all([
       snapshots.progressHistory?.(batches.map(row=>({id:row.id,state:row.missingCalendar?null:
-        batchInput({id:row.id,item_id:row.itemId,units:row.quantity}).state})))||
+        batchInput({id:row.id,item_id:row.itemId,units:row.quantity,processPlan:row.processPlan}).state})))||
         Promise.all(batches.map(async row=>[row.id,(await snapshots.history(row.id)).snapshots])).then(entries=>new Map(entries)),
       labor.batchActuals?.(ids,batches)||Promise.all(batches.map(async row=>[row.id,await labor.batchActual(row.id,row.itemId)])).then(entries=>new Map(entries)),
       scheduleHistory(ids),evidence.progressOutput?.(ids)||new Map()
@@ -549,15 +556,16 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const rows=batch.requirements.map(row=>{
       const open=!terminal.has(row.status);
       const active=open && Boolean(row.measurementScope);
+      const priorSteps=batch.processPlan?batch.requirements.filter(prior=>row.review?.dependencies?.some(dep=>dep.id===prior.id)&&prior.status!=='completed').map(prior=>({id:prior.id,name:prior.name})):preceding.slice();
       const model={id:row.id,name:row.name,phase:row.phase,status:row.status,progress:row.progress,designation:row.designation,
-        sequenceStatus:active?(preceding.length?'pending':'ready'):row.status,
-        preceding:active?preceding.slice():[],revision:row.review?.revision??0,checklistKey:row.review?.checklistKey??null,
+        sequenceStatus:active?(priorSteps.length?'pending':'ready'):row.status,
+        preceding:active?priorSteps:[],revision:row.review?.revision??0,checklistKey:row.review?.checklistKey??null,
         editable:Boolean(row.measurementScope)&&(!batch.closed&&open||row.completion?.source==='reviewed checklist link')};
       if(active && row.designation==='required') preceding.push({id:row.id,name:row.name});
       return model;
     });
     const sequenceRevision=digest([batch.id,batch.snapshotId,calendarRevision,rows.map(row=>[row.id,row.status,row.revision,row.preceding.map(r=>r.id)])]);
-    return {id:batch.id,product:batch.name,cookDate:batch.cookDate,closed:batch.closed,calendarRevision,sequenceRevision,calendarChecklist:batch.checklist.steps,rows};
+    return {id:batch.id,product:batch.name,cookDate:batch.cookDate,closed:batch.closed,calendarRevision,sequenceRevision,calendarChecklist:batch.checklist.steps,notApplicable:batch.processPlan?.processes.filter(row=>!row.applicable).map(row=>row.name)||[],rows};
   }
 
   async function confirmSequence(id,body,key,admin) {
@@ -579,6 +587,20 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       throw fail('The checklist changed. Refresh it before confirming.',409);
     }
     const preceding=bulk?eligible.slice(0,-1).map(line=>line.id):row.preceding.map(line=>line.id);
+    if(batch.processPlan&&preceding.length&&!bulk){
+      // Dependencies with a required waiting period cannot be satisfied by a simultaneous confirmation.
+      const dependencies=batch.requirements.find(line=>line.id===row.id)?.review?.dependencies||[];
+      if(dependencies.some(dep=>dep.waitHours>0&&preceding.includes(dep.id)))throw fail('Complete the prerequisite and observe its required waiting period first.',409);
+    }
+    if(batch.processPlan){
+      const completing=new Set([...preceding,row.id]);
+      for(const id of completing){const line=batch.requirements.find(req=>req.id===id);
+        for(const dep of line?.review?.dependencies||[]){const prior=batch.requirements.find(req=>req.id===dep.id);
+          if(dep.waitHours>0&&(!prior?.completion?.completedAt||Date.parse(prior.completion.completedAt)+dep.waitHours*3600000>clock().getTime()))throw fail('A required process waiting period has not elapsed.',409);
+          if(prior?.status!=='completed'&&!completing.has(dep.id))throw fail('Confirm the prerequisite process first.',409);
+        }
+      }
+    }
     if(JSON.stringify(body.confirmedPreceding ?? [])!==JSON.stringify(preceding)) {
       throw fail('Confirm the preceding incomplete tasks before continuing.',409);
     }

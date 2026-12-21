@@ -557,6 +557,7 @@ function normalizeBatchList(value) {
           const checklist = item.checklist && typeof item.checklist === "object" ? item.checklist : {};
           return {
             batch_id: item.batch_id,
+            processPlan:item.processPlan||null,
             legacyIndex: index,
             notes: Array.isArray(item.notes) ? item.notes : [],
             priority: [1, 2, 3].includes(item.priority) ? item.priority : 2,
@@ -1120,11 +1121,12 @@ function appendFocusLines(container, lines, formatLine, emptyText) {
 
 function getBatchProgress(batch) {
   const checklist = batch.checklist || {};
-  const completed = batchChecklistItems.filter(check => checklist[check.key]).length;
+  const applicable=batch.processPlan?batchChecklistItems.filter(check=>batch.processPlan.processes.some(row=>row.key===check.key&&row.applicable)):batchChecklistItems;
+  const completed = applicable.filter(check => checklist[check.key]).length;
   return {
     completed,
-    total: batchChecklistItems.length,
-    percent: batchChecklistItems.length ? Math.round((completed / batchChecklistItems.length) * 100) : 0
+    total: applicable.length,
+    percent: applicable.length ? Math.round((completed / applicable.length) * 100) : 0
   };
 }
 
@@ -1404,6 +1406,7 @@ function createDailyBatchTrackerCard(batch,model,today,employee) {
     list.replaceChildren();
     for(const check of batchChecklistItems) {
       if(linked.has(check.key))continue;
+      if(batch.processPlan&&!batch.processPlan.processes.some(row=>row.key===check.key&&row.applicable)){const notice=document.createElement('p');notice.textContent=check.label+' · Not Applicable';list.append(notice);continue;}
       const label=document.createElement("label"),input=document.createElement("input");
       input.type="checkbox";input.checked=Boolean(batch.checklist?.[check.key]);
       label.append(input,document.createTextNode(check.label));

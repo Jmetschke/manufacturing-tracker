@@ -246,12 +246,31 @@ window.ProductionRequirements = (() => {
     if (!history.some(row => row.status === 'draft' && !row.archived)) {
       const controls = node('div',null,'readiness-controls');
       const newDraft = mode => create({ mode });
-      controls.append(action('Start Blank Draft', () => newDraft('blank')), action('Import Diagnostic Suggestions', () => newDraft('import')));
+      controls.append(action('Start Blank Draft', () => newDraft('blank')), action('Import Diagnostic Suggestions', () => newDraft('import')),action('Start Standardized Process Draft',()=>newDraft('standardized')));
       if (version && version.status !== 'draft') controls.append(action('Create New Draft from This Version', () =>
         create({ mode:'copy', sourceVersionId:version.id })));
       identity.append(controls, copyPanel());
     }
     if (version) renderVersion();
+    if(version?.config.standardized&&version.status==='published')workspace.append(transitionPanel(version));
+  }
+  function transitionPanel(profile){
+    const box=node('details'),content=node('div'),result=node('div');box.append(node('summary','Review Active Batch Transition'),content,result);
+    const batch=field(content,'Permanent batch ID'),reason=field(content,'Transition reason'),reviewer=field(content,'Reviewing administrator');
+    const mapping={};let inspected;
+    async function preview(){
+      const value=await api('/admin/production-process-transition/'+encodeURIComponent(batch.value.trim())+'/preview',{method:'POST',body:{versionId:profile.id,mappings:mapping}});
+      inspected=value;result.replaceChildren(node('p','Cook date '+value.date),node('h4','Historical tasks and completion'));
+      for(const task of value.tasks){const line=node('div');line.append(node('p',task.text+' · '+(task.scheduleDate||'Unscheduled')+' · '+number(task.totalHours)+' hours · Completed dates '+(task.completedDates||[]).join(', ')));
+        field(line,'Map '+task.text+' · '+task.batch_task_id.slice(0,8),{choices:[['','Defer'],['excluded','Exclude'],...profile.requirements.filter(row=>row.disposition==='included').map(row=>[row.processKey,row.name])],value:mapping[task.batch_task_id]||'',onChange:key=>{if(key)mapping[task.batch_task_id]=key;else delete mapping[task.batch_task_id];inspected=null;}});result.append(line);}
+      result.append(node('h4','Proposed processes'),list(value.rows.map(row=>row.name+' · '+row.status+' · '+(row.scheduledDate||'Unscheduled')+' · '+number(row.scheduledHours)+' hours')),
+        node('h4','Saved forecasts retained'),list(value.forecasts.map(row=>'Revision '+row.revision+' · '+number(row.estimate.totalLaborSeconds)+' seconds')),
+        node('h4','Review issues'),list(value.conflicts));
+      if(!value.conflicts.length){const confirmed=field(result,'Confirm this individual transition',{type:'checkbox'});
+        result.append(action('Approve Batch Transition',async()=>{if(!confirmed.checked||inspected!==value)throw Error('Review and confirm the current transition.');
+          await write('/admin/production-process-transition/'+encodeURIComponent(batch.value.trim())+'/apply',{versionId:profile.id,mappings:mapping,token:value.token,confirmed:true,reason:reason.value,reviewer:reviewer.value});result.replaceChildren(node('p','Standardized process transition saved. Historical forecasts retained.'));}));}
+    }
+    content.append(action('Preview Batch Transition',preview));return box;
   }
   async function refresh(result) {
     if (!result) return;
@@ -375,7 +394,7 @@ window.ProductionRequirements = (() => {
     settings.append(grid);
     const controls = node('div',null,'readiness-controls');
     if (draft) {
-      controls.append(action('Add Requirement', () => {
+      if(!version.config.standardized)controls.append(action('Add Requirement', () => {
         version.requirements.push({ id:crypto.randomUUID(), name:'', phase:'Other or Unclassified', designation:'required',
           disposition:'suggested', taskBasis:emptyBasis(), timingBasis:emptyBasis(), outputBasis:emptyBasis(), labor:{} });
         rerenderVersion();
@@ -409,21 +428,34 @@ window.ProductionRequirements = (() => {
     const section = node('details',null,'requirement-detail');
     section.dataset.requirementId = req.id;
     section.open = Boolean(selectedTask && (req.taskId === selectedTask || req.timingTaskId === selectedTask));
-    section.append(node('summary',(req.name || 'New requirement') + ' · ' + req.disposition + (req.approval ? ' · Approved labor' : '')));
+    section.append(node('summary',(req.name || 'New requirement') + ' · ' + (req.processKey&&req.disposition==='excluded'?'Not Applicable':req.disposition) + (req.approval ? ' · Approved labor' : '')));
     if (req.provenance?.length) section.append(node('p','Sources · ' + req.provenance.join(' · ')));
     if (req.mappingIssues?.length) section.append(list(req.mappingIssues));
     if (req.diagnosticWarnings?.length) section.append(node('p','Warnings at draft import'),list(req.diagnosticWarnings));
     if (req.copiedRate) section.append(node('p','Copied evidence for review · ' + req.copiedRate.name + ' · ' + number(req.copiedRate.seconds) + ' seconds'));
     const grid = node('fieldset',null,'requirements-grid');
     grid.disabled = !draft;
-    edit(grid,req,'name','Requirement name');
-    edit(grid,req,'phase','Production phase',{choices:options(data.options.phases)});
-    edit(grid,req,'taskId','Operational catalog task',{choices:taskOptions(),task:true});
-    edit(grid,req,'timingTaskId','Historical timing task',{choices:taskOptions(),task:true});
-    edit(grid,req,'designation','Applicability',{choices:options(['required','optional','conditional'])});
-    edit(grid,req,'condition','Condition for applying this requirement');
-    edit(grid,req,'alternative','Alternative method group');
-    edit(grid,req,'disposition','Review disposition',{choices:options(['suggested','included','excluded'])});
+    if(req.processKey){
+      grid.append(node('p','Permanent standardized process · '+req.name));
+      edit(grid,req,'disposition','Process applicability',{choices:[['suggested','Needs review'],['included','Applicable'],['excluded','Not Applicable']]});
+      for(const other of version.requirements.filter(row=>row.processKey!==req.processKey&&row.processKey!=='finalCountEnteredMetrc')){
+        const existing=req.processDependencies.find(dep=>dep.key===other.processKey);
+        const use=field(grid,'Prerequisite · '+other.name,{type:'checkbox',value:Boolean(existing)});
+        const wait=field(grid,'Wait hours after '+other.name,{type:'number',value:existing?.waitHours??0});
+        function update(){req.processDependencies=req.processDependencies.filter(dep=>dep.key!==other.processKey);if(use.checked)req.processDependencies.push({key:other.processKey,waitHours:Number(wait.value)||0});}
+        use.onchange=wait.onchange=update;
+      }
+      edit(grid,req,'schedulingNote','Process scheduling requirements',{type:'textarea'});
+    }else{
+      edit(grid,req,'name','Requirement name');
+      edit(grid,req,'phase','Production phase',{choices:options(data.options.phases)});
+      edit(grid,req,'taskId','Operational catalog task',{choices:taskOptions(),task:true});
+      edit(grid,req,'timingTaskId','Historical timing task',{choices:taskOptions(),task:true});
+      edit(grid,req,'designation','Applicability',{choices:options(['required','optional','conditional'])});
+      edit(grid,req,'condition','Condition for applying this requirement');
+      edit(grid,req,'alternative','Alternative method group');
+      edit(grid,req,'disposition','Review disposition',{choices:options(['suggested','included','excluded'])});
+    }
     edit(grid,req,'reviewed','I reviewed this requirement, mappings and diagnostic warnings',{type:'checkbox'});
     edit(grid,req,'reviewNote','Requirement review reason',{type:'textarea'});
     edit(grid,req,'notes','Requirement notes',{type:'textarea'});
@@ -441,7 +473,7 @@ window.ProductionRequirements = (() => {
     edit(grid,req,'unresolvedReason','Reason the rate remains unresolved',{type:'textarea'});
     section.append(grid);
     section.append(groupedOutput(req,draft));
-    if (draft) {
+    if (draft && !req.processKey) {
       const movement = node('div',null,'readiness-controls');
       function move(direction) {
         const index = version.requirements.indexOf(req);

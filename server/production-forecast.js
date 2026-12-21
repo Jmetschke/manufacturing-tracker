@@ -1,4 +1,5 @@
 const { amount, calculated, fail, pieceBasis, validatePieceLabor, variable } = require('./production-requirement-config');
+const {processScope}=require('./standard-processes');
 const ENGINE_VERSION = '3';
 
 function quantities(profile, requirement, scheduled) {
@@ -126,13 +127,14 @@ function estimateBatch(version, scheduled, decisions, occurrences = {}, operatio
   if (alternatives.length !== new Set(alternatives).size) throw fail('Choose at most one requirement from each alternative group.');
   const rows = chosen.map(req => {
     const issue = operationalIssue(req);
+    const process=req.processKey?{processKey:req.processKey,processScope:processScope(version.id,req,scheduled),processDependencies:req.processDependencies||[]}:{};
     if (req.labor.method === 'fixed-occurrence' && (!Object.hasOwn(occurrences, req.id) || occurrences[req.id] == null)) {
       const estimate = estimateRequirement(version.config, req, scheduled, 1, issue);
-      return { id: req.id, name: req.name, phase: req.phase, taskId:req.timingTaskId ?? req.taskId, ...estimate,
+      return { ...process,id: req.id, name: req.name, phase: req.phase, taskId:req.timingTaskId ?? req.taskId, ...estimate,
         laborQuantity:null, laborSeconds:null,personHours:null,fixedLaborSeconds:null,variableLaborSeconds:null,
         issues: [...estimate.issues, 'Enter an occurrence count for this requirement.'] };
     }
-    return { id: req.id, name: req.name, phase: req.phase, taskId:req.timingTaskId ?? req.taskId,
+    return { ...process,id: req.id, name: req.name, phase: req.phase, taskId:req.timingTaskId ?? req.taskId,
       ...estimateRequirement(version.config, req, scheduled, occurrences[req.id] ?? 1, issue) };
   });
   const known = rows.reduce((sum, row) => sum + (row.laborSeconds ?? 0), 0);

@@ -3,6 +3,7 @@ const { uuid } = require('./production-identity');
 const { centralDay } = require('./production-labor');
 const config = require('./production-requirement-config');
 const forecast = require('./production-forecast');
+const processes=require('./standard-processes');
 const { groupingSuggestions } = require('./production-grouped-tasks');
 const calendar = require('../public/production-calendar-config');
 const { fail, text, amount, date, id, rateFingerprint } = config;
@@ -194,7 +195,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     id(itemId);
     const replay = await priorReplay('create', itemId, body);
     if (replay) return replay;
-    if (!['blank','import','copy'].includes(body.mode)) throw fail('Choose how to start the draft.');
+    if (!['blank','import','copy','standardized'].includes(body.mode)) throw fail('Choose how to start the draft.');
     const suggested = body.mode === 'import' ? await readiness.inspect({}, false, { itemId }) : null;
     return mutate('create', itemId, body, async (tx, now) => {
       const item = await getSql('SELECT id,name,batch_size FROM items WHERE id = ?', [itemId], tx);
@@ -215,7 +216,15 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       const defaults = config.profile({ batchQuantity: item.batch_size > 0 ? item.batch_size : null });
       let settings = defaults;
       let requirements = [];
-      if (source) {
+      if(body.mode==='standardized'){
+        const versions=(await allSql(profileQuery+" WHERE v.item_id=? AND v.status<>'draft' ORDER BY v.version DESC",[itemId],tx)).map(versionFrom);
+        const earlier=versions.find(processes.standard);
+        const previous=earlier||versions[0];
+        settings={...defaults,...previous?.config,standardized:true,effectiveDate:null,processConfirmed:false,processReview:''};
+        requirements=processes.PROCESSES.map(def=>earlier?.requirements.find(row=>row.processKey===def.key)||{
+          ...config.normalizeRequirement({id:randomUUID(),processKey:def.key,name:def.name,phase:def.phase,designation:'required',disposition:'suggested'}),provenance:['Standard production process'],approval:null});
+      }else if (source) {
+        if(cross&&processes.standard(source))throw fail('Create a separate standardized draft for this product.');
         settings = !cross ? { ...source.config, effectiveDate: null } : { ...defaults,
           batchQuantity: options.bases ? source.config.batchQuantity : defaults.batchQuantity,
           batchBasis: options.bases ? unconfirm(source.config.batchBasis) : defaults.batchBasis,
@@ -266,7 +275,8 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       const old = new Map(version.requirements.map(req => [req.id, req]));
       const seen = new Set();
       const oldBatch = JSON.stringify([version.config.batchQuantity, version.config.batchBasis]);
-      version.config = config.profile(body.config);
+      const wasStandard=processes.standard(version);
+      version.config = config.profile({...body.config,standardized:wasStandard});
       const sameBatch = oldBatch === JSON.stringify([version.config.batchQuantity, version.config.batchBasis]);
       version.requirements = body.requirements.map(value => {
         if (!value || !uuid(value.id) || seen.has(value.id)) throw fail('Each requirement needs a distinct permanent ID.');
@@ -292,6 +302,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
           diagnosticWarnings: prior?.diagnosticWarnings || [],
           copiedRate: prior?.copiedRate || null, approval: unchanged ? prior.approval : null };
       });
+      processes.validate(version,[...old.values()]);
       if ([...old.keys()].some(req => !seen.has(req))) throw fail('Exclude saved requirements with a reason to preserve their review history.');
       return { version: await saveVersion(version, tx, now) };
     });
@@ -390,6 +401,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
   async function saveAssignments(itemId, body) {
     return mutate('assign-tasks',itemId,body,async(tx, now)=>{
       const {item,current,assigned}=await assignmentSource(itemId,tx);
+      if(processes.standard(current))throw fail('Edit standardized applicability in a new Production Requirements version.');
       if (body.versionId!==(current?.id ?? null)) throw fail('The assigned tasks changed. Reload before saving.',409);
       const keys=body.keys;
       if (!Array.isArray(keys) || keys.length>150 || new Set(keys).size!==keys.length) throw fail('Choose a distinct list of up to 150 tasks.');
@@ -487,6 +499,11 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       expectDraft(version, body.revision);
       const reason = text(body.reason, 1000);
       if (!reason) throw fail('Enter a publication reason.');
+      processes.validate(version);
+      if(!processes.standard(version)){
+        const prior=await allSql("SELECT config_json FROM production_profile_versions WHERE item_id=? AND status='published'",[version.item_id],tx);
+        if(prior.some(row=>JSON.parse(row.config_json).standardized))throw fail('Publish a standardized process version for this product.');
+      }
       const summary = config.review(version, true);
       if (summary.errors.length) throw Object.assign(fail('Resolve the publication validation issues.'), { issues: summary.errors });
       const item = await getSql('SELECT id,name FROM items WHERE id = ?', [version.item_id], tx);
@@ -543,6 +560,12 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     return planningRates?{...estimate,rateResolutionRevision:planningRates.reviewRevision(estimate)}:estimate;
   }
 
+  async function standardizedProfiles(day=centralDay(clock()),tx){
+    date(day,false);
+    const rows=(await allSql(profileQuery+` WHERE v.status='published' AND v.effective_date<=? AND NOT EXISTS (SELECT 1 FROM production_profile_events e WHERE e.version_id=v.id AND e.action='archive') ORDER BY v.effective_date DESC,v.version DESC`,[day],tx)).map(versionFrom);
+    const current=new Map();for(const row of rows)if(!current.has(row.item_id))current.set(row.item_id,row);
+    return [...current.values()].filter(processes.standard);
+  }
   async function planningProfile(version,quantity=version.config.batchQuantity){
     return planningRates?.resolveVersion(version,await planningRates.context(),quantity)||version;
   }
@@ -583,5 +606,5 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     route('get', '/items/:item/rates/:task', req => candidates(Number(req.params.item), Number(req.params.task), req.query));
   }
   return { initialize, register, summaries, catalog, versions, audit, find, create, save, candidates, approve, publish, archive, preview,
-    forecastPreview, calculateForecast, assignments, saveAssignments,planningTaskRates,planningProfile };
+    forecastPreview, calculateForecast, assignments, saveAssignments,planningTaskRates,planningProfile,standardizedProfiles };
 };

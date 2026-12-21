@@ -8,7 +8,7 @@ function batchInput(batch) {
   const parsed = Number(raw);
   const quantity = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) && Number.isFinite(parsed) && parsed > 0 && parsed <= 1e12 ? parsed : null;
   return { id: batch.id, itemId: batch.item_id, itemName: batch.item_name, label: batch.label,
-    date: batch.date, quantity, state: digest([batch.id,batch.item_id,quantity,quantity == null ? raw : null]) };
+    date: batch.date, quantity, ...(batch.processPlan?{processPlan:batch.processPlan}:{}),state: digest([batch.id,batch.item_id,quantity,quantity == null ? raw : null,...(batch.processPlan?[batch.processPlan.profileVersionId]:[])]) };
 }
 
 module.exports = function createForecastSnapshots({ allSql, getSql, runSql, withTransaction, labor, requirements, requireAdmin,
@@ -85,7 +85,7 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     return result;
   }
 
-  async function save(batchId, body) {
+  async function saveOnce(batchId, body) {
     if (!uuid(batchId) || !uuid(body.requestId)) throw fail('Choose a batch and a valid request ID.');
     const requestHash = digest([batchId,body]);
     return withTransaction(async tx => {
@@ -104,6 +104,7 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
       if (batch.state !== body.batchState) throw fail('The scheduled quantity or batch product has changed. Reload before saving.',409);
       const version = await requirements.find(body.versionId,tx);
       if (version.status !== 'published' || version.item_id !== batch.itemId) throw fail('Select a published profile version for this batch product.');
+      if(batch.processPlan?batch.processPlan.profileVersionId!==version.id:version.config.standardized)throw fail('Use the batch’s reviewed production profile. Transition an existing batch before using a standardized profile.',409);
       const { batchBasis } = version.config;
       if (!batchBasis.confirmed || body.basis !== batchBasis.unit) throw fail('Confirm that the calendar quantity uses the selected profile’s scheduled basis.');
       const estimate = await requirements.calculateForecast(version,{ batchQuantity:batch.quantity, apply:body.apply, skip:body.skip,
@@ -123,6 +124,14 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     });
   }
 
+  async function save(batchId,body){
+    for(let attempt=0;attempt<4;attempt++){
+      try{return await saveOnce(batchId,body);}catch(error){
+        if(attempt===3||!String(error.message).includes('SQLITE_BUSY'))throw error;
+        await new Promise(resolve=>setTimeout(resolve,100*(attempt+1)));
+      }
+    }
+  }
   function register(app) {
     const route = (method,path,handler) => app[method]('/admin/production-forecasts' + path,async (req,res) => {
       if (!requireAdmin(req,res)) return;

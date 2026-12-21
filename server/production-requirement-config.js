@@ -78,7 +78,7 @@ function normalizeRequirement(value) {
   const disposition = choice(value.disposition, ['included','excluded','suggested'], 'a review disposition');
   const rateState = choice(value.rateState || 'pending', ['pending','unresolved'], 'an unresolved rate status');
   return {
-    id: value.id, name, taskId: id(value.taskId), timingTaskId: id(value.timingTaskId), phase: choice(value.phase, phases, 'a production phase'),
+    id: value.id, ...(value.processKey?{processKey:text(value.processKey,60),processDependencies:normalizeDependencies(value.processDependencies),schedulingNote:text(value.schedulingNote,500)}:{}), name, taskId: id(value.taskId), timingTaskId: id(value.timingTaskId), phase: choice(value.phase, phases, 'a production phase'),
     designation, disposition, condition: text(value.condition, 300), alternative: text(value.alternative, 100),
     taskBasis: basis(value.taskBasis), timingBasis: basis(value.timingBasis), outputBasis: basis(value.outputBasis),
     scheduleConversion: conversion(value.scheduleConversion), timingConversion: conversion(value.timingConversion),
@@ -91,6 +91,10 @@ function normalizeRequirement(value) {
   };
 }
 
+function normalizeDependencies(values=[]){
+  if(!Array.isArray(values)||values.length>6||new Set(values.map(row=>row?.key)).size!==values.length)throw fail('Choose distinct process dependencies.');
+  return values.map(row=>({key:text(row.key,60),waitHours:amount(row.waitHours??0,{zero:true})}));
+}
 function normalizeMaterials(values = []) {
   if (!Array.isArray(values) || values.length > 30) throw fail('Enter up to 30 packaging material requirements.');
   return values.map(value => {
@@ -101,7 +105,7 @@ function normalizeMaterials(values = []) {
 }
 
 function profile(value) {
-  return { batchQuantity: amount(value.batchQuantity, { optional: true }), batchBasis: basis(value.batchBasis),
+  return { ...(value.standardized===true?{standardized:true}:{}), batchQuantity: amount(value.batchQuantity, { optional: true }), batchBasis: basis(value.batchBasis),
     outputBasis: basis(value.outputBasis), effectiveDate: date(value.effectiveDate), notes: text(value.notes),
     processConfirmed: value.processConfirmed === true, processReview: text(value.processReview, 1000) };
 }

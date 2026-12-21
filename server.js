@@ -20,6 +20,7 @@ const calendarDb = sharedScheduleMode ? db : (db.calendar || db);
 const hasSeparateCalendarDb = calendarDb !== db;
 const { createCalendarStore, revision: calendarRevision } = require("./server/calendar-store");
 const productionIdentity = require("./server/production-identity");
+const standardProcesses=require("./server/standard-processes");
 const { completeBatch } = require("./server/complete-batch");
 const sharedSchedule=sharedScheduleMode ? require("./server/shared-calendar").createSharedCalendar({
   primary:db,shared:db.calendar,url:process.env.TURSO_CALENDAR_URL,withTransaction,allSql,getSql,runSql
@@ -1577,6 +1578,7 @@ function updateBatchCompletionFromTask(payload, task) {
   const batch = getBatchFromSourceKey(payload, task.sourceBatchKey, task.batch_id);
   if (!batch || typeof batch !== "object") return;
 
+  if(batch.processPlan)return; // Standardized process milestones are confirmed through the durable checklist workflow.
   const itemName = getCompletionItemName(String(batch.item || task.item || "").trim());
   const requirements = batchCompletionRequirementsByItem.get(normalizeCompletionText(itemName));
   if (!requirements) return;
@@ -2045,6 +2047,9 @@ const outstandingProduction = require("./server/outstanding-production")({
   }
 });
 outstandingProduction.register(app);
+require('./server/production-process-transition')({calendarStore,calendarRows:()=>getAllScheduleRows(calendarDb),parse:parseSchedulePayloadForCleanup,
+  profiles:{...productionRequirements,matchesProduct:(label,name)=>label===name||productionBatchItemAliases[label]===name},allSql,capacity:productionCapacity,
+  requireAdmin:requireAdminAccessRoute}).register(app);
 
 const productionRateExchange = require("./server/production-rate-exchange").createProductionRateExchange({
   location:db.deploymentIdentity?.code,env:process.env,allSql,getSql,runSql,withTransaction,
@@ -3631,6 +3636,11 @@ app.post("/admin/calendar/move-event", async (req, res) => {
   } catch (err) { res.status(err.status || 500).send(err.message); }
 });
 
+app.get('/admin/standard-process-profiles',async(req,res)=>{
+  if(!requireAdminAccessRoute(req,res))return;
+  try{const profiles=await productionRequirements.standardizedProfiles(req.query.date||undefined);res.json(profiles.map(row=>({id:row.id,itemId:row.item_id,name:row.product_name,processes:row.requirements.map(req=>({key:req.processKey,id:req.id,name:req.name,applicable:req.disposition==='included'}))})));}
+  catch(error){res.status(error.status||500).json({message:error.status?error.message:'Standard process profiles unavailable.'});}
+});
 app.put("/admin/schedule/:date", async (req, res) => {
   const scheduleDate = req.params.date;
   const tasks = String(req.body.tasks || "").trim();
@@ -3652,7 +3662,13 @@ app.put("/admin/schedule/:date", async (req, res) => {
         storedEvents = collectStoredEvents(await getAllScheduleRows(calendarDb));
       }
       incomingPayload.events = reconcileIncomingEvents(incomingPayload.events, storedEvents, scheduleDate);
-      productionIdentity.reconcileProductionIdentity(incomingPayload, parseSchedulePayloadForCleanup(previous?.tasks));
+      const previousPayload=parseSchedulePayloadForCleanup(previous?.tasks);
+      productionIdentity.reconcileProductionIdentity(incomingPayload,previousPayload);
+      if(productionIdentity.batches(incomingPayload).length){
+        let profiles;
+        const resolveProfile=async name=>{profiles??=await productionRequirements.standardizedProfiles(scheduleDate);const matches=profiles.filter(row=>row.product_name===name||row.product_name===productionBatchItemAliases[name]);return matches.length===1?matches[0]:null;};
+        await standardProcesses.prepareDay(incomingPayload,previousPayload,resolveProfile,scheduleDate);
+      }
       const reconciledTasks = JSON.stringify(incomingPayload);
       return isWeekendIsoDate(scheduleDate) ? removeScheduleTasks(reconciledTasks) : reconciledTasks;
     });
@@ -3710,8 +3726,9 @@ app.put("/schedule/batch-checklist", async (req, res) => {
   try {
     const saved = await calendarStore.save(sourceDate, base_revision, previous => {
       if (!previous) throw Object.assign(new Error("Schedule day not found"), { status: 404 });
-      return JSON.stringify(require("./server/batch-checklist").updateBatchChecklist(
-        parseSchedulePayloadForCleanup(previous.tasks), req.body));
+      const payload=parseSchedulePayloadForCleanup(previous.tasks);
+      if(productionIdentity.findBatch(payload,req.body).batch.processPlan)throw Object.assign(new Error('Use the standardized Production Checklist.'),{status:409});
+      return JSON.stringify(require("./server/batch-checklist").updateBatchChecklist(payload, req.body));
     });
     res.json({ message: "Batch step updated", ...saved });
   } catch (err) { res.status(err.status || 500).send(err.message); }
@@ -3726,8 +3743,9 @@ app.put("/schedule/batch-completion", async (req, res) => {
   try {
     const saved = await calendarStore.save(sourceDate, base_revision, previous => {
       if (!previous) throw Object.assign(new Error("Schedule day not found"), { status: 404 });
-      return JSON.stringify(completeBatch(parseSchedulePayloadForCleanup(previous.tasks),
-        { batch_id, batchType, batchIndex, item, completedDate }));
+      const payload=parseSchedulePayloadForCleanup(previous.tasks);
+      if(productionIdentity.findBatch(payload,{batch_id,batchType,batchIndex,item}).batch.processPlan)throw Object.assign(new Error('Confirm applicable standardized processes through the Production Checklist, including the separate METRC milestone.'),{status:409});
+      return JSON.stringify(completeBatch(payload,{ batch_id, batchType, batchIndex, item, completedDate }));
     });
     res.json({ message: "All batch tasks completed", ...saved });
   } catch (err) { res.status(err.status || 500).send(err.message); }

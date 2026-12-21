@@ -1,7 +1,7 @@
 // All labor quantities in this service use person-seconds.
 const finite = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const {createHash}=require('node:crypto');
-const measurementScope=line=>createHash('sha256').update(JSON.stringify([
+const measurementScope=line=>line.processScope||createHash('sha256').update(JSON.stringify([
   line.id,line.phase,line.taskId,line.laborBasis,line.laborQuantity,line.finishedOutputBasis,line.finishedOutputQuantity,
   line.approvedRate?.mode,line.appliedConversions
 ])).digest('hex');
@@ -76,7 +76,7 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
   const current=ordered.find(snapshot=>snapshot.reviewNeeded===false);
   const states=new Map(batch.requirements.map(row=>[row.id,row]));
   const baseline=new Map((original?.estimate.rows||[]).map(line=>[line.id,line]));
-  const rows=current?.estimate.rows||[];
+  const rows=current?.estimate.rows||(batch.processPlan?batch.requirements.filter(row=>row.processKey).map(row=>({id:row.id,name:row.name,phase:row.phase,processKey:row.processKey,processScope:row.measurementScope,laborSeconds:null})):[]);
   const actualSeconds=finite(actual?.finalized)?actual.finalized/1000:null;
   const provisionalSeconds=finite(actual?.provisional)?actual.provisional/1000:null;
   const pendingSchedule=schedule.some(row=>row.status==='pending');
@@ -155,13 +155,13 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
       exceededWithoutConfirmation:reached===true&&row.status!=='completed'&&evidenceSeconds>threshold};
   });
   const sameScope=Boolean(current&&original&&estimateScope(current.estimate)===estimateScope(original.estimate));
-  const operationallyComplete=Boolean(completeForecast&&!scopeChanges&&rows.length&&confirmedRows.length===rows.length&&!resultRows.some(row=>row.remaining.reworkSeconds>0||row.remaining.conflict)&&
+  const operationallyComplete=Boolean((batch.processPlan||completeForecast)&&!scopeChanges&&rows.length&&confirmedRows.length===rows.length&&!resultRows.some(row=>row.remaining.reworkSeconds>0||row.remaining.conflict)&&
     batch.review?.status!=='closed'&&!pendingSchedule&&!batch.duplicate);
   const knownSum=knownRemaining.reduce((sum,row)=>sum+row.remaining.seconds,0);
   const supported=knownRemaining.filter(row=>!row.remaining.uncertain);
   const supportedSeconds=supported.length?supported.reduce((sum,row)=>sum+row.remaining.seconds,0):null;
   const reliable=completeForecast&&!scopeChanges&&!unknownRemaining.length;
-  const finalizedComplete=operationallyComplete&&actualSeconds!==null&&!actual?.open&&!actual?.pending&&!actual?.unlinked;
+  const finalizedComplete=completeForecast&&operationallyComplete&&actualSeconds!==null&&!actual?.open&&!actual?.pending&&!actual?.unlinked;
   const projection=reliable&&actualSeconds!==null&&!actual?.pending&&!actual?.open&&!actual?.unlinked?actualSeconds+knownSum:null;
   const approvedTotal=snapshot=>finite(snapshot?.estimate.totalLaborSeconds)?snapshot.estimate.totalLaborSeconds:null;
   const originalSeconds=approvedTotal(original);

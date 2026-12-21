@@ -49,7 +49,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
       const batchId = uuid(entry.batch.batch_id) ? entry.batch.batch_id : null;
       const item = productFor(entry.name,items);
       const input = batchInput({ id:batchId, item_id:item?.id, item_name:item?.name, label:entry.name,
-        date:row.schedule_date, units:entry.batch.units });
+        date:row.schedule_date, units:entry.batch.units,processPlan:entry.batch.processPlan });
       const card = { ...input,itemId:item?.id ?? null,profileAvailable:hasProfile.has(item?.id),estimate:null,stale:false };
       if (!batchId) { cards.push(card); continue; }
       if (owners.has(batchId)) { owners.get(batchId).conflict = true; continue; }
@@ -88,7 +88,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
       versions.push({ id:profile.id, version:profile.version, effectiveDate:profile.effective_date,
         basis:profile.config.batchBasis.confirmed ? profile.config.batchBasis.unit : null,
         requirements:profile.requirements.filter(req => req.disposition === 'included').map(req => ({
-          id:req.id,name:req.name,designation:req.designation,condition:req.condition,alternative:req.alternative,
+          id:req.id,name:req.name,processKey:req.processKey??null,designation:req.designation,condition:req.condition,alternative:req.alternative,
           method:req.labor.method,taskId:req.timingTaskId ?? req.taskId,rateProvenance:req.rateProvenance??null,
           issues:[
             ...(!req.approval ? ['Missing approved labor rate'] : []),
@@ -105,6 +105,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     const result = await snapshots.history(id);
     const latest = result.snapshots[0];
     const itemOptions = result.batch ? await options(result.batch.label) : { item:null,versions:[] };
+    if(result.batch?.processPlan)itemOptions.versions=itemOptions.versions.filter(row=>row.id===result.batch.processPlan.profileVersionId);
     let currentPreview = null, previewError = null;
     if (latest?.reviewNeeded && result.batch?.itemId === latest.item_id) {
       try {

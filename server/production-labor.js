@@ -121,16 +121,17 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
       if (matches.length !== 1) continue;
       const [{ entry, date, tasks }] = matches;
       const { batch, name, index, type } = entry;
-      const completed = KEYS.filter(key => batch.checklist?.[key]).length;
-      if (!exactBatchId && !includeCompleted && date < today && completed === KEYS.length) continue;
+      const processKeys=require('./standard-processes').keysFor(batch);
+      const completed = processKeys.filter(key => batch.checklist?.[key]).length;
+      if (!exactBatchId && !includeCompleted && date < today && completed === processKeys.length) continue;
       const exact = products.filter(item => item.name === name);
       const aliases = products.filter(item => item.name === batchAliases[name]);
       const matchesByName = strictProduct ? [...new Set([...exact,...aliases])] : exact.length ? exact : aliases;
       if (matchesByName.length !== 1) continue;
       linked.push({ id, item_id: matchesByName[0].id, item_name: matchesByName[0].name, label: name,
-        date, units: batch.units || '', metrc: batch.metrc_number || '', number: index + 1, company: type,
+        date, units: batch.units || '', processPlan:batch.processPlan??null, metrc: batch.metrc_number || '', number: index + 1, company: type,
         tasks: tasks.filter(({task}) => task.batch_id === id && uuid(task.batch_task_id)).map(({task}) => ({id: task.batch_task_id, name: task.text})),
-        status: completed === KEYS.length ? 'Completed' : completed ? 'In progress' : date < today ? 'Outstanding' : 'Scheduled' });
+        status: completed === processKeys.length ? 'Completed' : completed ? 'In progress' : date < today ? 'Outstanding' : 'Scheduled' });
     }
     const rank = batch => batch.date === today ? 0 : batch.date < today ? 1 : 2;
     linked.sort((a, b) => rank(a) - rank(b) || a.date.localeCompare(b.date) || a.number - b.number);

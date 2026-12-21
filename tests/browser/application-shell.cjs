@@ -66,7 +66,7 @@ async function startFixture(directory, code, mode, { restart = false, permanent 
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { log += chunk; });
   for (let attempt = 0; attempt < 100; attempt++) {
     if (child.exitCode !== null) throw new Error(log);
-    if (await fetch(baseURL + "/app-version").then(r => r.ok, () => false)) return { child, baseURL, primary, shared: mode === "single" ? null : shared };
+    if (await fetch(baseURL + "/app-version").then(r => r.ok, () => false)) return { child, baseURL, primary, shared: mode === "single" ? null : shared, getLog:()=>log };
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   child.kill();
