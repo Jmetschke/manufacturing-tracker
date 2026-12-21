@@ -8,6 +8,7 @@ let itemTaskOptionsByItemId = {};
 let itemTaskManagementAssignments = [];
 let pendingItemMasterImportToken = "";
 let taskAverageReferencesByName = {};
+let planningRatesByItemTask = {};
 let allOrderedItems = [];
 let allOrderRequests = [];
 let allAlertRecipients = [];
@@ -3730,11 +3731,13 @@ function calculateProductionEstimate(itemId, quantity) {
     const imported = Number(reference?.average_seconds_per_unit);
     const hasRecorded = Number.isFinite(recorded) && recorded > 0;
     const hasImported = Number.isFinite(imported) && imported > 0;
-    const average = hasRecorded ? recorded : hasImported ? imported : null;
+    const candidate=typeof planningRatesByItemTask==='undefined'?null:planningRatesByItemTask[`${itemId}:${task.id}`];
+    const resolved=candidate?.source?.startsWith('remote_')&&Date.now()-Date.parse(candidate.cacheRetrievedAt)>=86400000?null:candidate;
+    const average = hasRecorded ? recorded : hasImported ? imported : resolved?.value ?? null;
     return {
       name: task.name,
       average,
-      source: hasRecorded ? "Recorded average" : hasImported ? "Imported ghost average" : "Missing average",
+      source: hasRecorded ? "Local measured" : hasImported ? "Imported ghost average" : resolved?.label || "No data available",
       seconds: average === null ? null : average * quantity
     };
   });
@@ -3839,6 +3842,7 @@ async function loadItemTaskManagement() {
     try { item.metrc_names = JSON.parse(item.metrc_names || "[]"); } catch (err) { item.metrc_names = []; }
   });
   allTasks = data.tasks || [];
+  planningRatesByItemTask=Object.fromEntries((data.planning_rates||[]).map(row=>[`${row.itemId}:${row.taskId}`,row.rate]));
   itemTaskManagementAssignments = data.assignments || [];
   itemTaskOptionsByItemId = buildItemTaskOptionsByItemId(itemTaskManagementAssignments);
   taskAverageReferencesByName = {};
@@ -4358,6 +4362,11 @@ function renderItemTaskManagement() {
         .forEach(task => {
           const itemNode = document.createElement("li");
           itemNode.appendChild(createManagementNameEditor(task, "Task"));
+          const rate=planningRatesByItemTask[`${item.id}:${task.id}`];
+          const label=document.createElement('span');
+          const recorded=Number(task.average_seconds_per_unit),reference=Number(taskAverageReferencesByName[normalizeTaskAverageReferenceName(task.name)]?.average_seconds_per_unit);
+          label.textContent=recorded>0?formatSecondsPerUnit(recorded)+' · Local measured':reference>0?formatSecondsPerUnit(reference)+' · Imported reference':rate?formatSecondsPerUnit(rate.value)+' · '+rate.label:'No data available';
+          itemNode.appendChild(label);
           list.appendChild(itemNode);
         });
       const help = document.createElement("p");
@@ -4431,7 +4440,7 @@ function renderMasterTaskList() {
     const averageLabel = document.createElement("span");
     averageLabel.className = "master-task-average";
     averageLabel.textContent = Number(task.average_seconds_per_unit) > 0
-      ? `Avg ${formatSecondsPerUnit(task.average_seconds_per_unit)}`
+      ? `Local measured ${formatSecondsPerUnit(task.average_seconds_per_unit)}`
       : "";
     row.appendChild(averageLabel);
 
@@ -5256,7 +5265,9 @@ function loadScheduleTaskRate(item, task) {
       const params = new URLSearchParams({ item, task });
       const res = await adminFetch(`/admin/item-task-rate?${params.toString()}`);
       if (!res.ok) throw new Error("Time estimate unavailable");
-      return await res.json();
+      const data=await res.json();
+      if(data.rate_provenance?.source?.startsWith("remote_")||data.rate_provenance?.source==="accepted_remote_replacement")entry.expires=0;
+      return data;
     } catch (error) {
       if (scheduleRateRequests.get(key) === entry) scheduleRateRequests.delete(key);
       return null;
@@ -5267,7 +5278,7 @@ function loadScheduleTaskRate(item, task) {
 }
 
 async function autoFillScheduleTaskHours(row, force = false) {
-  if (!force && row.dataset.hoursOverridden === "true") return;
+  if (row.dataset.hoursOverridden === "true") return;
 
   const unitsInput = row.querySelector(".schedule-task-units");
   const itemSelect = row.querySelector(".schedule-task-item");
@@ -5283,10 +5294,13 @@ async function autoFillScheduleTaskHours(row, force = false) {
   const requestId = String((Number(row.dataset.rateRequestId) || 0) + 1);
   row.dataset.rateRequestId = requestId;
   const rate = await loadScheduleTaskRate(item, task);
-  if (!rate || row.dataset.rateRequestId !== requestId || !row.isConnected || scheduleDaySavePending) return;
+  if (!rate || row.dataset.rateRequestId !== requestId || !row.isConnected || scheduleDaySavePending || row.dataset.hoursOverridden==="true") return;
 
   const unitsPerHour = Number(rate.units_per_hour) || 0;
-  if (unitsPerHour <= 0) return;
+  const source=row.querySelector('.schedule-rate-source');
+  if (unitsPerHour <= 0) {hoursInput.title="No data available";if(source)source.textContent="No data available";hoursInput.value="";updateScheduleTaskRemaining(row);return;}
+  hoursInput.title=rate.rate_provenance?.label||"Local measured";
+  if(source)source.textContent=hoursInput.title;
 
   hoursInput.value = formatEstimatedHours(units / unitsPerHour);
   row.dataset.hoursOverridden = "false";
@@ -5330,8 +5344,7 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows")
   renderScheduleTaskSelect(input, itemSelect.value, task.text || "");
   itemSelect.addEventListener("change", () => {
     renderScheduleTaskSelect(input, itemSelect.value);
-    row.dataset.hoursOverridden = "false";
-    autoFillScheduleTaskHours(row, true);
+    autoFillScheduleTaskHours(row);
   });
   row.appendChild(createScheduleTaskField("Task", input));
 
@@ -5344,8 +5357,7 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows")
   units.placeholder = "Units";
   units.title = "Units";
   units.addEventListener("input", () => {
-    row.dataset.hoursOverridden = "false";
-    autoFillScheduleTaskHours(row, true);
+    autoFillScheduleTaskHours(row);
   });
   row.appendChild(createScheduleTaskField("Units", units));
 
@@ -5359,10 +5371,14 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows")
   totalHours.title = "Total hours";
   totalHours.addEventListener("input", () => {
     row.dataset.hoursOverridden = "true";
+    row.querySelector('.schedule-rate-source').textContent="Manual hours";
     markGeneratedTaskPlanned(row);
     updateScheduleTaskRemaining(row);
   });
-  row.appendChild(createScheduleTaskField("Hours", totalHours));
+  const hoursField=createScheduleTaskField("Hours", totalHours);
+  const rateSource=document.createElement('small');rateSource.className='schedule-rate-source';
+  rateSource.textContent=task.hoursOverridden?'Manual hours':task.totalHours?'Saved planned hours':'';
+  hoursField.append(rateSource);row.appendChild(hoursField);
 
   const scheduleDate = document.createElement("input");
   scheduleDate.type = "date";
@@ -5373,8 +5389,7 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows")
   row.appendChild(createScheduleTaskField("Task Date", scheduleDate));
 
   input.addEventListener("change", () => {
-    row.dataset.hoursOverridden = "false";
-    autoFillScheduleTaskHours(row, true);
+    autoFillScheduleTaskHours(row);
   });
 
   const days = document.createElement("input");

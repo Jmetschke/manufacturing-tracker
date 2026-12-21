@@ -1981,8 +1981,11 @@ const productionReadiness = require("./server/production-readiness")({
   requireAdmin: requireAdminAccessRoute,
   profileSummaries: () => productionRequirements.summaries()
 });
+const planningRates = require('./server/production-planning-rates').createPlanningRates({
+  location:db.deploymentIdentity?.code,review:{view:tx=>productionRateReview.view(tx)}
+});
 const productionRequirements = require("./server/production-requirements")({
-  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute
+  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates
 });
 productionReadiness.register(app);
 productionRequirements.register(app);
@@ -3173,7 +3176,7 @@ app.get("/admin/item-task-management", async (req, res) => {
       `)
     ]);
 
-    res.json({ items, tasks, assignments, task_average_references: taskAverageReferences });
+    res.json({ items, tasks, assignments, task_average_references: taskAverageReferences, planning_rates:await productionRequirements.planningTaskRates() });
   } catch (err) {
     res.status(500).send(err.message);
   }
@@ -5800,7 +5803,13 @@ app.get("/admin/item-task-rate", async (req, res) => {
 
     const totalQty = Number(row && row.total_qty) || 0;
     const totalTime = Number(row && row.total_time) || 0;
-    const unitsPerHour = totalTime ? (totalQty / totalTime) * 3600 : 0;
+    let unitsPerHour = totalTime ? (totalQty / totalTime) * 3600 : 0;
+    let rateProvenance=unitsPerHour>0?{source:'local_historical_task',origin:identity?.code,value:totalTime/totalQty,label:'Local measured'}:null;
+    if(!unitsPerHour){
+      const [products,tasks,rates]=await Promise.all([allSql('SELECT id FROM items WHERE name=?',[itemName]),allSql('SELECT id FROM tasks WHERE name=?',[taskName]),productionRequirements.planningTaskRates()]);
+      if(products.length===1&&tasks.length===1){rateProvenance=rates.find(row=>row.itemId===products[0].id&&row.taskId===tasks[0].id)?.rate||null;
+        if(rateProvenance)unitsPerHour=3600/rateProvenance.value;}
+    }
 
     res.json({
       item: itemName,
@@ -5808,6 +5817,7 @@ app.get("/admin/item-task-rate", async (req, res) => {
       total_qty: totalQty,
       total_time: totalTime,
       units_per_hour: unitsPerHour,
+      rate_provenance:rateProvenance,
       rate_group: rateGroup ? {
         name: rateGroup.name,
         items: rateItemNames,

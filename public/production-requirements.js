@@ -91,6 +91,7 @@ window.ProductionRequirements = (() => {
         const unit=row.unit || 'recorded unit (basis unconfirmed)';
         const timing=row.historicalSeconds==null?'No data available':number(row.historicalSeconds)+' seconds per '+unit;
         entry.append(node('strong',row.name),node('p','Historical average · '+timing),
+          ...(row.rateProvenance?[node('p','Effective forecast rate · '+number(row.resolvedSeconds)+' seconds · '+(row.rateProvenance.label||row.rateProvenance.source.replaceAll('_',' ')))]:[]),
           node('p',row.approvedSeconds==null?'Forecast rate unavailable':
             'Approved forecast rate · '+number(row.approvedSeconds)+' seconds per '+row.approvedBasis));
         if(row.warnings?.length) entry.append(node('p','History needs review · '+row.warnings.join(' ')));
@@ -534,8 +535,8 @@ window.ProductionRequirements = (() => {
     const row = rate.sample;
     const details = node('div');
     if (row) {
-      details.append(node('p','Observations · ' + number(row.valid ?? row.entries) + ' | Recorded seconds · ' +
-        number(row.seconds ?? row.total_duration_seconds) + ' | Recorded quantity · ' + number(row.quantity ?? row.total_quantity)));
+      details.append(node('p','Observations · ' + number(row.batchCount ?? row.valid ?? row.entries) + ' | Recorded seconds · ' +
+        number(row.personSeconds ?? row.seconds ?? row.total_duration_seconds) + ' | Recorded quantity · ' + number(row.quantity ?? row.total_quantity)));
       if (row.first || row.last) details.append(node('p','Observation dates · ' + [row.first,row.last].filter(Boolean).join(' to ')));
       if (row.products?.length) details.append(node('p','Included products · ' + row.products.join(', ')));
       if (row.source_file_name) details.append(node('p','Reference · ' + row.source_file_name + ' · ' + (row.imported_at || 'Import date unavailable')));
@@ -574,6 +575,7 @@ window.ProductionRequirements = (() => {
       'Finished output · ' + unit(value.finishedOutputQuantity,value.finishedOutputBasis),
       ...(grouping ? ['Output conversion · ' + (grouping.method === 'group' ? 'One output unit per ' + number(grouping.factor) : conversionLabels[grouping.method] + ' ' + number(grouping.factor))
         + ' · Rounding ' + grouping.rounding + (grouping.confirmed ? '' : ' · Unconfirmed')] : []),
+      ...(value.rateProvenance?['Rate source · '+(value.rateProvenance.label||value.rateProvenance.source.replaceAll('_',' ')),...(value.rateProvenance.calculatedAt?['Rate calculated · '+value.rateProvenance.calculatedAt]:[])]:[]),
       'Approved rate · ' + (approval ? number(approval.seconds) + ' seconds per ' + (approval.basis || value.laborBasis || approval.mode) : 'Unavailable'),
       'Estimated labor · ' + (value.laborSeconds == null ? 'Unresolved' : number(value.laborSeconds) + ' seconds · ' + number(value.personHours) + ' person-hours'),
       'Waiting time · ' + number(value.waitingSeconds) + (value.waitingSeconds == null ? '' : ' seconds'),
@@ -670,9 +672,12 @@ window.ProductionRequirements = (() => {
         if (!confirmed.checked) throw new Error('Explicitly confirm this published profile version and scheduled quantity basis.');
         const selected = inspected;
         if (!selected?.batch) throw new Error('Inspect the current batch before saving.');
+        const inputs=decisions();
+        const calculated=await api(url+'/versions/'+current.id+'/forecast-preview',{method:'POST',body:{batchQuantity:selected.batch.quantity,...inputs}});
+        if(calculated.rateResolutionRevision&&!confirm('Save the forecast with the current resolved remote average evidence?'))return;
         const result = await write(endpoint + '/batches/' + selected.batch.id,{
           versionId:current.id,basis:current.config.batchBasis.unit,batchState:selected.batch.state,
-          previousId:selected.snapshots[0]?.id ?? null,purpose:purpose.value,...decisions()
+          previousId:selected.snapshots[0]?.id ?? null,purpose:purpose.value,...inputs,rateResolutionRevision:calculated.rateResolutionRevision
         });
         if (result) await inspect(selected.batch.id);
       }));

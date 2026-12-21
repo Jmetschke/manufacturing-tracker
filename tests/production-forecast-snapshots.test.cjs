@@ -7,7 +7,7 @@ const createRequirements = require('../server/production-requirements');
 const createSnapshots = require('../server/production-forecast-snapshots');
 const moveBatch = require('../server/move-calendar-batch');
 
-async function fixture(t) {
+async function fixture(t,planningRates) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(`CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT, batch_size REAL);
@@ -40,7 +40,7 @@ async function fixture(t) {
     clock
   };
   const labor = createLabor({...store,calendarRows:() => store.allSql('SELECT * FROM schedule_days'),parseCalendar:JSON.parse});
-  const requirements = createRequirements(store);
+  const requirements = createRequirements({...store,planningRates});
   const snapshots = createSnapshots({...store,labor,requirements,requireAdmin:(req,res) => req.admin || (res.status(403).json({}),false)});
   await requirements.initialize();
   await snapshots.initialize();
@@ -163,4 +163,34 @@ test('missing basis, profile mismatch, missing quantity, and authorization prese
     await route({admin:false},res);
     assert.equal(res.code,403);
   }
+});
+
+test('resolved rates are pinned in reviewed new snapshots and later cache evidence requires explicit revision',async t=>{
+  const {createPlanningRates}=require('../server/production-planning-rates');
+  const {key}=require('../server/production-rate-catalog');
+  const {SOURCE}=require('../server/production-rate-resolution');
+  let context={entries:[],cache:null};
+  const planning=createPlanningRates({location:'IL',review:{view:async()=>context}});
+  const {db,batch,snapshots,requirements}=await fixture(t,planning);
+  const {profile,conditional}=await publish(requirements,1),req=profile.requirements[0];
+  const inputs={versionId:profile.id,basis:'piece',apply:[],skip:[conditional.id],purpose:'Original local forecast'};
+  const batchState=(await snapshots.history(batch)).batch.state;
+  const original=await snapshots.save(batch,request({...inputs,batchState,previousId:null}));
+  const before=db.prepare('SELECT snapshot_json FROM production_forecast_snapshots WHERE id=?').get(original.id).snapshot_json;
+  const identity={productKey:'shared-product',taskKey:'shared-task',processScope:'reviewed',basis:'per-unit',unit:'piece',batchSize:{quantity:5000,unit:'piece'}};
+  const remote={source:SOURCE.acceptedRemote,origin:'NY',originSource:SOURCE.completed,identity,value:2,evidenceRevision:'sample-1',
+    calculatedAt:'2026-12-10T18:00:00.000Z',sample:{batchCount:2,quantity:100,personSeconds:200},approval:{decisionId:randomUUID(),approvedAt:'2026-12-10T19:00:00.000Z'}};
+  context={entries:[{localKey:key('IL','requirement',[1,req.id]),profileId:profile.id,identity,effective:remote}],cache:{fresh:true,retrievedAt:'2026-12-10T18:00:00.000Z'}};
+  const current=await requirements.forecastPreview(profile.id,{batchQuantity:5000,apply:[],skip:[conditional.id]});
+  assert.equal(current.totalLaborSeconds,10000);assert.equal(current.rows[0].rateProvenance.source,SOURCE.acceptedRemote);
+  await assert.rejects(snapshots.save(batch,request({...inputs,batchState,previousId:original.id})),/Calculate the current forecast/);
+  const revised=await snapshots.save(batch,request({...inputs,batchState,previousId:original.id,rateResolutionRevision:current.rateResolutionRevision}));
+  assert.equal(revised.estimate.rows[0].rateProvenance.origin,'NY');assert.equal(revised.estimate.totalLaborSeconds,10000);
+  context={entries:[],cache:{fresh:false}};
+  assert.equal((await requirements.forecastPreview(profile.id,{batchQuantity:5000,apply:[],skip:[conditional.id]})).totalLaborSeconds,20000);
+  await assert.rejects(snapshots.save(batch,request({...inputs,batchState,previousId:revised.id,rateResolutionRevision:current.rateResolutionRevision})),/evidence changed/);
+  assert.equal(db.prepare('SELECT snapshot_json FROM production_forecast_snapshots WHERE id=?').get(original.id).snapshot_json,before);
+  assert.equal((await snapshots.history(batch)).snapshots[0].estimate.totalLaborSeconds,10000);
+  assert.equal((await requirements.find(profile.id)).requirements[0].approval.seconds,4);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM time_logs').get().n,1);
 });

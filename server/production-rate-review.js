@@ -80,7 +80,7 @@ function createRateReview({location,allSql,getSql,runSql,withTransaction,exchang
       const restoring=body.action==='restore';
       if(!entry||(restoring?entry.restoreToken!==body.token:proposal?.token!==body.token))throw fail('This average or matching evidence changed. Refresh and review again.',409);
       const id=randomUUID(),now=clock().toISOString();
-      const effective=body.action==='accept'?{...proposal.proposed,source:SOURCE.acceptedRemote,originSource:SOURCE.completed,
+      const effective=body.action==='accept'?{...proposal.proposed,source:SOURCE.acceptedRemote,originSource:SOURCE.completed,cacheRetrievedAt:data.cache?.retrievedAt??null,
         approval:{decisionId:id,approvedAt:now,evidenceRevision:proposal.proposed.evidenceRevision}}:restoring?entry.original:entry.effective;
       const evidence={identity:entry.identity,profileId:entry.profileId,product:entry.product,requirement:entry.requirement,task:entry.task,original:entry.original,
         current:entry.effective,proposed:proposal?.proposed??null,mappingRevision:proposal?.mappingRevision??null,mappingEvidence:proposal?.mappingEvidence??[],effective,

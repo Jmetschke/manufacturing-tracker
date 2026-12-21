@@ -294,3 +294,26 @@ test('facility overrides are reviewed, versioned, conflict-safe and preserve rec
   assert.deepEqual(db.prepare('SELECT * FROM production_forecast_snapshots').all(),forecast);
   assert.equal(db.prepare('SELECT quantity FROM time_logs').get().quantity,5000);
 });
+
+test('borrowed forecast labor remains separate from reduced facility capacity',async t=>{
+  const {service,estimate,db}=await fixture(t);
+  await set(service,{employeeIds:[1,2],kind:'weekly',date:monday,payload:pattern(shift())});
+  const body={from:monday,to:monday,mode:'fixed',start:'08:00',end:'12:00'};
+  const preview=await service.facilityPreview(body);await service.saveFacility(request({...body,token:preview.token,confirmed:true}));
+  const {createPlanningRates}=require('../server/production-planning-rates');
+  const {estimateBatch}=require('../server/production-forecast');
+  const {key}=require('../server/production-rate-catalog');
+  const id=randomUUID(),profileId=randomUUID(),basis={unit:'piece',confirmed:true},conversion={method:'unit',factor:1,rounding:'exact',confirmed:true};
+  const identity={productKey:'product',taskKey:'task',processScope:'scope',basis:'per-unit',unit:'piece',batchSize:{quantity:5000,unit:'piece'}};
+  const version={id:profileId,item_id:17,version:1,config:{batchBasis:basis,batchQuantity:5000},requirements:[{id,name:'Pack',phase:'Packaging',designation:'required',disposition:'included',taskBasis:basis,timingBasis:basis,outputBasis:basis,scheduleConversion:conversion,outputConversion:conversion,labor:{method:'quantity'}}]};
+  const context={entries:[{localKey:key('IL','requirement',[17,id]),profileId,identity,effective:{source:'remote_manual_fallback',origin:'NY',value:7.2}}],cache:{fresh:true,retrievedAt:new Date().toISOString()}};
+  const planning=createPlanningRates({location:'IL',review:{view:async()=>context}});
+  const calculated=estimateBatch(planning.resolveVersion(version,context,5000),5000,[]);
+  assert.equal(calculated.totalLaborSeconds,36000);assert.equal(calculated.rows[0].rateProvenance.label,'Borrowed from NY');
+  Object.assign(estimate,calculated);
+  const before=db.prepare('SELECT * FROM production_forecast_snapshots').all();
+  const report=await service.dashboard(monday,monday,{date:monday,cook:{versionId:profileId},scheduledCookHours:10});
+  assert.equal(report.days[0].available,8);assert.equal(report.days[0].scheduled,10);assert.equal(report.days[0].capacity.shortage,2);
+  assert.match(report.days[0].warnings.join(),/facility-adjusted capacity/);
+  assert.deepEqual(db.prepare('SELECT * FROM production_forecast_snapshots').all(),before);
+});

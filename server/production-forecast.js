@@ -103,6 +103,7 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
     appliedConversions:{ scheduled:requirement.scheduleConversion, handled:requirement.handledConversion,
       historical:requirement.timingConversion, finished:requirement.outputConversion },
     approvedRate: approval ? { ...approval } : null,
+    ...(requirement.rateProvenance?{rateProvenance:requirement.rateProvenance}:{}),
     waitingSeconds: labor.waitingSeconds ?? null, issues: [...issues, ...values.outputIssues] };
 }
 

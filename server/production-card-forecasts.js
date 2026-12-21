@@ -83,12 +83,13 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     const rows = (await requirements.versions(item.id)).filter(row => row.status === 'published' && !row.archived);
     const versions = [];
     for (const row of rows) {
-      const profile = await requirements.find(row.id);
+      const stored = await requirements.find(row.id);
+      const profile = requirements.planningProfile?await requirements.planningProfile(stored):stored;
       versions.push({ id:profile.id, version:profile.version, effectiveDate:profile.effective_date,
         basis:profile.config.batchBasis.confirmed ? profile.config.batchBasis.unit : null,
         requirements:profile.requirements.filter(req => req.disposition === 'included').map(req => ({
           id:req.id,name:req.name,designation:req.designation,condition:req.condition,alternative:req.alternative,
-          method:req.labor.method,taskId:req.timingTaskId ?? req.taskId,
+          method:req.labor.method,taskId:req.timingTaskId ?? req.taskId,rateProvenance:req.rateProvenance??null,
           issues:[
             ...(!req.approval ? ['Missing approved labor rate'] : []),
             ...(!req.taskBasis.confirmed || (['quantity','setup-plus-quantity'].includes(req.labor.method) && !req.timingBasis.confirmed) ? ['Missing quantity basis'] : []),

@@ -163,9 +163,10 @@ window.ProductionCardForecasts = (() => {
     const purpose = field(form,'Forecast purpose','text');
     purpose.value = existing ? 'Revised schedule forecast' : 'Original schedule forecast';
     let decision = () => ({apply:[],skip:[],occurrences:{}});
-    let selectedVersion;
+    let selectedVersion,reviewedRates=null;
     const refresh = () => {
       basis.checked = false;
+      reviewedRates=null;
       onConfigured(null);
       selectedVersion = options.versions.find(row => row.id === selected.value);
       fields.replaceChildren();
@@ -179,6 +180,7 @@ window.ProductionCardForecasts = (() => {
       const actions = new Map(), counts = new Map();
       const reuse = existing?.profile_version_id === selectedVersion.id ? existing.estimate : null;
       for (const requirement of selectedVersion.requirements) {
+        if(requirement.rateProvenance)fields.append(node('p',requirement.name+' · '+(requirement.rateProvenance.label||requirement.rateProvenance.source.replaceAll('_',' '))));
         if (requirement.issues.length) fields.append(node('p',requirement.name + ' · ' + requirement.issues.join(' · ')));
         if (requirement.designation !== 'required') {
           const input = field(fields,requirement.name + (requirement.condition ? ' · ' + requirement.condition : '') +
@@ -203,7 +205,7 @@ window.ProductionCardForecasts = (() => {
       if (!basis.checked || !selectedVersion?.basis) throw new Error('Explicitly confirm the profile version and scheduled quantity basis.');
       if (!purpose.value.trim()) throw new Error('Enter a forecast purpose.');
       return { versionId:selectedVersion.id,basis:selectedVersion.basis,purpose:purpose.value.trim(),
-        previousId:existing?.id ?? null,...decision() };
+        previousId:existing?.id ?? null,...decision(),rateResolutionRevision:reviewedRates?.key===JSON.stringify([selectedVersion.id,getQuantity(),decision()])?reviewedRates.revision:null };
     };
     form.addEventListener('input',() => { if (basis.checked) { try { onConfigured(draft()); } catch { onConfigured(null); } } else onConfigured(null); });
     fields.addEventListener('input',() => { if (basis.checked) { try { onConfigured(draft()); } catch { onConfigured(null); } } });
@@ -211,7 +213,10 @@ window.ProductionCardForecasts = (() => {
     refresh();
     parent.append(form,fields,action('Calculate Current Forecast',async () => {
       const input = draft();
-      const data = await request(root + '/preview',{ ...input,label:actualBatch.label,batchQuantity:getQuantity() });
+      const quantity=getQuantity(),choices={apply:input.apply,skip:input.skip,occurrences:input.occurrences};
+      const data = await request(root + '/preview',{ ...input,label:actualBatch.label,batchQuantity:quantity });
+      reviewedRates={key:JSON.stringify([input.versionId,quantity,choices]),revision:data.rateResolutionRevision};
+      onConfigured(draft());
       result.replaceChildren(estimateView(data,options.item.id,actualBatch));
     },workOutput),result);
     return draft;
@@ -398,7 +403,7 @@ window.ProductionCardForecasts = (() => {
         throw new Error('The saved batch inputs changed. Review its card before saving the forecast.');
       }
       entry.body = { versionId:entry.versionId,basis:entry.basis,purpose:entry.purpose,previousId:entry.previousId,
-        apply:entry.apply,skip:entry.skip,occurrences:entry.occurrences,batchState:history.batch.state,requestId:entry.requestId };
+        apply:entry.apply,skip:entry.skip,occurrences:entry.occurrences,rateResolutionRevision:entry.rateResolutionRevision,batchState:history.batch.state,requestId:entry.requestId };
     }
     await request(savedRoot + '/batches/' + entry.id,entry.body);
   }

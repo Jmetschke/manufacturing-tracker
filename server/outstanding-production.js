@@ -148,7 +148,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         const assigned=active.filter(row=>row.requirement_id===line.id);
         const measurement=measures(line,assigned,dateNow);
         const needsReconciliation=assigned.some(row=>row.snapshot_id!==forecast?.snapshotId);
-        return { ...measurement,measurementScope:scope,designation:definitions.get(line.id)?.designation,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
+        return { ...measurement,rateProvenance:line.rateProvenance??null,measurementScope:scope,designation:definitions.get(line.id)?.designation,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
           (assigned.length?'scheduled':'ready'),review:audited,completion:confirmed,progress:confirmed?.status==='completed'?100:audited?.progress??null,
           allocations:assigned,
           futureOnComplete:confirmed?.status==='completed' && assigned.some(row=>row.work_date>=dateNow),

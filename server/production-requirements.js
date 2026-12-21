@@ -13,7 +13,7 @@ const profileQuery = `SELECT v.*, CASE WHEN EXISTS (
   SELECT 1 FROM production_profile_events e WHERE e.version_id = v.id AND e.action = 'archive'
 ) THEN 'archived' ELSE v.status END AS visible_status FROM production_profile_versions v`;
 
-module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, clock = () => new Date() }) {
+module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, planningRates, clock = () => new Date() }) {
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_profiles (
       id TEXT PRIMARY KEY, item_id INTEGER NOT NULL UNIQUE, created_at TEXT NOT NULL
@@ -75,7 +75,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
   }
 
   async function summaries() {
-    const [rows, issue] = await Promise.all([allSql(profileQuery + ' ORDER BY v.version DESC'), groupingIssue()]);
+    const [rows, issue, rateContext] = await Promise.all([allSql(profileQuery + ' ORDER BY v.version DESC'), groupingIssue(),planningRates?.context()]);
     const versions = rows.map(versionFrom);
     const byItem = new Map();
     const today = centralDay(clock());
@@ -90,11 +90,15 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       const current = published.find(row => row.effective_date <= today);
       const next = published.filter(row => row.effective_date > today).at(-1);
       const latest = current || draft || next || stored[0];
-      const { review } = response(latest, issue);
+      const effective=planningRates?.resolveVersion(latest,rateContext,latest.config.batchQuantity)||latest;
+      const { review } = response(effective, issue);
+      const borrowed=effective.requirements.filter(row=>row.rateProvenance?.source?.startsWith('remote_')).length;
+      const replacements=effective.requirements.filter(row=>row.rateProvenance?.source==='accepted_remote_replacement').length;
       return [itemId, { status: latest.status, version: latest.version, versionId: latest.id,
         draft: draft ? { version: draft.version, id: draft.id } : null,
         next: next ? { version: next.version, effectiveDate: next.effective_date } : null,
         effectiveDate: latest.effective_date, confirmedCount: review.confirmedCount, approved: review.approved,
+        borrowed,replacements,pendingAverageReviews:rateContext?.entries.filter(row=>row.profileId===latest.id&&row.proposal).length||0,
         missingBases: review.missingBases, missingConversions: review.missingConversions, missingRates: review.missingRates,
         pendingReview: review.pendingReview, pendingQuality: review.pendingQuality,
         forecastReady: Boolean(current && review.forecastReady),
@@ -332,34 +336,38 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
 
   async function assignments(itemId) {
     const {current,assigned} = await assignmentSource(itemId);
+    const effective=current&&planningRates?.resolveVersion(current,await planningRates.context(),current.config.batchQuantity);
+    const byRequirement=new Map((effective?.requirements||[]).map(row=>[row.id,row]));
     const rows = await Promise.all(assigned.map(async row=>{
       const timingTask = row.timingTaskId ?? row.taskId;
       const history = timingTask ? await candidates(itemId,timingTask) : [];
       const exact = history.find(value=>value.source==='exact');
-      return { key:row.id, name:row.name, taskId:row.taskId, historicalSeconds:exact?.seconds ?? null,
+      const resolved=byRequirement.get(row.id)||row;
+      return { key:row.id, name:row.name, taskId:row.taskId, rateProvenance:resolved.rateProvenance??null, resolvedSeconds:resolved.approval?.seconds??null, historicalSeconds:exact?.seconds ?? null,
         unit:row.timingBasis?.confirmed ? row.timingBasis.unit : null,
         warnings:exact?.warnings || (history.length ? ['Other timing candidates require review.'] : []),
         approvedSeconds:row.approval?.seconds ?? null,
         approvedBasis:row.approval?.basis ?? ({'fixed-batch':'batch','fixed-occurrence':'occurrence','manual':'manual estimate'})[row.approval?.mode],
         designation:row.designation || 'required' };
     }));
-    return { versionId:current?.id ?? null, rows, incomplete:!current || !response(current).review.forecastReady };
+    return { versionId:current?.id ?? null, rows, incomplete:!current || !response(effective||current).review.forecastReady };
   }
 
   async function managementReadiness() {
-    const [inventory,diagnostics,groupIssue]=await Promise.all([catalog(),readiness.inspect({},false,{portfolio:true}),groupingIssue()]);
+    const [inventory,diagnostics,groupIssue,rateContext]=await Promise.all([catalog(),readiness.inspect({},false,{portfolio:true}),groupingIssue(),planningRates?.context()]);
     const evidence=new Map(diagnostics.filter(row=>row.id!=null).map(row=>[row.id,row]));
     const products=await Promise.all(inventory.items.map(async item=>{
       const current=item.profile?.forecastStatus==='No active published profile'||item.profile?.forecastStatus==='Published, not yet effective'
         ?null:item.profile?.versionId?await find(item.profile.versionId):null;
-      const required=current?.requirements.filter(row=>row.disposition==='included'&&row.designation==='required') || [];
-      const review=current?response(current,groupIssue).review:null;
+      const resolved=current&&(planningRates?.resolveVersion(current,rateContext,current.config.batchQuantity)||current);
+      const required=resolved?.requirements.filter(row=>row.disposition==='included'&&row.designation==='required') || [];
+      const review=resolved?response(resolved,groupIssue).review:null;
       const diagnostic=evidence.get(item.id);
       const tasks=required.map(row=>{
         const work=forecast.estimateRequirement(current.config,row,current.config.batchQuantity,1,groupIssue(row));
         const timing=diagnostic?.requirements.find(req=>req.id===(row.timingTaskId??row.taskId));
         return {id:row.id,name:row.name,taskId:row.timingTaskId??row.taskId,ready:work.laborSeconds!=null,
-          timing:timing?.exact.secondsPerUnit??null,issues:[...new Set([...work.issues,...work.outputIssues])]};
+          timing:timing?.exact.secondsPerUnit??null,rateProvenance:work.rateProvenance??null,pendingReplacement:rateContext?.entries.some(entry=>entry.profileId===current.id&&entry.localKey===require('./production-rate-catalog').key(rateContext.location,'requirement',[current.item_id,row.id])&&entry.proposal)||false,issues:[...new Set([...work.issues,...work.outputIssues])]};
       });
       const sufficientlyConfigured=tasks.filter(row=>row.ready).length;
       const issues=[];
@@ -367,7 +375,8 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       if(review?.missingRates)issues.push(['rates','Approved rates missing']);
       if(review?.missingConversions)issues.push(['conversion','Required conversions need review']);
       if(review?.missingBases||!current?.config.batchQuantity)issues.push(['quantity','Quantity information incomplete']);
-      if(tasks.some(row=>row.timing==null))issues.push(['timing','Some assigned tasks have no exact timing']);
+      if(tasks.some(row=>row.pendingReplacement))issues.push(['rates','Individual average replacement pending']);
+      if(tasks.some(row=>row.timing==null&&!row.rateProvenance))issues.push(['timing','Some assigned tasks have no exact timing']);
       if(diagnostic?.productMapping||diagnostic?.requirements.some(req=>req.mapping.length))issues.push(['mapping','Associations need review']);
       if(diagnostic?.requirements.some(req=>req.warnings.length))issues.push(['quality','Historical evidence needs review']);
       const status=required.length&&review?.forecastReady&&sufficientlyConfigured===required.length?'ready':
@@ -508,7 +517,8 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
 
   async function preview(versionId, body) {
     const version = await find(versionId);
-    const requirement = version.requirements.find(req => req.id === body.requirementId);
+    const resolved=planningRates?.resolveVersion(version,await planningRates.context(),body.batchQuantity)||version;
+    const requirement = resolved.requirements.find(req => req.id === body.requirementId);
     if (!requirement) throw fail('Requirement not found.', 404);
     const issue = await groupingIssue();
     return forecast.estimateRequirement(version.config, requirement, body.batchQuantity, body.occurrences ?? 1, issue(requirement));
@@ -528,9 +538,22 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
   async function calculateForecast(version, body, tx) {
     if (!version.published_at) throw fail('Publish this version before previewing a batch forecast.');
     const issue = await groupingIssue(tx);
-    return forecast.estimateBatch(version, body.batchQuantity, body.apply, body.occurrences, issue, body.skip);
+    const resolved=planningRates?.resolveVersion(version,await planningRates.context(tx),body.batchQuantity)||version;
+    const estimate=forecast.estimateBatch(resolved, body.batchQuantity, body.apply, body.occurrences, issue, body.skip);
+    return planningRates?{...estimate,rateResolutionRevision:planningRates.reviewRevision(estimate)}:estimate;
   }
 
+  async function planningProfile(version,quantity=version.config.batchQuantity){
+    return planningRates?.resolveVersion(version,await planningRates.context(),quantity)||version;
+  }
+  async function planningTaskRates(){
+    if(!planningRates)return [];
+    const context=await planningRates.context(),issue=await groupingIssue(),rows=await allSql(profileQuery+` WHERE v.status='published' AND v.effective_date<=? AND NOT EXISTS (SELECT 1 FROM production_profile_events e WHERE e.version_id=v.id AND e.action='archive') ORDER BY v.effective_date DESC,v.version DESC`,[centralDay(clock())]);
+    const items=new Set(),result=[];
+    for(const row of rows){if(items.has(row.item_id))continue;items.add(row.item_id);const version=versionFrom(row);
+      for(const [taskId,rate] of planningRates.legacyRates({...version,requirements:version.requirements.filter(req=>!issue(req))},context))result.push({itemId:row.item_id,taskId,rate});}
+    return result;
+  }
   function register(app) {
     const root = '/admin/production-requirements';
     const route = (method, path, get) => app[method](root + path, async (req,res) => {
@@ -560,5 +583,5 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     route('get', '/items/:item/rates/:task', req => candidates(Number(req.params.item), Number(req.params.task), req.query));
   }
   return { initialize, register, summaries, catalog, versions, audit, find, create, save, candidates, approve, publish, archive, preview,
-    forecastPreview, calculateForecast, assignments, saveAssignments };
+    forecastPreview, calculateForecast, assignments, saveAssignments,planningTaskRates,planningProfile };
 };

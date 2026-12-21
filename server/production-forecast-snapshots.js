@@ -108,6 +108,8 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
       if (!batchBasis.confirmed || body.basis !== batchBasis.unit) throw fail('Confirm that the calendar quantity uses the selected profile’s scheduled basis.');
       const estimate = await requirements.calculateForecast(version,{ batchQuantity:batch.quantity, apply:body.apply, skip:body.skip,
         occurrences:body.occurrences },tx);
+      if((estimate.rateResolutionRevision||body.rateResolutionRevision)&&estimate.rateResolutionRevision!==body.rateResolutionRevision)
+        throw fail('Resolved average evidence changed or has not been reviewed. Calculate the current forecast before saving.',409);
       const warnings = [...estimate.warnings];
       if (version.effective_date > batch.date) warnings.push('The selected profile effective date follows the batch date.');
       const values = { batch, scheduledBasis:batchBasis.unit, actor:'admin', estimate:{ ...estimate,warnings } };

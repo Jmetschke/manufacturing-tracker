@@ -377,7 +377,7 @@ window.ProductionCapacity = (() => {
         if(allocationEditor) allocationDetails.append(button('Edit Forecast Allocation',()=>allocationEditor(item,row.date),message));
       }
       details.append(allocationDetails);
-      for(const cook of row.cooks) details.append(button('Open '+cook.name+' production card',()=>openCook(cook),message));
+      for(const cook of row.cooks){if(cook.rateSources?.length)details.append(node('p',cook.name+' · '+cook.rateSources.join(' · ')));details.append(button('Open '+cook.name+' production card',()=>openCook(cook),message));}
       if(!result.hypothetical) details.append(button('Review availability for '+row.date,()=>showAdminTab('employeeAvailability',{date:row.date}),message));
       parent.append(details);
     }

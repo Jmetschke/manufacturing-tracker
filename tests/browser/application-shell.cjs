@@ -13,7 +13,7 @@ const repo = path.resolve(__dirname, "../..");
 const employeeCode = "synthetic-stage1-employee";
 const adminCode = "synthetic-stage1-admin";
 
-async function startFixture(directory, code, mode, { restart = false, permanent = mode === "primary" } = {}) {
+async function startFixture(directory, code, mode, { restart = false, permanent = mode === "primary", extraEnv = {} } = {}) {
   const reserve = createServer();
   reserve.listen(0, "127.0.0.1");
   await once(reserve, "listening");
@@ -53,7 +53,7 @@ async function startFixture(directory, code, mode, { restart = false, permanent 
   const env = {
     PATH: process.env.PATH, PORT: String(port), APP_LOCATION: code,
     ACCESS_CODE: employeeCode, ADMIN_ACCESS_CODE: adminCode, ACCESS_SESSION_SECRET: "local-stage1-only",
-    TURSO_DATABASE_URL: "file:" + primary, TURSO_DATABASE_TOKEN: "synthetic-stage1"
+    TURSO_DATABASE_URL: "file:" + primary, TURSO_DATABASE_TOKEN: "synthetic-stage1", ...extraEnv
   };
   if (mode !== "single") {
     env.TURSO_CALENDAR_URL = "file:" + shared;

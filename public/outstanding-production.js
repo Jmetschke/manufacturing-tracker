@@ -208,6 +208,7 @@ window.OutstandingProduction=(()=>{
           (row.completion.employeeId?' · '+(people.find(person=>person.id===row.completion.employeeId)?.name||'Employee '+row.completion.employeeId):'') :
           row.progress==null?'Progress not reported':'Approximate progress · '+row.progress+'%'),
         reviewForm(model,row,reload,people));
+      if(row.rateProvenance)entry.append(node('p','Saved forecast rate · '+(row.rateProvenance.label||row.rateProvenance.source.replaceAll('_',' '))));
       if(row.potentialExcess>0)entry.append(node('p',hours(row.potentialExcess)+' potential excess if earlier allocations are confirmed against this requirement.'));
       if(row.futureOnComplete)entry.append(node('p','Future allocations remain. Review and explicitly keep or cancel them.'));
       if(batch.snapshotId && batch.forecastStatus!=='stale')entry.append(allocationForm(model,row,people,reload));

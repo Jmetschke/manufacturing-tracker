@@ -114,7 +114,7 @@ window.ProductionReadiness = (() => {
             if(row.details.length)details.append(list(row.details));
             for(const task of row.tasks) {
               details.append(node('p',task.name+' · '+(task.ready?'Forecast labor available':'Forecast labor requires review')+
-                (task.timing==null?' · No exact historical timing':'')));
+                (task.timing==null?' · No exact historical timing':'')+(task.rateProvenance?' · '+(task.rateProvenance.label||task.rateProvenance.source.replaceAll('_',' ')):'')+(task.pendingReplacement?' · Replacement pending':'')));
               if(task.issues.length)details.append(list(task.issues));
               details.append(action('Review '+task.name,()=>showAdminTab('productionRequirements',{itemId:row.id,taskId:task.taskId})));
             }
@@ -194,7 +194,7 @@ window.ProductionReadiness = (() => {
         details.append(node('p', profile ? profile.forecastStatus + ' · ' + profile.status + ' v' + profile.version +
           ' · Confirmed requirements ' + format(profile.confirmedCount) + ' · Approved rates ' + format(profile.approved) +
           ' · Unresolved bases ' + format(profile.missingBases) + ' · Missing conversions ' + format(profile.missingConversions) +
-          ' · Missing rates ' + format(profile.missingRates) + ' · Pending reviews ' + format(profile.pendingReview) +
+          ' · Borrowed rates ' + format(profile.borrowed||0) + ' · Approved remote replacements ' + format(profile.replacements||0) + ' · Pending average reviews ' + format(profile.pendingAverageReviews||0) + ' · Missing rates ' + format(profile.missingRates) + ' · Pending reviews ' + format(profile.pendingReview) +
           ' · Outstanding diagnostic reviews ' + format(profile.pendingQuality) +
           (profile.draft && profile.draft.version !== profile.version ? ' · Draft v' + profile.draft.version : '') : 'No production profile.'));
         details.append(action('Open Production Requirements', () => showAdminTab('productionRequirements', { itemId: product.id })));

@@ -282,3 +282,37 @@ test('manual-only borrowing, stale local approval and durable decisions are isol
   row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,4);assert.equal(row.proposal,null);
   assert.equal((await reviewCall(a)).history.length,1);
 });
+
+test('planning consumers use one reviewed origin in both directions, retain local approvals and expire borrowed forecasts',async t=>{
+  const {createPlanningRates}=require('../server/production-planning-rates');
+  const {estimateBatch}=require('../server/production-forecast');
+  const il=store('IL'),ny=store('NY'),a=await endpoint(),b=await endpoint();
+  let now=new Date(when);const clock=()=>now;
+  t.after(()=>{il.db.close();ny.db.close();a.server.close();b.server.close();});
+  const left=await service(a,b,'IL',il,clock),right=await service(b,a,'NY',ny,clock);
+  for(const host of [a,b])await call(host,'/refresh',{kind:'catalog'});
+  for(const host of [a,b])for(const kind of ['product','task','requirement'])await call(host,'/review',decision(await call(host,''),kind));
+  for(const host of [a,b])await call(host,'/refresh',{kind:'rates'});
+  for(const [location,local,instance] of [['IL',il,left],['NY',ny,right]]){
+    const planner=createPlanningRates({location,review:instance.review});
+    const version=()=>({id:local.version,item_id:local.item,version:1,config:profile(),requirements:JSON.parse(local.db.prepare('SELECT requirements_json FROM production_profile_versions').get().requirements_json)});
+    let context=await planner.context(),resolved=planner.resolveVersion(version(),context,100);
+    assert.equal(estimateBatch(resolved,100,[]).totalLaborSeconds,400);
+    assert.equal(planner.legacyRates(version(),context).get(local.task).source,SOURCE.manual);
+    local.db.prepare('UPDATE production_profile_versions SET requirements_json=?').run(JSON.stringify([{...local.req,approval:null}]));
+    context=await planner.context();resolved=planner.resolveVersion(version(),context,100);
+    const estimate=estimateBatch(resolved,100,[]);
+    assert.equal(estimate.totalLaborSeconds,300);assert.equal(estimate.rows[0].rateProvenance.source,SOURCE.remoteMeasured);
+    assert.equal(planner.legacyRates(version(),context).get(local.task).value,3);
+    assert.ok(planner.reviewRevision(estimate));
+    assert.equal(planner.resolveVersion({...version(),id:randomUUID()},context,100).requirements[0].approval,null);
+    // Historical calculation inputs remain untouched, even though planning has a usable value.
+    assert.equal(version().requirements[0].approval,null);
+    assert.equal(planner.legacyRates({...version(),requirements:[{...version().requirements[0],designation:'optional'}]},context).size,0);
+  }
+  now=new Date(Date.parse(when)+25*3600000);
+  for(const [location,local,instance] of [['IL',il,left],['NY',ny,right]]){
+    const planner=createPlanningRates({location,review:instance.review});const version={id:local.version,item_id:local.item,version:1,config:profile(),requirements:[{...local.req,approval:null}]};
+    assert.equal(estimateBatch(planner.resolveVersion(version,await planner.context(),100),100,[]).totalLaborSeconds,null);
+  }
+});

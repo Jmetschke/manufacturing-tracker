@@ -497,7 +497,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
         scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedLegacy,
-        cooks:cooks.map(({estimate,...cook})=>cook)};
+        cooks:cooks.map(({estimate,...cook})=>({...cook,rateSources:[...new Set((estimate?.rows||[]).map(row=>row.rateProvenance?.label).filter(Boolean))]}))};
     });
     const complete=results.every(row=>row.capacity.complete);
     const available=results.some(row=>row.available!=null) ? results.reduce((sum,row)=>sum+(row.available??0),0) : null;
