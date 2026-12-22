@@ -3631,7 +3631,7 @@ app.get("/schedule", async (req, res) => {
 
 app.post("/admin/calendar/move-event", async (req, res) => {
   if (!requireAdminAccessRoute(req,res)) return;
-  if (req.body.kind === "batch" && req.body.batch_id) {
+  if (req.body.kind === "production-card" || req.body.kind === "batch" && req.body.batch_id) {
     return res.status(409).send("Use the production batch reschedule preview before moving a permanent batch.");
   }
   try {
@@ -3664,6 +3664,7 @@ app.put("/admin/schedule/generated-task-date", async (req,res)=>{
       const matches=productionIdentity.generatedTasks(payload).filter(({task})=>task.batch_id===batch_id&&task.batch_task_id===batch_task_id);
       if(matches.length!==1)throw productionIdentity.conflict("The scheduled task changed. Refresh the calendar.");
       matches[0].task.scheduleDate=newDate;
+      delete matches[0].task.workDates;
       matches[0].task.generatedTaskPlanned=true;
       return JSON.stringify(payload);
     });

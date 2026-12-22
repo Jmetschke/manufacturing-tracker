@@ -514,6 +514,12 @@ function normalizeScheduleDays(value) {
   return Math.min(MAX_SCHEDULE_PROJECTION_DAYS, Math.max(1, parsedDays));
 }
 
+function getTaskWorkDates(task,startDate){
+  if(Array.isArray(task.workDates)&&task.workDates.length===task.days)return task.workDates.map(day=>dateOnly(new Date(day+'T00:00:00')));
+  if(task.processKey&&task.days===1)return [startDate];
+  return getProjectedWorkDates(startDate,task.days);
+}
+
 function getProjectedWorkDates(startDate, days) {
   const dates = [];
   let current = dateOnly(startDate);
@@ -742,6 +748,7 @@ function normalizeScheduleTask(task) {
 
   return {
     ...FacilityTaskModel.metadata(task||{}),
+    workDates:task?.workDates,
     text,
     item,
     units,
@@ -947,6 +954,7 @@ function createProjectedTask(task, row, taskType, taskIndex, activeDate, dayInde
     neededHours: task.totalHours,
     units: task.units,
     scheduleDate: task.scheduleDate,
+    workDates:task.workDates,
     batch_id: task.batch_id,
     batch_task_id: task.batch_task_id,
     sourceBatchKey: task.sourceBatchKey,
@@ -1260,14 +1268,14 @@ function taskWasCompleted(task) {
 
 function standardProcessProjection(task,activeDate,completed){
   if(!task.processKey)return {neededHours:task.totalHours};
-  const dates=isIsoDate(task.scheduleDate)?getProjectedWorkDates(dateOnly(new Date(task.scheduleDate+'T00:00:00')),task.days):[];
+  const dates=isIsoDate(task.scheduleDate)?getTaskWorkDates(task,dateOnly(new Date(task.scheduleDate+'T00:00:00'))):[];
   const index=dates.findIndex(day=>toIsoDate(day)===activeDate);
   const assigned=(task.assignments||[]).filter(row=>row.dayIndex===index).reduce((sum,row)=>sum+row.hours,0);
   const total=dates.length===1?task.totalHours:assigned;
   return {neededHours:total,completed,completedAny:completed,processKey:task.processKey};
 }
 function shouldShowGeneratedProcessingTask(task, activeDateIso, scheduleDate, batch, completedGeneratedTaskKeys) {
-  if(task.processKey&&batch?.processPlan)return isIsoDate(task.scheduleDate)&&getProjectedWorkDates(dateOnly(new Date(task.scheduleDate+'T00:00:00')),task.days).some(day=>toIsoDate(day)===activeDateIso);
+  if(task.processKey&&batch?.processPlan)return isIsoDate(task.scheduleDate)&&getTaskWorkDates(task,dateOnly(new Date(task.scheduleDate+'T00:00:00'))).some(day=>toIsoDate(day)===activeDateIso);
   const completedOnDate = taskWasCompletedOn(task, activeDateIso);
   const completedForBatch = generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
   const isScheduledDay = activeDateIso === scheduleDate;
@@ -1835,7 +1843,7 @@ function buildActiveScheduleByDate(rows, visibleStart, visibleEnd) {
       const startDate = isIsoDate(task.scheduleDate)
         ? dateOnly(new Date(`${task.scheduleDate}T00:00:00`))
         : rowStartDate;
-      const workDates = getProjectedWorkDates(startDate, task.days);
+      const workDates = getTaskWorkDates(task,startDate);
 
       workDates.forEach((activeDate, dayIndex) => {
         const dayAssignments = (task.assignments || [])
@@ -1905,7 +1913,7 @@ function buildActiveScheduleByDate(rows, visibleStart, visibleEnd) {
       const startDate = isIsoDate(task.scheduleDate)
         ? dateOnly(new Date(`${task.scheduleDate}T00:00:00`))
         : rowStartDate;
-      const workDates = getProjectedWorkDates(startDate, task.days);
+      const workDates = getTaskWorkDates(task,startDate);
 
       workDates.forEach((activeDate, dayIndex) => {
         const dayAssignments = (task.assignments || [])

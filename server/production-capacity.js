@@ -50,14 +50,14 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
       for (const assignment of Array.isArray(task.assignments) ? task.assignments : []) {
         const offset = Number(assignment.dayIndex), amount = Number(assignment.hours);
         if (!hours(amount) || !Number.isInteger(offset) || offset < 0 || offset >= span) continue;
-        const workDate = task.processKey&&span===1?start:dayForOffset(start,offset);
+        const workDate = task.workDates?.[offset]||(task.processKey&&span===1?start:dayForOffset(start,offset));
         if (!dated.has(workDate)) dated.set(workDate,[]);
         dated.get(workDate).push({employeeId:resolve(assignment.employee),hours:amount,name:assignment.employee});
       }
       const assigned = [...dated.values()].flat().reduce((sum,a)=>sum+a.hours,0);
       const remaining = Math.max(0,planned-assigned);
       const explicit = !productionGenerated || Boolean(task.scheduleDate && task.generatedTaskPlanned);
-      const startDay = task.processKey&&span===1?start:dayForOffset(start,0);
+      const startDay = task.workDates?.[0]||(task.processKey&&span===1?start:dayForOffset(start,0));
       if (remaining && explicit && span === 1) {
         if (!dated.has(startDay)) dated.set(startDay,[]);
         dated.get(startDay).push({employeeId:null,hours:remaining});

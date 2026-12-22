@@ -7,7 +7,7 @@ function validDate(value) {
 module.exports = async function moveCalendarEvent(input, { database, mirrorDatabase, withTransaction, getSql, runSql,
   readReceipt, writeReceipt, mirrorFailure, onScheduleChange }) {
   const { sourceDate, targetDate, eventId, sourceRevision, targetRevision } = input;
-  if (!validDate(sourceDate) || !validDate(targetDate) || (input.kind !== 'batch' && typeof eventId !== 'string')) throw fail('Choose a valid event and destination date.');
+  if (!validDate(sourceDate) || !validDate(targetDate) || (!['batch','production-card'].includes(input.kind) && typeof eventId !== 'string')) throw fail('Choose a valid event and destination date.');
   if (!sourceRevision || !targetRevision) throw fail('Refresh the calendar before moving an event.', 428);
   const saved = await withTransaction(async transaction => {
     const existing = readReceipt && await readReceipt(transaction);
@@ -23,7 +23,13 @@ module.exports = async function moveCalendarEvent(input, { database, mirrorDatab
     };
     const sourcePayload = parse(source);
     const targetPayload = sourceDate === targetDate ? sourcePayload : parse(target);
-    if (input.kind === "batch") {
+    if(input.kind==="production-card"){
+      for(const {task} of require("./production-identity").generatedTasks(sourcePayload)){
+        const change=input.workChanges.find(row=>row.taskId===task.batch_task_id&&task.batch_id===input.batch_id);
+        if(change){task.scheduleDate=change.scheduleDate;task.generatedTaskPlanned=true;if(change.workDates)task.workDates=change.workDates;else delete task.workDates;}
+      }
+      if(input.moveCook)require("./move-calendar-batch")(sourcePayload,targetPayload,{...input,reviewedTaskDates:{}});
+    } else if (input.kind === "batch") {
       require("./move-calendar-batch")(sourcePayload, targetPayload, input);
     } else {
       const event = (sourcePayload.events || []).find(event => event.id === eventId);

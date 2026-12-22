@@ -193,7 +193,7 @@ function setupCalendarEventDrag(item, event) {
     if (key.key === "Enter" || key.key === " ") { key.preventDefault(); select(); event.open?.(); }
   });
   if(!event.grouped)item.tabIndex = 0;
-  item.title = event.kind === "batch" ? "Open batch details or drag to move the cook." :
+  item.title = event.kind === "production-card" ? "Open batch details or drag unfinished work to another date." : event.kind === "batch" ? "Open batch details or drag to move the cook." :
     event.kind === "allocation" ? (event.grouped?"Open batch details or drag to propose a new task date.":"Open the allocation or drag to propose a new work date.") :
       "Select and drag this event to another day. The drop date becomes the new start date.";
   item.addEventListener("dragstart", drag => {
@@ -241,6 +241,31 @@ async function moveAdminCalendarEvent(event, targetDate) {
   const editor = document.getElementById("scheduleEditor");
   if (scheduleDaySavePending || editor.classList.contains("active")) {
     showMessage("Save or cancel the open day editor before moving an event.", "error");
+    return;
+  }
+  if(event.kind==="production-card"){
+    calendarEventMovePending=true;
+    try{
+      const request=async(path,body)=>{
+        const response=await adminFetch("/admin/production-rescheduling/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+        const data=await response.json();if(!response.ok)throw new Error(data.message);return data;
+      };
+      const input={kind:event.kind,batch_id:event.batch_id,sourceDate:event.sourceDate,workDate:event.date,targetDate,
+        sourceRevision:adminScheduleRevisions.get(event.sourceDate)||"missing",targetRevision:adminScheduleRevisions.get(targetDate)||"missing"};
+      // The parent cook may be outside the visible calendar window.
+      if(!adminScheduleRevisions.has(event.sourceDate)){
+        const response=await adminFetch("/schedule?from="+event.sourceDate+"&to="+event.sourceDate);
+        if(!response.ok)throw new Error("Could not load the original cook date.");
+        const rows=await response.json();input.sourceRevision=rows[0]?.revision||"missing";
+      }
+      const plan=await request("preview",input);
+      if(!confirm("Move unfinished work to "+formatDisplayDate(targetDate)+"? Completed work stays on its recorded dates. Review the destination labor capacity after moving."))return;
+      const result=await request("apply",{...input,token:plan.token,confirmed:true,requestId:crypto.randomUUID()});
+      if(result.status!=="done")throw new Error(result.message||"Reschedule pending; review the batch rescheduling history.");
+      await loadAdminCalendar();
+      showMessage("Production work moved to "+formatDisplayDate(targetDate)+".", "success");
+    }catch(error){showMessage(error.message,"error");}
+    finally{calendarEventMovePending=false;}
     return;
   }
   if(event.kind==="allocation") {

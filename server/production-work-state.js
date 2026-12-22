@@ -82,7 +82,7 @@ function scheduledDays(task){
       const assignments=(task.assignments||[]).filter(row=>row.dayIndex===result.length);
       const hours=assignments.length?assignments.reduce((sum,row)=>sum+Math.max(0,Number(row.hours)||0),0):
         count===1&&Number(task.hours)>0?Number(task.hours):null;
-      result.push({date:day.toISOString().slice(0,10),hours});
+      result.push({date:task.workDates?.[result.length]||day.toISOString().slice(0,10),hours,dayIndex:result.length});
     }
     day.setUTCDate(day.getUTCDate()+1);
   }
@@ -99,6 +99,7 @@ function dueWork(batch,today){
   return [...due];
 }
 module.exports.dueWork=dueWork;
+module.exports.scheduledDays=scheduledDays;
 
 
 // Calendar presentation uses permanent identity and work date, never product text.
@@ -113,7 +114,8 @@ function calendarCards(batches,from,to){
         brand:batch.brand,number:batch.number,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,date,tasks:[]});
       return byDate.get(date);
     }
-    card(batch.cookDate);
+    const cook=card(batch.cookDate);
+    if(cook)cook.moveCook=!batch.closed&&!batch.checklist?.steps?.cooking&&!batch.requirements.some(row=>row.processKey==='cooking'&&terminal.has(row.status))&&!batch.scheduledTasks?.some(row=>row.name==='Cooking'&&row.completed);
     function merge(date,id,name,completed,checklistId,generated,allocation){
       const group=card(date);if(!group)return;
       let task=group.tasks.find(row=>row.id===id);
@@ -133,15 +135,21 @@ function calendarCards(batches,from,to){
         const id=req?.id||scheduled.id;
         if(!id)continue;
         const name=scheduled.name||req?.name||batch.worklist?.find(row=>row.id===scheduled.id)?.name||'Production task';
-        merge(day.date,id,name,scheduled.completed,scheduled.id,{taskId:scheduled.taskId,startDate:scheduled.date,days:scheduled.days});
+        const completed=batch.closed||scheduled.completed||terminal.has(req?.status)&&!outstanding(req);
+        merge(day.date,id,name,completed,scheduled.id,{taskId:scheduled.taskId,startDate:scheduled.date,days:scheduled.days,dayIndex:day.dayIndex,completed});
       }
     }
     for(const req of batch.requirements||[])for(const allocation of req.allocations||[]){
       const day=allocation.work_date;
-      merge(day,req.id,req.name,req.status==='completed'&&!outstanding(req),req.id,false,
-        {allocationId:allocation.allocation_id,batchId:batch.id,requirementId:req.id,date:day,hours:allocation.minutes/60});
+      const completed=batch.closed||!outstanding(req);
+      merge(day,req.id,req.name,completed,req.id,false,
+        {allocationId:allocation.allocation_id,batchId:batch.id,requirementId:req.id,date:day,hours:allocation.minutes/60,completed});
     }
-    for(const group of byDate.values())cards.push(group);
+    for(const group of byDate.values()){
+      group.movable=!batch.closed&&(group.moveCook||group.tasks.some(task=>task.generatedAssignments.some(row=>row.taskId&&!row.completed)||task.allocations.some(row=>!row.completed)))||false;
+      group.completed=batch.closed||(!group.moveCook&&group.tasks.length>0&&group.tasks.every(task=>task.completed));
+      cards.push(group);
+    }
   }
   return cards.sort((a,b)=>a.date.localeCompare(b.date)||a.cookDate.localeCompare(b.cookDate)||
     a.brand.localeCompare(b.brand)||(a.number??0)-(b.number??0)||a.batchId.localeCompare(b.batchId));

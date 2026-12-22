@@ -629,6 +629,12 @@ function normalizeScheduleDays(value) {
   return Math.min(MAX_SCHEDULE_PROJECTION_DAYS, Math.max(1, parsedDays));
 }
 
+function getTaskWorkDates(task,startDate){
+  if(Array.isArray(task.workDates)&&task.workDates.length===task.days)return task.workDates.map(day=>dateOnly(new Date(day+'T00:00:00')));
+  if(task.processKey&&task.days===1)return [startDate];
+  return getProjectedWorkDates(startDate,task.days);
+}
+
 function getProjectedWorkDates(startDate, days) {
   const dates = [];
   let current = dateOnly(startDate);
@@ -1008,7 +1014,7 @@ let adminCalendarCardsByDate=new Map(),adminCalendarCardsSequence=-1,calendarBat
 function calendarCookCards(payload,date) {
   return [['hijnx',payload.batchHijnx],['sb',payload.batchSb]].flatMap(([brand,list])=>list.map((batch,index)=>({
     batchId:batch.batch_id||'legacy:'+date+':'+brand+':'+(batch.legacyIndex??index),permanent:Boolean(batch.batch_id),
-    product:batch.item,brand,number:(batch.legacyIndex??index)+1,quantity:batch.units,cookDate:date,date,tasks:[]
+    product:batch.item,brand,number:(batch.legacyIndex??index)+1,quantity:batch.units,cookDate:date,date,tasks:[],movable:batch.batch_id?false:!batch.checklist?.cooking
   })));
 }
 
@@ -1044,10 +1050,15 @@ function renderCalendarProductionCards(container,cards){
     const meta=document.createElement('small');meta.textContent=[card.quantity!=null?card.quantity+' '+(card.basis||'units'):null,
       card.brand==='hijnx'?'Hijnx':card.brand==='sb'?'SB':card.brand,card.number!=null?'Batch '+card.number:null].filter(Boolean).join(' · ');
     item.append(title,meta);
-    if(card.cookDate===card.date){
+    if(card.movable&&card.permanent){
+      setupCalendarEventDrag(item,{kind:'production-card',grouped:true,batch_id:card.batchId,
+        sourceDate:card.cookDate,date:card.date,open});
+    }else if(card.movable!==false&&card.cookDate===card.date){
       setupCalendarEventDrag(item,{kind:'batch',grouped:true,batch_id:card.permanent?card.batchId:undefined,batchType:card.brand,
         batchIndex:card.number-1,item:card.product,sourceDate:card.cookDate,date:card.date,open});
     }else{
+      item.classList.add('calendar-card-locked');
+      const status=document.createElement('small');status.textContent=card.completed?'Completed · locked':card.movable===false?'No unfinished work to move':'Scheduling unavailable';item.append(status);
       item.addEventListener('click',event=>{event.stopPropagation();open();});
     }
     if(card.tasks.length){
@@ -1059,15 +1070,6 @@ function renderCalendarProductionCards(container,cards){
           indicator.textContent=task.completed?'✓':'○';indicator.setAttribute('aria-label',task.completed?'Completed':'Incomplete');row.append(indicator);
         }
         const name=document.createElement('span');name.textContent=task.name;row.append(name);
-        if(task.allocations.length===1){
-          setupCalendarEventDrag(row,{...task.allocations[0],id:task.allocations[0].allocationId,kind:'allocation',grouped:true,open});
-        }else if(task.allocations.length>1){
-          for(const [index,allocation] of task.allocations.entries()){
-            const handle=document.createElement('span');handle.className='calendar-allocation-handle';
-            handle.textContent='↕';handle.setAttribute('aria-label','Drag '+task.name+' assignment '+(index+1));
-            setupCalendarEventDrag(handle,{...allocation,id:allocation.allocationId,kind:'allocation',grouped:true,open});row.append(handle);
-          }
-        }
         list.append(row);
       }
       item.append(list);
@@ -1131,14 +1133,14 @@ function taskWasCompleted(task) {
 
 function standardProcessProjection(task,activeDate,completed){
   if(!task.processKey)return {neededHours:task.totalHours};
-  const dates=isIsoDate(task.scheduleDate)?getProjectedWorkDates(dateOnly(new Date(task.scheduleDate+'T00:00:00')),task.days):[];
+  const dates=isIsoDate(task.scheduleDate)?getTaskWorkDates(task,dateOnly(new Date(task.scheduleDate+'T00:00:00'))):[];
   const index=dates.findIndex(day=>toIsoDate(day)===activeDate);
   const assigned=(task.assignments||[]).filter(row=>row.dayIndex===index).reduce((sum,row)=>sum+row.hours,0);
   const total=dates.length===1?task.totalHours:assigned;
   return {neededHours:total,completed,completedAny:completed,processKey:task.processKey};
 }
 function shouldShowGeneratedProcessingTask(task, activeDateIso, scheduleDate, batch, completedGeneratedTaskKeys) {
-  if(task.processKey&&batch?.processPlan)return isIsoDate(task.scheduleDate)&&getProjectedWorkDates(dateOnly(new Date(task.scheduleDate+'T00:00:00')),task.days).some(day=>toIsoDate(day)===activeDateIso);
+  if(task.processKey&&batch?.processPlan)return isIsoDate(task.scheduleDate)&&getTaskWorkDates(task,dateOnly(new Date(task.scheduleDate+'T00:00:00'))).some(day=>toIsoDate(day)===activeDateIso);
   const completedOnDate = taskWasCompletedOn(task, activeDateIso);
   const completedForBatch = generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
   const isScheduledDay = activeDateIso === scheduleDate;
@@ -1418,7 +1420,7 @@ function buildAdminProjectedTasksByDate(rows, visibleStart, visibleEnd, taskSele
       const startDate = isIsoDate(task.scheduleDate)
         ? dateOnly(new Date(`${task.scheduleDate}T00:00:00`))
         : rowStartDate;
-      const workDates = getProjectedWorkDates(startDate, task.days);
+      const workDates = getTaskWorkDates(task,startDate);
 
       workDates.forEach((activeDate, dayIndex) => {
         const dayAssignments = (task.assignments || [])
@@ -1618,7 +1620,7 @@ function buildAdminActiveScheduleByDate(rows, visibleStart, visibleEnd) {
         const startDate = isIsoDate(task.scheduleDate)
           ? dateOnly(new Date(`${task.scheduleDate}T00:00:00`))
           : rowStartDate;
-        const workDates = getProjectedWorkDates(startDate, task.days);
+        const workDates = getTaskWorkDates(task,startDate);
 
         workDates.forEach((activeDate, dayIndex) => {
           const dayAssignments = (task.assignments || [])
@@ -2214,6 +2216,7 @@ function syncGeneratedBatchTasksFromBatches() {
           sourceTaskOrder: templateTask.order,
           hoursOverridden: Boolean(preserveHours),
           generatedTaskPlanned,
+          workDates:existingTask?.workDates,
           completedDates: existingTask ? existingTask.completedDates : []
         };
         const taskSelect = addScheduleTask(taskValue, taskValue.days, "processingTaskRows");
@@ -2522,6 +2525,7 @@ function createProjectedTask(task, row, taskType, taskIndex, activeDate, dayInde
     neededHours: task.totalHours,
     units: task.units,
     scheduleDate: task.scheduleDate,
+    workDates:task.workDates,
     batch_id: task.batch_id,
     batch_task_id: task.batch_task_id,
     sourceBatchKey: task.sourceBatchKey,
@@ -5618,6 +5622,9 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows",
   row.className = "schedule-task-row";
   row.dataset.rowsId = rowsId;
   const task = value && typeof value === "object" ? value : { text: value, days: daysValue };
+  if(task.workDates)row.dataset.workDates=JSON.stringify(task.workDates);
+  row.dataset.originalWorkDate=task.scheduleDate||"";
+  row.dataset.originalWorkDays=String(task.days||1);
   row.dataset.hoursOverridden = task.hoursOverridden ? "true" : "false";
   row.dataset.completedDates = JSON.stringify(Array.isArray(task.completedDates) ? task.completedDates.filter(isIsoDate) : []);
   if (task.autoGenerated) {
@@ -5932,6 +5939,7 @@ function getScheduleTaskValues(selector) {
         text: row.querySelector(".schedule-task-input").value.trim(),
         units: Math.max(0, Number.parseFloat(row.querySelector(".schedule-task-units").value) || 0),
         scheduleDate: row.querySelector(".schedule-task-date").value || "",
+        workDates:row.dataset.workDates&&row.dataset.originalWorkDate===row.querySelector(".schedule-task-date").value&&Number(row.dataset.originalWorkDays)===days?JSON.parse(row.dataset.workDates):row.dataset.workDates?null:undefined,
         totalHours: Math.max(0, Number.parseFloat(row.querySelector(".schedule-task-hours").value) || 0),
         days,
         assignments: Array.from(row.querySelectorAll(".schedule-assignment-row"))

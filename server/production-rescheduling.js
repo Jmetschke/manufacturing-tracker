@@ -43,7 +43,44 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
     }
   }
 
+  // A consolidated card represents work on one date, even when its parent cook is elsewhere.
+  async function cardPlan(input) {
+    if(!uuid(input.batch_id))throw fail('Choose a permanent production batch.');
+    const source=date(input.sourceDate,false),target=date(input.targetDate,false),workDate=date(input.workDate,false);
+    if(workDate===target)throw fail('Choose a different work date.');
+    const reviewVersion=await outstanding.rescheduleReviewVersion(input.batch_id);
+    const [batch,src,dest,active]=await Promise.all([outstanding.findBatch(input.batch_id),
+      getSql(sql,[source],calendarDb),getSql(sql,[target],calendarDb),capacity.allocationRows()]);
+    if(batch.cookDate!==source||revision(src)!==input.sourceRevision||revision(dest)!==input.targetRevision)throw fail('The calendar changed. Refresh before moving work.',409);
+    const state=require('./production-work-state');
+    const card=state.calendarCards([batch],workDate,workDate)[0];
+    if(!card?.movable)throw fail('This card has no unfinished reschedulable work.',409);
+    const moveCook=Boolean(card.moveCook);
+    const workChanges=[];
+    for(const task of card.tasks)for(const assignment of task.generatedAssignments.filter(row=>!row.completed)){
+      if(!uuid(assignment.taskId))throw fail("This legacy task needs a permanent identity before grouped rescheduling.",409);
+      const scheduled=batch.scheduledTasks.find(row=>row.taskId===assignment.taskId);
+      const dates=state.scheduledDays(scheduled).map(row=>row.date);
+      if(dates.includes(target))throw fail('This task already has work on the destination date. Reschedule it individually.',409);
+      dates[assignment.dayIndex]=target;
+      workChanges.push({taskId:assignment.taskId,scheduleDate:dates[0],...(dates.length>1?{workDates:dates}:{})});
+    }
+    const selected=new Set(card.tasks.flatMap(task=>task.allocations.filter(row=>!row.completed).map(row=>row.allocationId)));
+    const draft=active.filter(row=>row.batch_id===batch.id).map(row=>({row,action:selected.has(row.allocation_id)?'move':'keep',proposed:selected.has(row.allocation_id)?target:null}));
+    const actions=draft.filter(row=>row.action==='move');
+    const keys=new Set();
+    for(const item of draft){
+      const key=JSON.stringify([item.row.requirement_id,item.proposed||item.row.work_date,item.row.employee_id]);
+      if(keys.has(key)&&draft.some(other=>other.action==='move'&&JSON.stringify([other.row.requirement_id,other.proposed,other.row.employee_id])===key))throw fail('Work already exists for that requirement and employee on the destination. Reschedule individually.',409);
+      keys.add(key);
+    }
+    const plan={kind:'production-card',batchId:batch.id,source,target,workDate,moveCook,workChanges,draft,actions,reviewVersion,
+      sourceRevision:input.sourceRevision,targetRevision:input.targetRevision,reviewedOperatingDate:true,needsConfirmation:true,blocked:false};
+    return {...plan,token:hash(plan)};
+  }
+
   async function makePlan(input, impact=true) {
+    if(input.kind==='production-card')return cardPlan(input);
     if(!uuid(input.batch_id))throw fail('Choose a permanent production batch.');
     const source=date(input.sourceDate,false),target=date(input.targetDate,false);
     if(source===target)throw fail('Choose a different cook date.');
@@ -209,6 +246,11 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
     return resume(journal);
   }
 
+  function calendarMoveInput(plan){
+    if(plan.kind==='production-card')return {kind:plan.kind,batch_id:plan.batchId,sourceDate:plan.source,targetDate:plan.moveCook?plan.target:plan.source,sourceRevision:plan.sourceRevision,targetRevision:plan.moveCook?plan.targetRevision:plan.sourceRevision,moveCook:plan.moveCook,workChanges:plan.workChanges,reviewedOperatingDate:true};
+    return {kind:'batch',batch_id:plan.batchId,sourceDate:plan.source,targetDate:plan.target,sourceRevision:plan.sourceRevision,targetRevision:plan.targetRevision,reviewedOperatingDate:plan.reviewedOperatingDate,reviewedTaskDates:plan.dateChanges};
+  }
+
   async function resume(journal) {
     if(journal.status==='done')return {...JSON.parse(journal.result),replayed:true};
     if(journal.status==='aborted')throw fail('The calendar move was rejected. Reload and prepare a new reschedule.',409);
@@ -217,10 +259,7 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
       return withTransaction(async tx=>{
         const current=await getSql('SELECT * FROM production_reschedules WHERE id=?',[journal.id],tx);
         if(current.status==='done')return {...JSON.parse(current.result),replayed:true};
-        const rows=await require('./move-calendar-event')({
-          kind:'batch',batch_id:plan.batchId,sourceDate:plan.source,targetDate:plan.target,sourceRevision:plan.sourceRevision,
-          targetRevision:plan.targetRevision,reviewedOperatingDate:plan.reviewedOperatingDate,reviewedTaskDates:plan.dateChanges
-        },{
+        const rows=await require('./move-calendar-event')(calendarMoveInput(plan),{
           database:calendarDb,withTransaction:operation=>operation(tx),getSql,runSql,onScheduleChange,
           writeReceipt:(receiptTx,result)=>runSql('INSERT INTO production_calendar_move_receipts VALUES (?,?)',[journal.id,JSON.stringify(result)],receiptTx)
         });
@@ -237,10 +276,7 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
     const receipt=tx=>getSql('SELECT rows_json FROM production_calendar_move_receipts WHERE id=?',[journal.id],tx||calendarDb);
     let rows;
     try {
-      rows=await require('./move-calendar-event')({
-        kind:'batch',batch_id:plan.batchId,sourceDate:plan.source,targetDate:plan.target,sourceRevision:plan.sourceRevision,
-        targetRevision:plan.targetRevision,reviewedOperatingDate:plan.reviewedOperatingDate,reviewedTaskDates:plan.dateChanges
-      },{
+      rows=await require('./move-calendar-event')(calendarMoveInput(plan),{
         database:calendarDb,withTransaction,getSql,runSql,onScheduleChange,
         readReceipt:async tx=>{const found=await receipt(tx);return found?JSON.parse(found.rows_json):null;},
         writeReceipt:(tx,result)=>runSql('INSERT INTO production_calendar_move_receipts VALUES (?,?)',[journal.id,JSON.stringify(result)],tx)
@@ -284,7 +320,7 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
       const row=active.find(row=>row.allocation_id===change.row.allocation_id);
       if(!row||row.revision!==change.row.revision)throw fail('An allocation changed during the reschedule. Manual reconciliation is required.',409);
       await capacity.appendReschedule(row,change.action==='move'?change.proposed:null,
-        ['Cook rescheduled '+plan.source+' → '+plan.target,plan.reason].filter(Boolean).join(' · '),clock().toISOString(),tx);
+        [(plan.kind==='production-card'?'Work rescheduled '+plan.workDate:'Cook rescheduled '+plan.source)+' → '+plan.target,plan.reason].filter(Boolean).join(' · '),clock().toISOString(),tx);
     }
     const result={status:'done',rows,mirrorPending,requestId:journal.id};
     await runSql("UPDATE production_reschedules SET status='done',result=? WHERE id=?",[JSON.stringify(result),journal.id],tx);
