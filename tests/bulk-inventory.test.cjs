@@ -174,13 +174,13 @@ test('report import adds names once and preserves existing bulk catalog entries'
   assert.deepEqual((await execute('SELECT id FROM standard_items')).rows, []);
 });
 
-test('inventory requires only a bulk item, location and valid batch date', async t => {
+test('inventory requires only a bulk item and location', async t => {
   const { service, call } = await setup(t);
   await service.initialize();
   await call('POST', '/location', { body: { name: 'Shelf' } });
   await call('POST', '/definition', { body: { name: 'Sugar' } });
   const minimum = { definition_id: 1, location_id: 1, batch_date: '2026-11-30' };
-  for (const field of Object.keys(minimum)) {
+  for (const field of ['definition_id','location_id']) {
     await call('POST', '/instances', { body: { ...minimum, [field]: '' } }, 400);
   }
   await call('POST', '/instances', { body: { ...minimum, batch_date: '2026-02-30' } }, 400);
@@ -195,9 +195,9 @@ test('inventory requires only a bulk item, location and valid batch date', async
   assert.equal('container' in zero, false);
   assert.equal('status' in zero, false);
   const params = { id: zero.id, action: 'edit' };
-  await call('POST', '/instances/:id/:action', { params, body: { ...minimum, batch_date: '', revision: zero.revision } }, 400);
-  await call('POST', '/instances/:id/:action', { params, body: { ...minimum, quantity: null, revision: zero.revision } });
+  await call('POST', '/instances/:id/:action', { params, body: { ...minimum, batch_date: '', quantity: null, revision: zero.revision } });
   assert.equal((await call('GET', '/instances'))[1].quantity, null);
+  assert.equal((await call('GET', '/instances'))[1].batch_date, '');
   const [created] = await call('GET', '/history/:id', { params: { id: withoutQuantity.id } });
   assert.equal(created.quantity, null);
 });
@@ -258,4 +258,21 @@ test('creating inventory waits for a competing write and records one instance an
     lock.close();
     competitor.close();
   }
+});
+
+test('atomic multi-item entry allows blank fields, inline catalog additions, duplicate instances and idempotent retry',async t=>{
+  const {service,call}=await setup(t);await service.initialize();
+  const post=(path,body,expected=200)=>call('POST',path,{body},expected);
+  await post('/location',{name:'Room'});await post('/definition',{name:'Existing'});
+  const {randomUUID}=require('node:crypto');
+  const body={request_id:randomUUID(),location_id:1,items:[{definition_id:1},{item_name:'New item',notes:'First batch'},{item_name:'new item',quantity:0,notes:'Second batch'}]};
+  const first=await post('/instances/bulk',body);assert.equal(first.ids.length,3);
+  assert.deepEqual(await post('/instances/bulk',body),first);
+  await post('/instances/bulk',{...body,items:[{definition_id:1}]},409);
+  const rows=await call('GET','/instances');assert.equal(rows.length,3);
+  assert.equal(rows[0].batch_date,'');assert.equal(rows[0].quantity,null);assert.equal(rows[2].quantity,0);
+  assert.equal(rows[1].definition_id,rows[2].definition_id);
+  await post('/instances/bulk',{...body,request_id:randomUUID(),items:[{item_name:'Must roll back'},{definition_id:9999}]},400);
+  assert.equal((await call('GET','/instances')).length,3);
+  assert.equal((await call('GET','/catalog')).definitions.some(row=>row.name==='Must roll back'),false);
 });

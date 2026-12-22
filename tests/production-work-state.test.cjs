@@ -31,3 +31,13 @@ test('overdue unstarted cooks, unknown forecasts, and administrative closure are
   assert.equal(assess({...batch(req('Cook')),closed:true},progress(),today).group,'other');
   assert.equal(started(batch({...req('Cancelled'),completion:{status:'cancelled'}})),false);
 });
+
+test('daily worklist includes each unfinished explicitly scheduled requirement once and excludes unrelated records',()=>{
+  const {dueWork}=require('../server/production-work-state');
+  const model={requirements:[req('Packing',[today,today]),req('Count',['2026-12-18']),req('Cooking',[today],'completed')],worklist:[{id:'Packing',status:'ready'},{id:'Count',status:'ready'},{id:'Cooking',status:'completed'},{id:'Seal',status:'ready'}],scheduledTasks:[{id:'Packing',date:today,days:1,standard:true},{id:'Seal',date:today,days:1,standard:true}],cookDate:'2026-12-14'};
+  assert.deepEqual(dueWork(model,today),['Packing','Seal']);
+  assert.deepEqual(dueWork({...model,closed:true},today),[]);
+  assert.deepEqual(dueWork({...model,missingCalendar:true},today),[]);
+  assert.deepEqual(dueWork({...model,requirements:[],scheduledTasks:[]},today),[]);
+  assert.deepEqual(dueWork({...model,worklist:model.worklist.map(row=>({...row,status:'completed'}))},today),[]);
+});

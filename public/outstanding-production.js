@@ -166,11 +166,16 @@ window.OutstandingProduction=(()=>{
     },feedback));
     return wrap;
   }
-  async function renderBatch(container,id,people,afterSave) {
-    if(id.startsWith('legacy:')){container.replaceChildren();appendCompletionReconciliation(container,id,afterSave,true);return;}
-    const model=await request(root+'/batches/'+id), batch=model.batch;
-    container.replaceChildren(node('p','Cook date '+batch.cookDate+' · Batch '+batch.id+' · Quantity '+(batch.quantity??'Unknown')+' '+(batch.basis||'basis unresolved')),
-      node('p','Saved profile '+(batch.version??'unavailable')+' · Forecast '+batch.forecastStatus+' · Priority '+batch.priority+
+  async function renderBatch(container,id,people,afterSave,due=[]) {
+    container.replaceChildren();
+    appendCompletionReconciliation(container,id,afterSave,true,'worklist',due);
+    if(id.startsWith('legacy:'))return;
+    const model=await request(root+'/batches/'+id),batch=model.batch;
+    const secondary=details('Scheduling, forecasting and diagnostics');
+    container.append(secondary);
+    container=secondary;
+    container.append(node('p','Cook date '+batch.cookDate+' · Quantity '+(batch.quantity??'Unknown')+' '+(batch.basis||'unit unspecified')),
+      node('p','Batch '+batch.id+' · Saved profile '+(batch.version??'unavailable')+' · Forecast '+batch.forecastStatus+' · Priority '+batch.priority+
         (batch.target?' · Target '+batch.target:'')));
     const feedback=status();
     globalThis.ProductionRescheduling?.history(container,batch);
@@ -188,7 +193,6 @@ window.OutstandingProduction=(()=>{
       const section=details('Manufacturing Progress');
       section.append(ProductionProgress.render(model.progress));container.append(section);
     }
-    appendCompletionReconciliation(container,batch.id,afterSave,true);
     globalThis.ProductionProgress?.admin(container,batch.id,{onSaved:afterSave});
     const forecasts=details('Forecast and Review History');
     forecasts.append(list(model.history.map((row,index)=>'Revision '+row.revision+(index===model.history.length-1?' · Original':'')+' · '+
@@ -220,9 +224,43 @@ window.OutstandingProduction=(()=>{
       container.append(entry);
     }
   }
+  function worklistCard(batch,onExpand,expanded=false){
+    const item=details('');
+    item.className='production-work-card';
+    item.dataset.batchId=batch.id;
+    const heading=item.querySelector('summary');heading.className='production-work-card-summary';
+    const tasks=(batch.worklist||batch.requirements||[]).filter(row=>!['cancelled','closed','not_applicable'].includes(row.status));
+    const completed=tasks.filter(row=>row.status==='completed').length;
+    const next=tasks.find(row=>row.status!=='completed');
+    const name=node('strong',batch.name);name.className='production-work-card-name';
+    const info=node('span',[batch.brand==='sb'?'Snackbar':batch.brand==='hijnx'?'Hijnx':batch.brand,
+      (batch.quantity??'Quantity unknown')+' '+(batch.basis||'units'),batch.priority===1?'High priority':batch.priority===3?'Low priority':null].filter(Boolean).join(' · '));
+    const bar=node('progress');bar.max=Math.max(1,tasks.length);bar.value=completed;bar.setAttribute('aria-label','Completed production tasks');
+    heading.append(name,info,bar,node('span',completed+' / '+tasks.length+' tasks complete'),node('span',next?'Next: '+next.name:'No outstanding task'));
+    if(batch.exception){
+      const badges=node('div');badges.className='production-exception-badges';
+      const keys=batch.exception.issues.length?batch.exception.issues:[batch.exception.group];
+      for(const key of keys.filter(key=>key!=='other')){
+        const badge=node('span',key==='overdue'?'Overdue · '+batch.exception.daysOverdue+' days':key==='behind'?'Behind schedule':key==='unscheduled'?'Needs scheduling':key==='unknown'?'Missing information':'On track');
+        badge.dataset.exception=key;badges.append(badge);
+      }
+      heading.append(badges);
+    }
+    const body=node('div');body.className='production-work-card-body';item.append(body);
+    let loaded=false;
+    async function expand(){
+      if(!item.open||loaded)return;
+      loaded=true;body.textContent='Loading batch…';
+      try{await onExpand(body);}catch(error){body.textContent=error.message;loaded=false;}
+    }
+    item.addEventListener('toggle',()=>{item.classList.toggle('expanded',item.open);expand();});
+    if(expanded)item.open=true;
+    return item;
+  }
   async function open(context) {
     const tracked=++generation,panel=document.getElementById('outstandingProductionPanel');
     const filters=grid(), advanced=details('Advanced Filters'), metrics=grid(),content=node('div'), message=status();
+    filters.classList.add('production-work-filters');metrics.classList.add('production-exception-summary');content.className='production-worklist-grid';
     panel.replaceChildren(node('h3','Outstanding Production'),filters,advanced,metrics,message,content);
     const visualization=details('Outstanding workload visualization');panel.append(visualization);
     visualization.addEventListener('toggle',()=>{if(visualization.open&&visualization.children.length===1)workloadVisualization(visualization,today(),shift(today(),6),{periodControls:true});});
@@ -239,7 +277,7 @@ window.OutstandingProduction=(()=>{
       ['forecast','Forecast','select',[['','All'],['complete','Complete'],['incomplete','Incomplete'],['missing','Missing'],['stale','Stale']]],
       ['priority','Priority','select',[['','All'],[1,'High'],[2,'Normal'],[3,'Low']]],
       ['scope','Work scope','select',[['active','Active work'],['future','Unstarted future production'],['historical','Historical · completion unresolved'],['closed','Closed or completed'],['all','All']]]
-    ]) fields[name]=input(['q','exception','priority'].includes(name)?filters:advanced,title,type,choices);
+    ]) fields[name]=input(['q','priority'].includes(name)?filters:advanced,title,type,choices);
     if (context?.batchId) { fields.q.value = context.batchId; fields.scope.value='all'; }
     if (context?.scope === "historical") fields.scope.value = "historical";
     if (context?.allocation === "overdue") fields.allocation.value = "overdue";
@@ -253,66 +291,21 @@ window.OutstandingProduction=(()=>{
         if(tracked!==generation||requestId!==sequence)return;
         people=Array.isArray(roster)?roster:roster.employees;
         message.textContent='';
-        const format=globalThis.ProductionProgress;
         metrics.replaceChildren();
-        for(const [key,title] of Object.entries(data.labels)) if(key!=='other') {
-          metrics.append(button(title+' · '+data.totals[key],()=>{fields.exception.value=key;return load();},message));
+        for(const [key,title] of Object.entries(data.labels))if(key!=='other'){
+          const control=button(title+' · '+data.totals[key],()=>{fields.exception.value=fields.exception.value===key?'':key;return load();},message);
+          control.dataset.exception=key;control.setAttribute('aria-pressed',String(fields.exception.value===key));metrics.append(control);
         }
-        metrics.append(node('p','Known remaining labor '+format.hours(data.knownSeconds)+
-          (data.incomplete?' · Incomplete estimates for '+data.incomplete+' batches':'')));
-        content.replaceChildren(node('p',data.total+' batches · Page '+data.page+
-          ' · A batch can contribute to more than one summary count.'));
-        const groups=new Map();
-        for(const batch of data.rows) {
-          const state=batch.exception,progress=batch.progress;
-          if(!groups.has(state.group)) {
-            const group=node('section');group.append(node('h4',data.labels[state.group]));
-            groups.set(state.group,group);content.append(group);
-          }
-          const item=details(batch.name+' · '+batch.cookDate+' · '+data.labels[state.group]);
-          item.classList.add('production-worklist-card');
-          const body=node('div'),card=node('article');
-          card.append(node('h5',batch.name+' · '+label(batch.brand)+' · Batch '+(batch.number??batch.id.slice(0,8))),
-            node('p',['High','Normal','Low'][batch.priority-1]+' priority · Cook '+batch.cookDate+' · Quantity '+(batch.quantity??'Unavailable')+' '+(batch.basis||'')+
-              (state.next?' · Next: '+state.next:'')),
-            node('p','Confirmed '+format.pct(progress?.confirmed.laborFraction)+' labor weight · Expected '+format.pct(progress?.expected.laborFraction)+
-              ' · Remaining '+format.hours(progress?.remaining.seconds??progress?.remaining.knownSeconds)+
-              (progress?.remaining.complete?'':' (known subtotal)')));
-          if(state.oldest)card.append(node('p',state.overdueCount+' overdue requirements · Oldest '+state.oldest+' · '+state.daysOverdue+
-            ' days overdue · '+format.hours(state.overdueSeconds)+' estimated overdue labor'+(state.overdueIncomplete?' (incomplete)':'')));
-          if(state.issues.length>1)card.append(node('p',state.issues.slice(1).map(key=>data.labels[key]).join(' · ')));
-          if(state.reasons.length)card.append(list(state.reasons),
-            button('Review Forecast or Missing Information',()=>showAdminTab('productionReadiness'),message));
-          for(const [name,value] of [['Confirmed labor-weighted progress',progress?.confirmed.laborFraction],
-            ['Expected progress from finalized labor',progress?.expected.laborFraction]]) {
-            if(value==null)continue;
-            const bar=node('progress');bar.max=1;bar.value=Math.min(1,value);bar.setAttribute('aria-label',name);
-            card.append(node('p',name),bar);
-          }
-          item.append(body);
-          const work=details('Outstanding work and assigned dates');
-          for(const req of state.work)work.append(node('p',req.name+' · '+(req.unscheduled?'Unscheduled · ':'')+
-            format.hours(req.remainingSeconds)+' remaining'+(req.remainingUncertain?' (uncertain)':'')),
-          list(req.allocations.map(row=>row.date+' · '+row.status+' · '+hours(row.hours)+' scheduled')));
-                    let loaded;
-          const loadDetails=()=>loaded??=(async()=>{
-            body.append(node('p','Loading batch…'));
-            try{await renderBatch(body,batch.id,people,()=>load(page,batch.id));}
-            catch(error){body.textContent=error.message;loaded=null;}
-          })();
-          const focusArea=async selector=>{
-            item.open=true;
-            await loadDetails();
-            const section=body.querySelector(selector);
-            if(!section)throw new Error('This batch has no eligible work for this action.');
-            for(let parent=section;parent&&parent!==item;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
-            section.querySelector('summary')?.focus();
-          };
-          card.append(button('Manage Checklist',()=>focusArea('[data-admin-production-checklist]'),message));
-          if(state.work.length)card.append(button('Reschedule Outstanding Work',()=>focusArea('[data-manage-allocation]'),message));
-          card.append(work,item);groups.get(state.group).append(card);
-          item.addEventListener('toggle',()=>{if(item.open)loadDetails();});
-          if(expandedBatch===batch.id)item.open=true;
+        content.replaceChildren();
+        for(const batch of data.rows){
+          content.append(worklistCard(batch,async body=>{
+            await renderBatch(body,batch.id,people,()=>load(page,batch.id));
+            const secondary=body.querySelector('.outstanding-details:last-child');
+            if(secondary){
+              const work=details('Remaining work and assigned dates');for(const req of batch.exception.work)work.append(node('p',req.name+' · '+(req.unscheduled?'Needs scheduling · ':'')+hours(req.remainingSeconds==null?null:req.remainingSeconds/3600)+' remaining'),list(req.allocations.map(row=>row.date+' · '+row.status+' · '+hours(row.hours))));
+              secondary.prepend(work);if(batch.exception.reasons.length)secondary.prepend(list(batch.exception.reasons));
+            }
+          },expandedBatch===batch.id));
         }
         if(!data.rows.length)content.append(node('p','No production batches match these filters.'));
         if(page>1)content.append(button('Previous Batches',()=>load(page-1),message));
@@ -486,32 +479,40 @@ window.OutstandingProduction=(()=>{
     try{workload(await request(root+'/overview?'+new URLSearchParams({from,to})),container,false);}
     catch{container.textContent='Outstanding workload summary unavailable.';}
   }
-  async function daily(container,date=today()) {
-    const summary=details('Independently Scheduled Manufacturing Work');
-    container.append(summary);
-    const fields=grid(), message=status(), results=node('div');summary.append(fields,message,results);
-    const selected=input(fields,'Manufacturing work date','date',null,date);
-    let sequence=0;
-    const load=async()=>{
-      const id=++sequence;
+  function appendDailyMetadata(body,batch){
+    const secondary=details('Batch information, notes and forecast');
+    body.append(secondary);
+    secondary.addEventListener('toggle',async()=>{
+      if(!secondary.open||secondary.dataset.loaded)return;
+      const feedback=status();secondary.append(feedback);
       try{
-        const rows=await request(root+'/schedule?'+new URLSearchParams({date:selected.value}));
-        if(id!==sequence)return;
-        results.replaceChildren();
-        for(const row of rows) {
-          results.append(button(row.product+' · '+row.requirement,()=>{if(row.cookDate)return original({id:row.batchId,cookDate:row.cookDate});},message),
-            node('p',row.phase+' · '+hours(row.hours)+' · '+(row.employee||'Open labor')+' · '+label(row.status)+(row.warning?' · '+row.warning:'')));
-          const info=row.planning,format=globalThis.ProductionProgress;
-          if(info&&format)results.append(node('p','Original cook '+info.originalCookDate+
-            (info.pending?' · Schedule pending':' · Current cook '+info.cookDate)+' · Finalized batch labor '+format.hours(info.finalizedSeconds)+
-            ' · Expected '+format.pct(info.expectedFraction)+' · Requirement remaining '+format.hours(info.remainingSeconds)+
-            (row.overdue?' · Overdue':'')+(info.warning?' · '+info.warning:'')));
-        }
-        if(!rows.length)results.append(node('p','No independent manufacturing allocations on this date.'));
-      }catch(error){if(id===sequence)message.textContent=error.message;}
-    };
-    selected.onchange=load;
-    summary.addEventListener('toggle',()=>{if(summary.open&&!results.children.length)load();});
+        const rows=await request('/schedule?from='+batch.cookDate+'&to='+batch.cookDate);
+        const entry=getBatchesFromScheduleRows(rows).find(row=>administrativeBatchId(row)===batch.id);
+        if(!entry)throw Error('Calendar batch no longer available.');
+        entry.metadataBaseRevision=entry.revision;
+        appendBatchPriority(secondary,entry,()=>loadDailyReport(batch.id));
+        appendBatchMetrc(secondary,entry);
+        appendBatchNotes(secondary,entry);
+        window.ProductionEvidence?.appendProgress(secondary,entry,true);
+        globalThis.ProductionCardForecasts?.append(secondary,entry);
+        secondary.dataset.loaded='true';
+      }catch(error){feedback.textContent=error.message;}
+    });
+  }
+  async function daily(container,expandedBatch){
+    dailyMetrcBatches=[];container.className='production-worklist-grid';
+    container.textContent='Loading today’s scheduled work…';
+    try{
+      const data=await request(root+'/today');
+      container.replaceChildren();
+      for(const batch of data.rows)container.append(worklistCard(batch,body=>{
+        body.replaceChildren(node('p','Cook date '+batch.cookDate+' · Scheduled work '+data.date));
+        appendCompletionReconciliation(body,batch.id,id=>loadDailyReport(id),true,'worklist',batch.due);
+        appendDailyMetadata(body,batch);
+      },expandedBatch===batch.id));
+      if(!data.rows.length)container.append(node('p','No unfinished production assignments scheduled for today.'));
+      return data;
+    }catch(error){container.textContent=error.message;return null;}
   }
 
   return {open,calendar,moveAllocation,capacitySummary,daily,workloadVisualization};

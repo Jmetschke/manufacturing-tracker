@@ -1023,7 +1023,10 @@ function appendBatchList(container, payload, sourceDate = "") {
     item.textContent=[batch.item,batch.units&&batch.units+" units",batchType==="hijnx"?"Hijnx":"Snackbar",
       "Batch "+(batchIndex+1)].filter(Boolean).join(" · ");
     const entry=document.createElement("div");entry.className="admin-batch-entry";batchList.append(entry);entry.append(item);
-    if(sourceDate&&!isFutureCalendarBatch(sourceDate))appendCompletionReconciliation(entry,administrativeBatchId({...batch,scheduleDate:sourceDate,batchType,batchIndex:batch.legacyIndex??batchIndex}),loadAdminCalendar,false,true);
+    if(sourceDate&&!isFutureCalendarBatch(sourceDate)){
+      const checklist=document.createElement("button");checklist.type="button";checklist.textContent="Checklist & labor";checklist.className="calendar-checklist-button";
+      checklist.onclick=event=>{event.stopPropagation();renderCalendarBatchModal({...batch,scheduleDate:sourceDate,batchType,batchIndex:batch.legacyIndex??batchIndex});};entry.append(checklist);
+    }
     if (sourceDate && batch.batch_id && globalThis.ProductionRescheduling) {
       const move = document.createElement("button");
       move.type = "button";
@@ -4841,76 +4844,6 @@ function closeDailyReportFocus() {
   if (body) body.innerHTML = "";
 }
 
-function renderDailyWorkingBatches(batches) {
-  dailyMetrcBatches = [];
-  const container = document.getElementById("dailyWorkingBatches");
-  container.innerHTML = "";
-
-  const workingBatches = batches.filter(batch => {
-    const progress = getBatchProgress(batch);
-    return progress.completed < progress.total;
-  });
-
-  if (!workingBatches.length) {
-    const empty = document.createElement("div");
-    empty.className = "calendar-focus-empty";
-    empty.textContent = "No working batches.";
-    container.appendChild(empty);
-    return;
-  }
-
-  workingBatches.forEach(batch => {
-    const progress = getBatchProgress(batch);
-    const card = document.createElement("article");
-    card.tabIndex = 0;
-    card.className = "daily-working-batch";
-    appendBatchPriority(card, batch);
-    card.addEventListener("click", () => showDailyReportFocus("Working Batch", body => appendBatchDetail(body, batch)));
-
-    card.addEventListener("keydown", event => {
-      if (event.target !== card || !["Enter", " "].includes(event.key)) return;
-      event.preventDefault();
-      showDailyReportFocus("Working Batch", body => appendBatchDetail(body, batch));
-    });
-    const pie = document.createElement("div");
-    pie.className = "daily-batch-pie";
-    pie.style.setProperty("--progress", `${progress.percent}%`);
-    card.appendChild(pie);
-
-    const text = document.createElement("div");
-    const title = document.createElement("div");
-    title.className = "daily-working-batch-title";
-    title.textContent = `${batch.label}: ${batch.item}`;
-    text.appendChild(title);
-
-    if (batch.scheduleDate) {
-      const scheduled = document.createElement("div");
-      scheduled.className = "daily-working-batch-note";
-      scheduled.textContent = formatDisplayDate(batch.scheduleDate);
-      text.appendChild(scheduled);
-    }
-
-    const note = document.createElement("div");
-    note.className = "daily-working-batch-note";
-    note.textContent = getBatchStatusText(batch);
-    text.appendChild(note);
-
-    card.appendChild(text);
-    appendBatchMetrc(card, batch);
-    appendBatchNotes(card, batch);
-    window.ProductionEvidence?.appendProgress(card, batch, true);
-    globalThis.ProductionCardForecasts?.chip(card,batch);
-    globalThis.ProductionCardForecasts?.append(card,batch);
-    appendActiveProductionChecklist(card,batch);
-    container.appendChild(card);
-  });
-  globalThis.ProductionCardForecasts?.cards(container);
-}
-
-function getWorkingBatchesFromRows(rows) {
-  return getBatchesFromScheduleRows(rows);
-}
-
 function getBatchesFromScheduleRows(rows) {
   return rows.flatMap(row => {
     const payload = parseSchedulePayload(row.tasks);
@@ -4935,9 +4868,10 @@ function getBatchesFromScheduleRows(rows) {
   });
 }
 
-function appendCompletionReconciliation(card,batchId,reload,open=false,compact=false) {
+function appendCompletionReconciliation(card,batchId,reload,open=false,compact=false,due=[]) {
+  const worklist=compact==="worklist";
   const panel=document.createElement('details'), heading=document.createElement('summary');
-  heading.textContent=compact?'Checklist & labor':'Edit completion and actual labor';if(compact){panel.addEventListener('click',event=>event.stopPropagation());panel.addEventListener('keydown',event=>event.stopPropagation());}panel.dataset.adminProductionChecklist='';panel.dataset.batchId=batchId;panel.className=compact?'admin-completion calendar-quick-completion':'admin-completion';panel.append(heading);card.append(panel);
+  heading.textContent=compact?'Checklist & labor':'Edit completion and actual labor';if(compact){panel.addEventListener('click',event=>event.stopPropagation());panel.addEventListener('keydown',event=>event.stopPropagation());}panel.dataset.adminProductionChecklist='';panel.dataset.batchId=batchId;panel.className=worklist?'admin-completion worklist-completion':compact?'admin-completion calendar-quick-completion':'admin-completion';panel.append(heading);card.append(panel);
   panel.addEventListener('toggle',async()=>{
     if(!panel.open||panel.dataset.loaded)return;
     const message=document.createElement('p');panel.append(message);
@@ -4956,7 +4890,9 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       for(const line of data.batch.requirements.filter(row=>!['cancelled','closed','not_applicable'].includes(row.status))){
         const row=document.createElement('div');row.className=compact?'calendar-quick-task':'capacity-grid';panel.append(row);
         const complete=input(line.name+' complete','checkbox',row);complete.checked=line.status==='completed';
-        const attribution=document.createElement('small');attribution.textContent=line.completion?.completedAt?('Completed '+line.completion.completedAt+' · '+(line.completion.reviewer||line.completion.employeeName|| (line.completion.employeeId?'Employee '+line.completion.employeeId:'Recorded confirmation'))):line.status==='completed'?'Completed · attribution unavailable':'Open';row.append(attribution);
+        if(due.includes(line.id)){const flag=document.createElement('strong');flag.className='worklist-due';flag.textContent='Scheduled today';row.append(flag);}
+        const attribution=document.createElement('small');attribution.textContent=line.completion?.completedAt?('Completed '+line.completion.completedAt+' · '+(line.completion.reviewer||line.completion.employeeName|| (line.completion.employeeId?'Employee '+line.completion.employeeId:'Recorded confirmation'))):line.status==='completed'?'Completed · attribution unavailable':'Open';
+        if(worklist){const detail=document.createElement('details'),title=document.createElement('summary');title.textContent='Completion details';detail.append(title,attribution);row.append(detail);}else row.append(attribution);
         const labor=document.createElement(compact?'div':'details');if(!compact){const laborHeading=document.createElement('summary');laborHeading.textContent='Actual labor';labor.append(laborHeading);}row.append(labor);
         const hours=input('Combined person-hours','number',labor);hours.min='0';hours.step='any';
         const prior=latest.get(line.id);
@@ -4991,12 +4927,13 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       let pending=null;
       save.onclick=async()=>{save.disabled=true;try{
         const entries=fields.map(row=>({id:row.line.id,completed:row.complete.checked,hours:row.edited&&row.hours.value!==''&&row.mode.value!=='clear'?Number(row.hours.value):null,mode:row.edited?row.mode.value:'total'}));
-        const body={calendarRevision:model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,confirmedHistoricalWaits:waitConfirmation?.checked===true,entries};
+        const metadata=worklist?dailyMetrcBatches.find(entry=>administrativeBatchId(entry)===batchId&&entry.metadataBaseRevision===model.calendarRevision):null;
+        const body={calendarRevision:metadata?.revision??model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,confirmedHistoricalWaits:waitConfirmation?.checked===true,entries};
         const fingerprint=JSON.stringify(body);if(pending?.fingerprint!==fingerprint)pending={fingerprint,requestId:crypto.randomUUID()};
         const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,requestId:pending.requestId})});
         const value=await result.json();if(!result.ok)throw Error(value.message);await reload(value.batch.id);
       }catch(error){message.textContent=error.message;}finally{save.disabled=false;}};
-      if(compact){panel.dataset.loaded='true';return;}
+      if(compact&&!worklist){panel.dataset.loaded='true';return;}
       const all=document.createElement('button');all.type='button';all.textContent='Complete All';all.onclick=()=>{
         const final=fields.find(row=>row.line.processKey==='finalCountEnteredMetrc'&&row.line.status!=='completed');
         if(final&&!confirm('Confirm that Final Count has been entered in METRC?'))return;
@@ -5091,6 +5028,7 @@ function appendLaborAllocation(card,batchId,reload){
         const row=table.insertRow();row.insertCell().textContent=task.name;row.insertCell().textContent=hours(task.directMs);
         const input=document.createElement('input');input.type='number';input.min='0';input.step='any';input.value=String(task.allocatedMs/3600000);input.setAttribute('aria-label','Allocated hours for '+task.name);row.insertCell().append(input);
         fields.push({task,input,combined:row.insertCell()});const prior=latest.get(task.id);row.insertCell().textContent=task.manualAdditionalMs!=null?hours(task.manualAdditionalMs)+' additional':prior?.seconds!=null?hours(prior.seconds*1000)+' reviewed total':'Unknown';
+        for(const [index,cell] of [...row.cells].entries())cell.dataset.label=header.cells[index].textContent;
       }
       const reason=document.createElement('input');reason.placeholder='Review reason';reason.setAttribute('aria-label','Allocation review reason');panel.append(reason);
       const save=document.createElement('button');save.type='button';save.textContent='Save reviewed allocations';panel.append(save);
@@ -5166,7 +5104,7 @@ function createBatchTrackerCard(batch, completed) {
     row.textContent=check.label+(batch.processPlan&&!batch.processPlan.processes.some(process=>process.key===check.key&&process.applicable)?" · Not Applicable":batch.checklist?.[check.key]?" · Complete":" · Open");
     checklist.append(row);
   }
-  card.appendChild(checklist);
+  const checklistOverview=document.createElement("details"),checklistTitle=document.createElement("summary");checklistTitle.textContent="Checklist overview";checklistOverview.append(checklistTitle,checklist);card.append(checklistOverview);
   if(batch.batch_id) window.ProductionProgress?.admin(card,batch.batch_id,{readOnly:true});
   appendCompletionReconciliation(card,administrativeBatchId(batch),loadBatchTracker);
   appendLaborAllocation(card,administrativeBatchId(batch),loadBatchTracker);
@@ -5295,89 +5233,23 @@ async function loadBatchTracker() {
 }
 
 async function loadDailyReport(batchId) {
-  const today = getTodayIsoDate();
-  const todayDate = dateOnly(new Date());
-  const from = toIsoDate(addDays(todayDate, -3650));
-  const scheduleRes = await fetch(`/schedule?from=${from}&to=${today}`);
-
-  if (!scheduleRes.ok) {
-    showMessage("Could not load daily report.", "error");
-    return;
-  }
-
-  const rows = await scheduleRes.json();
-  const scheduleMap = new Map(rows.map(row => [row.schedule_date, row.tasks || ""]));
-  const payload = parseSchedulePayload(scheduleMap.get(today));
-  let projectedKitchenTasks = buildAdminProjectedTasksByDate(rows, todayDate, todayDate).get(today) || [];
-  let projectedProcessingTasks = buildAdminProjectedTasksByDate(rows, todayDate, todayDate, parsed => parsed.processingTasks).get(today) || [];
-  const events = buildAdminEventsByDate(rows, todayDate, todayDate).get(today) || [];
-  const batches = getBatchesFromScheduleRows(rows.filter(row=>row.schedule_date===today));
-  const workingBatches = getWorkingBatchesFromRows(rows);
-  projectedKitchenTasks = filterDailyIncompleteTasks(projectedKitchenTasks, workingBatches);
-  projectedProcessingTasks = filterDailyIncompleteTasks(projectedProcessingTasks, workingBatches);
-
-  document.getElementById("dailyReportTitle").textContent = `Today’s Production · ${formatDisplayDate(today)}`;
   closeDailyReportFocus();
-
-  const grid = document.getElementById("dailyReportGrid");
-  grid.innerHTML = "";
-  globalThis.OutstandingProduction?.daily(grid,today);
-
-  const cards = [
-    createDailyReportCard({
-      title: "Production Batches",
-      count: batches.length,
-      note: batches.length ? "Tap to review batch details" : "No batches scheduled",
-      className: "batches",
-      onFocus: () => showDailyReportFocus("Production Batches", body => {
-        if (!batches.length) {
-          body.appendChild(createFocusEmpty("No production batches."));
-          return;
-        }
-        batches.forEach(batch => appendBatchDetail(body, batch));
-      })
-    }),
-    createDailyReportCard({
-      title: "Facility Tasks",
-      count: countGroupedTasks(projectedKitchenTasks),
-      note: projectedKitchenTasks.length ? "Tap to review assignments" : "No facility tasks scheduled",
-      className: "kitchen",
-      onFocus: () => showDailyReportFocus("Facility Tasks", body => appendTaskFocusDetails(body, projectedKitchenTasks, "No facility tasks scheduled."))
-    }),
-    createDailyReportCard({
-      title: "Processing Tasks",
-      count: countGroupedTasks(projectedProcessingTasks),
-      note: projectedProcessingTasks.length ? "Tap to review assignments" : "No processing tasks scheduled",
-      className: "processing",
-      onFocus: () => showDailyReportFocus("Processing Tasks", body => appendTaskFocusDetails(body, projectedProcessingTasks, "No processing tasks scheduled."))
-    }),
-    createDailyReportCard({
-      title: "Events",
-      count: events.length,
-      note: events.length ? "Tap to review event details" : "No events scheduled",
-      className: "events",
-      onFocus: () => showDailyReportFocus("Events", body => appendFocusLines(body, events, event => {
-        const timeText = event.start && event.end ? ` ${event.start}-${event.end}` : "";
-        return `${event.title}${timeText} - ${event.location} - ${event.company}`;
-      }, "No events scheduled."))
-    }),
-    createDailyReportCard({
-      title: "Test Pick Ups",
-      count: payload.testPickups.length,
-      note: payload.testPickups.length ? "Tap to review pickup details" : "No test pick ups scheduled",
-      className: "pickups",
-      onFocus: () => showDailyReportFocus("Test Pick Ups", body => appendFocusLines(body, payload.testPickups, pickup =>
-        `Test Pick Up ${pickup.time}: ${pickup.items.join(", ")}`,
-      "No test pick ups."))
-    })
-  ];
-
-  cards.forEach(card => grid.appendChild(card));
-  renderDailyWorkingBatches(workingBatches);
-  const selected = batchId && getBatchesFromScheduleRows(rows).find(batch => batch.batch_id === batchId);
-  if (selected && getActiveAdminTabName() === "daily") {
-    showDailyReportFocus("Production Batch", body => appendBatchDetail(body, selected));
-  }
+  const grid=document.getElementById("dailyReportGrid"),container=document.getElementById("dailyWorkingBatches");
+  grid.replaceChildren();
+  const result=await OutstandingProduction.daily(container,batchId);
+  if(!result)return;
+  const today=result.date,todayDate=new Date(today+"T12:00:00");
+  document.getElementById("dailyReportTitle").textContent="Today’s Production · "+formatDisplayDate(today);
+  try{
+    const from=toIsoDate(addDays(todayDate,-3650));
+    const response=await adminFetch('/schedule?from='+from+'&to='+today);
+    if(!response.ok)throw Error('Facility task schedule unavailable.');
+    const rows=await response.json();
+    const facility=(buildAdminProjectedTasksByDate(rows,todayDate,todayDate).get(today)||[]).filter(task=>FacilityTaskModel.isFacility(task,task.taskType));
+    const section=document.createElement('details'),heading=document.createElement('summary');
+    heading.textContent='Facility Tasks · '+countGroupedTasks(facility);section.append(heading);
+    appendTaskFocusDetails(section,facility,'No facility tasks scheduled.');grid.append(section);
+  }catch(error){grid.textContent=error.message;}
 }
 
 function refreshScheduleTaskRows() {

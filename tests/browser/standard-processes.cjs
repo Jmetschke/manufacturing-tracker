@@ -147,8 +147,9 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core'
   assert.ok((await admin.request.post('/access',{data:{code:'synthetic-stage1-admin'}})).ok());assert.ok((await worker.request.post('/access',{data:{code:'synthetic-stage1-employee'}})).ok());
   adminPage=await admin.newPage();
   await adminPage.goto('/admin.html#section=calendar');await adminPage.waitForLoadState('networkidle');
-  const quick=adminPage.locator('.calendar-quick-completion[data-batch-id="'+allocationBatch.batch_id+'"]');
-  await quick.locator('summary').first().click();await quick.getByLabel('Cooking complete',{exact:true}).check();
+  await adminPage.evaluate(id=>{for(const [date,payload] of adminActiveScheduleByDate)if(openCalendarBatchById(date,payload,id))break;},allocationBatch.batch_id);
+  const quick=adminPage.locator('#adminCalendarDayFocus .calendar-quick-completion[data-batch-id="'+allocationBatch.batch_id+'"]');
+  await quick.getByLabel('Cooking complete',{exact:true}).check();
   const final=quick.locator('.calendar-quick-task').filter({has:adminPage.getByLabel('Final Count in METRC complete',{exact:true})});
   await final.getByLabel('Combined person-hours').fill('0.25');
   await quick.getByLabel('Confirm combined employee person-hours, counted once across processes').check();

@@ -1,3 +1,5 @@
+const {createHash}=require('node:crypto');
+const {uuid}=require('./production-identity');
 const { setTimeout: delay } = require('node:timers/promises');
 
 module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
@@ -108,6 +110,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
         scope_id INTEGER NOT NULL, scope_name TEXT NOT NULL, instance_count INTEGER NOT NULL,
         finding_count INTEGER NOT NULL, findings TEXT NOT NULL,
         saved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`,
+      'CREATE TABLE IF NOT EXISTS bulk_inventory_submissions (request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, instance_ids TEXT NOT NULL)',
       'CREATE INDEX IF NOT EXISTS bulk_instance_location ON bulk_instances(location_id, archived)',
       'CREATE INDEX IF NOT EXISTS bulk_instance_definition ON bulk_instances(definition_id, archived, location_id)',
       'CREATE INDEX IF NOT EXISTS bulk_instance_archive ON bulk_instances(archived)',
@@ -175,7 +178,6 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
     const destination = id(body.location_id);
     const definitionId = id(body.definition_id);
     const batchDate = date(body.batch_date);
-    if (!batchDate) throw fail('Enter a batch date.');
     const amount = body.quantity == null ? null : quantity(body.quantity);
     const values = [
       definitionId, destination, batchDate, amount,
@@ -190,7 +192,7 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
     if (!current) {
       const { id: created } = await insert('bulk_instances', instanceFields, values, tx);
       await log(created, null, references.location_name, amount, '', 'Created', tx);
-      return;
+      return created;
     }
     await update(current.id, instanceFields.map(field => field + ' = ?').join(', '), values, tx);
     if (destination !== current.location_id) await log(current.id, current.label, references.location_name, amount, current.unit, 'Moved', tx);
@@ -235,6 +237,36 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
     const { id: auditId } = await insert('bulk_audits', ['scope', 'scope_id', 'scope_name', 'instance_count', 'finding_count', 'findings'],
       [scope, scopeId, group.name, findings.length, findingCount, JSON.stringify(findings)], tx);
     return { id: auditId, scope_name: group.name, instance_count: findings.length, finding_count: findingCount };
+  }
+
+  async function saveMany(body,tx) {
+    if(!uuid(body.request_id)||!Array.isArray(body.items)||!body.items.length||body.items.length>200)throw fail('Enter up to 200 inventory items.');
+    const destination=id(body.location_id);
+    const digest=createHash('sha256').update(JSON.stringify([destination,body.items])).digest('hex');
+    const prior=await getSql('SELECT digest,instance_ids FROM bulk_inventory_submissions WHERE request_id=?',[body.request_id],tx);
+    if(prior){
+      if(prior.digest!==digest)throw fail('Submission ID already used. Refresh and try again.',409);
+      return {ids:JSON.parse(prior.instance_ids)};
+    }
+    await location(destination,tx);
+    const ids=[];
+    for(const item of body.items){
+      if(!item||typeof item!=="object"||Array.isArray(item))throw fail("Enter a valid inventory item.");
+      let definitionId=item.definition_id;
+      if(!definitionId){
+        const name=required(item.item_name),key=name.toLowerCase();
+        const existing=await getSql('SELECT id,archived FROM bulk_definitions WHERE name_key=?',[key],tx);
+        if(existing?.archived)throw fail('This bulk item is archived. Restore it before using it.');
+        definitionId=existing?.id;
+        if(!definitionId){
+          const created=await insert('bulk_definitions',['name','name_key','description','category','sku','supplier','archived'],[name,key,'','','','',0],tx);
+          definitionId=created.id;
+        }
+      }
+      ids.push(await saveInstance({...item,definition_id:definitionId,location_id:destination},null,tx));
+    }
+    await runSql('INSERT INTO bulk_inventory_submissions VALUES (?,?,?)',[body.request_id,digest,JSON.stringify(ids)],tx);
+    return {ids};
   }
 
   function register(app) {
@@ -305,7 +337,8 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
       if (!updated.changes) throw fail('Bulk item no longer exists.', 404);
       return { id: record };
     }));
-    route('post', '/instances', ({body}) => write(tx => saveInstance(body, null, tx)));
+    route('post', '/instances', ({body}) => write(async tx => ({saved:true,id:await saveInstance(body,null,tx)})));
+    route('post', '/instances/bulk', ({body}) => write(tx => saveMany(body,tx)));
     route('post', '/move', ({body}) => write(async tx => {
       if (!Array.isArray(body.instances) || !body.instances.length || body.instances.length > 500 ||
           new Set(body.instances.map(ref => id(ref?.id))).size !== body.instances.length) throw fail('Select up to 500 distinct inventory instances.');
@@ -325,12 +358,10 @@ module.exports = ({ runSql, allSql, getSql, withTransaction, auditSaved }) => {
         case 'quantity': return update(item.id, 'quantity = ?', [body.quantity == null ? null : quantity(body.quantity)], tx).then(() => undefined);
         case 'archive': return update(item.id, 'archived = 1', [], tx).then(() => undefined);
         case 'duplicate': {
-          if (!item.batch_date) throw fail('Edit this inventory and enter its batch date first.');
           const copy = await insert('bulk_instances', copyFields, copyFields.map(field => item[field]), tx);
           return log(copy.id, item.label, item.label, item.quantity, item.unit, 'Duplicated', tx);
         }
         case 'split': {
-          if (!item.batch_date) throw fail('Edit this inventory and enter its batch date first.');
           const amount = quantity(body.quantity);
           if (amount <= 0 || amount >= item.quantity) throw fail('Enter an amount greater than zero and smaller than the current quantity.');
           const target = await location(body.location_id, tx);

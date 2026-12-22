@@ -433,7 +433,9 @@ const BulkInventory = (() => {
         make('p', `${items.length} inventory instances`));
       const preview = make('ul');
       items.slice(0, 3).forEach(item => preview.append(make('li', `${item.item_name}${item.quantity == null ? '' : ' · ' + formatQuantity(item.quantity)}`)));
-      card.append(preview, button('View All', () => { state.expanded = location.id; render(); focusExpanded(); }));
+      const actions=make('div',null,'bulk-location-actions');
+      actions.append(button('View All', () => { state.expanded = location.id; render(); focusExpanded(); }),button('Add Inventory',()=>addInventory(location.id)));
+      card.append(preview,actions);
       grid.append(card);
     }
     content.append(grid);
@@ -572,7 +574,7 @@ const BulkInventory = (() => {
     }, true);
   }
   function openDialog(title) {
-    dialog.replaceChildren(make('h3', title), button('Close', () => dialog.close()));
+    dialog.oncancel=null;dialog.replaceChildren(make('h3', title), button('Close', () => dialog.close()));
     if (!dialog.open) dialog.showModal();
   }
   function formDialog(title, specs, values, onSave, description) {
@@ -639,22 +641,71 @@ const BulkInventory = (() => {
       ['sku', 'SKU or internal item number'], ['supplier', 'Supplier'], ['archived', 'Archive definition', 'checkbox']
     ], definition, values => request('/definition', { ...values, id: definition.id }));
   }
-  function editInventory(item = {}) {
-    if (!catalog.locations.length || !definitionChoices(item.definition_id).length) {
-      openDialog('Add Inventory');
-      if (!catalog.locations.length) dialog.append(button('Add Location', () => editLocation()));
-      if (!definitionChoices(item.definition_id).length) dialog.append(button('Add Bulk Item', () => editDefinition()));
-      return;
+  function addInventory(locationId=state.expanded) {
+    openDialog('Add Inventory');
+    if(!catalog.locations.length){dialog.append(button('Add Location',()=>editLocation()));return;}
+    const form=make('form',null,'bulk-entry-form');
+    const location=field('Storage location',locationId,'text',[['','Select location'],...locationChoices()]);
+    location.input.required=true;
+    const list=make('datalist');list.id='bulk-inventory-item-names';
+    for(const definition of catalog.definitions.filter(row=>!row.archived))list.append(new Option(definition.name));
+    const entries=make('div',null,'bulk-entry-list'),feedback=make('p');
+    feedback.setAttribute('role','status');
+    const actions=make('div',null,'bulk-entry-actions'),save=make('button','Save All Items');
+    save.type='submit';
+    const add=button('Add Another Item',()=>addRow(true));
+    actions.append(add,save,feedback);form.append(location.wrapper,list,entries,actions);dialog.append(form);
+    let pending;
+    function addRow(focus=false){
+      const row=make('section',null,'bulk-entry-row'),name=field('Item name');
+      name.input.required=true;name.input.maxLength=200;name.input.setAttribute('list',list.id);
+      name.input.placeholder='Search or enter a new item name';
+      const hint=make('small');
+      function updateHint(){
+        const value=name.input.value.trim().toLowerCase();
+        const match=catalog.definitions.find(item=>item.name.toLowerCase()===value);
+        hint.textContent=value?(match?match.archived?'Archived item · restore before use':'Existing inventory item':'New item will be added to the catalog'):'';
+      }
+      name.input.oninput=updateHint;
+      const remove=button('Remove',()=>{row.remove();if(!entries.children.length)addRow();});
+      const optional=make('details');optional.append(make('summary','Batch information and notes'));
+      const additional=make('details');additional.append(make('summary','Additional information'));
+      const controls=[['batch_date','Batch date','date',optional],['lot','Lot or batch number','text',optional],['notes','Notes','textarea',optional],
+        ['quantity','Quantity','number',additional],['expiration','Expiration date','date',additional],['supplier','Supplier','text',additional],['received','Date received','date',additional]].map(([key,label,type,parent])=>{
+        const control=field(label,'',type);if(type==='number')control.input.min='0';if(type==='text')control.input.maxLength=200;
+        parent.append(control.wrapper);return [key,control.input];
+      });
+      row.append(name.wrapper,hint,remove,optional,additional);entries.append(row);
+      row.read=()=>{
+        const itemName=name.input.value.trim();
+        if(!itemName)throw Error('Enter an item name for each row.');
+        const existing=catalog.definitions.find(item=>item.name.toLowerCase()===itemName.toLowerCase()&&!item.archived);
+        return {...(existing?{definition_id:existing.id}:{item_name:itemName}),...Object.fromEntries(controls.map(([key,input])=>[key,input.type==='number'?(input.value===''?null:input.valueAsNumber):input.value]))};
+      };
+      if(focus)name.input.focus();
     }
-    const specs = [
-      ['definition_id', 'Bulk item', 'text', [['', 'Select item'], ...definitionChoices(item.definition_id)]],
-      ['location_id', 'Location', 'text', [['', 'Select location'], ...locationChoices()]],
-      ['batch_date', 'Batch Date', 'date', null, true], ['quantity', 'QTY', 'number', null, false],
-      ['lot', 'Lot or Batch Number'], ['expiration', 'Expiration Date', 'date'],
-      ['notes', 'Notes', 'textarea'], ['supplier', 'Supplier'], ['received', 'Date Received', 'date']
+    addRow();
+    form.onsubmit=async event=>{
+      event.preventDefault();if(save.disabled)return;
+      let body;try{body={location_id:Number(location.input.value),items:[...entries.children].map(row=>row.read())};}catch(error){feedback.textContent=error.message;return;}
+      const fingerprint=JSON.stringify(body);
+      if(pending?.fingerprint!==fingerprint)pending={fingerprint,id:crypto.randomUUID()};
+      const controls=[...dialog.querySelectorAll('button,input,select,textarea')].map(control=>[control,control.disabled]);
+      controls.forEach(([control])=>control.disabled=true);dialog.oncancel=event=>event.preventDefault();feedback.textContent='Saving inventory…';
+      try{await request('/instances/bulk',{...body,request_id:pending.id});dialog.close();await refresh(true);}
+      catch(error){feedback.textContent=error.message;}
+      finally{controls.forEach(([control,disabled])=>control.disabled=disabled);dialog.oncancel=null;}
+    };
+  }
+  function editInventory(item={}) {
+    if(!item.id){addInventory(item.location_id??state.expanded);return;}
+    const specs=[
+      ['definition_id','Bulk item','text',[['','Select item'],...definitionChoices(item.definition_id)]],
+      ['location_id','Location','text',[['','Select location'],...locationChoices()]],
+      ['batch_date','Batch date','date',null,false],['lot','Lot or batch number'],['notes','Notes','textarea'],
+      ['quantity','QTY','number',null,false],['expiration','Expiration date','date'],['supplier','Supplier'],['received','Date received','date']
     ];
-    if (item.id) editInstance(item, 'edit', 'Edit Inventory', specs);
-    else formDialog('Add Inventory', specs, { location_id: state.expanded, ...item }, values => request('/instances', values));
+    editInstance(item,'edit','Edit Inventory',specs);
   }
   function editInstance(item, action, title, specs, description) {
     formDialog(title, specs, item, values => request(`/instances/${item.id}/${action}`, { ...values, revision: item.revision }), description);

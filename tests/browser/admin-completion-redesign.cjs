@@ -10,7 +10,7 @@ const { startFixture } = require('./application-shell.cjs');
   try {
     for (const [location,mode] of [['IL','primary'],['NY','split'],['NY','single']]) {
       const dir = await mkdtemp('/private/tmp/mt-admin-completion-');
-      const fixture = await startFixture(dir,location,mode,{permanent:false,legacyGenerated:true});
+      const fixture = await startFixture(dir,location,mode,{permanent:false,legacyGenerated:true,legacyGeneratedScheduled:true});
       try {
         const context = await browser.newContext({baseURL:fixture.baseURL,viewport:{width:390,height:850}});
         assert.ok((await context.request.post('/access',{data:{code:'synthetic-stage1-admin'}})).ok());
@@ -117,8 +117,8 @@ const { startFixture } = require('./application-shell.cjs');
         assert.equal(reopenedModel.progress.classification,'active');
         assert.equal(reopenedModel.checklistConfirmations.length,3);
         await page.goto('/admin.html#section=daily');
-        const active=page.locator('#dailyWorkingBatches .daily-working-batch').filter({hasText:item.name}).first();
-        await active.getByText('Edit completion and actual labor',{exact:true}).click();
+        const active=page.locator('#dailyWorkingBatches .production-work-card[data-batch-id="'+batchId+'"]');
+        await active.locator(':scope > summary').click();
         const activeEditor=active.locator('.admin-completion');
         await activeEditor.getByLabel('Cooking complete',{exact:true}).check();
         response=page.waitForResponse(res=>res.url().endsWith('/reconcile-completion')&&res.request().method()==='POST');
@@ -131,7 +131,7 @@ const { startFixture } = require('./application-shell.cjs');
         await page.getByLabel('Product or permanent batch ID').fill(batchId);
         await page.getByRole('button',{name:'Apply Work Filters'}).click();
         const workboard=page.locator('#outstandingProductionPanel');
-        await workboard.getByRole('button',{name:'Manage Checklist',exact:true}).click();
+        await workboard.locator('.production-work-card > summary').click();
         const workEditor=workboard.locator('.admin-completion');
         await workEditor.getByLabel('Cooking complete',{exact:true}).uncheck();
         response=page.waitForResponse(res=>res.url().endsWith('/reconcile-completion')&&res.request().method()==='POST');

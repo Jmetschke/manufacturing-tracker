@@ -86,3 +86,17 @@
 .bulk-audit-form label { display: block; }
 #bulkInventoryPanel .bulk-audit-form textarea { min-height: 58px; }
 .bulk-audit-form > button { margin-top: 8px !important; }
+.bulk-location-actions,.bulk-entry-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.bulk-location-actions button {flex:0 1 auto;min-width:0}
+.bulk-entry-form {display:grid;gap:8px;min-width:0}
+.bulk-entry-list {display:grid;gap:8px;min-width:0}
+.bulk-entry-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;border:1px solid #c6d4df;border-radius:6px;padding:9px;min-width:0;align-items:start}
+.bulk-entry-row>label,.bulk-entry-row>details {grid-column:1/-1;min-width:0;margin:0}
+.bulk-entry-row>small {overflow-wrap:anywhere;align-self:center}
+.bulk-entry-row>button {width:auto;justify-self:end}
+.bulk-entry-row details label {margin:6px 0}
+#bulkInventoryPanel .bulk-entry-row textarea {min-height:58px}
+.bulk-entry-actions {position:sticky;bottom:0;background:white;padding:8px 0;border-top:1px solid #c6d4df;z-index:2}
+.bulk-entry-actions p {flex-basis:100%;margin:0}
+.bulk-dialog {max-width:calc(100% - 24px);padding:12px;max-height:85dvh}
+@media(max-width:450px){.bulk-grid{grid-template-columns:minmax(0,1fr)}}
