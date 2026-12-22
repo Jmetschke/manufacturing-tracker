@@ -128,12 +128,17 @@ function standardizedEligibility(detail,sessions,hasCompetingLabor=false) {
   if(!profile||profile.id!==batch.profileVersionId||profile.item_id!==batch.itemId||!profile.config?.processConfirmed||!profile.config?.batchBasis?.confirmed||
     profile.config.batchBasis.unit!==output?.basis||applicable.some(row=>!profile.requirements.some(req=>req.id===row.id&&req.processKey===row.processKey&&req.reviewed&&req.disposition==='included'&&require('./production-rate-catalog').requirementContract(profile.config,req).ready)))reasons.push('unconfirmed_production_scope');
   const fingerprint=digest(sessions);
+  const allocation=detail.laborAllocation;
+  if(allocation&&(allocation.remainingMs>0||allocation.stale||allocation.unreliable))reasons.push('unassigned_or_unresolved_recorded_labor');
   const measurements=applicable.map(row=>{
     const entry=latest.get(row.id);
     const valid=entry&&entry.scope===row.measurementScope&&entry.sessionFingerprint===fingerprint&&entry.basis==='person-hours'&&Number.isFinite(entry.seconds)&&entry.seconds>=0;
-    if(!valid)reasons.push('missing_or_unresolved_labor:'+row.processKey);
+    const allocated=allocation?.rows.find(task=>task.id===row.id);
+    const recorded=allocated?(allocated.directMs+allocated.allocatedMs)/1000:0;
+    const seconds=valid&&entry.seconds>=recorded?entry.seconds:!valid&&entry?.seconds==null&&recorded>0?recorded:null;
+    if(seconds==null)reasons.push('missing_or_unresolved_labor:'+row.processKey);
     if(row.status!=='completed')reasons.push('incomplete_process:'+row.processKey);
-    return {id:row.id,key:row.processKey,name:row.name,seconds:valid?entry.seconds:null};
+    return {id:row.id,key:row.processKey,name:row.name,seconds,directSeconds:(allocated?.directMs||0)/1000,allocatedSeconds:(allocated?.allocatedMs||0)/1000,manualAdditionalSeconds:seconds==null?0:Math.max(0,seconds-recorded)};
   });
   const recorded=sessions.length?laborEvidence(sessions,batch.id,batch.itemId,actual||{}):actual?.finalized>0?null:0;
   const seconds=measurements.every(row=>row.seconds!==null)?measurements.reduce((sum,row)=>sum+row.seconds,0):null;
@@ -178,7 +183,7 @@ function completedBatchSample({ location, identity, localItemId, localScope, req
       }
     }
     return {eligible:true,identity:key,origin:location,localScope,batchId:batch.id,quantity,
-      personSeconds:process?process.seconds:assessment.seconds,sessionCount:sessions.length,reviewedTaskLogCount:0,outputRecordCount:assessment.measured.revisions.length,
+      personSeconds:process?process.seconds:assessment.seconds,evidenceSources:{direct:(process?[process]:assessment.measurements).some(row=>row.directSeconds>0),allocated:(process?[process]:assessment.measurements).some(row=>row.allocatedSeconds>0),manual:(process?[process]:assessment.measurements).some(row=>row.manualAdditionalSeconds>0)},sessionCount:sessions.length,reviewedTaskLogCount:0,outputRecordCount:assessment.measured.revisions.length,
       completedDate:centralDay(new Date(progress.confirmed.completedAt)),evidenceRevision:assessment.evidenceRevision};
   }
   const snapshot = history?.[0];
@@ -256,6 +261,7 @@ function aggregateCompletedBatches(samples, calculatedAt = new Date().toISOStrin
   const dates = eligible.map(sample=>sample.completedDate).sort();
   const sample = { batchCount: ids.size, quantity, personSeconds, sessionCount, reviewedTaskLogCount,
     outputRecordCount, first: dates[0], last: dates.at(-1) };
+  if(eligible.some(row=>row.evidenceSources))for(const source of ['direct','allocated','manual'])sample[source+'BatchCount']=eligible.filter(row=>row.evidenceSources?.[source]).length;
   const value = personSeconds/(first.identity.basis === 'per-batch' ? ids.size : quantity);
   if (!positive(value)) throw new Error('Completed-batch rate exceeds the supported range.');
   return { source: SOURCE.completed, origin: first.origin, identity: first.identity,
@@ -282,8 +288,9 @@ function createCompletedBatchAverages({ allSql, outstanding, evidence, clock = (
         continue;
       }
       if (detail.batch.itemId !== localItemId) { results.push(reject('unmatched_local_product')); continue; }
-      const sessions = await allSql('SELECT * FROM production_labor_sessions WHERE batch_id=? ORDER BY id',[batchId]);
-      const overlaps = await allSql(`SELECT 1 FROM production_labor_sessions s JOIN production_labor_sessions other
+      const sessionTable=detail.laborAllocation?'production_labor_effective_sessions':'production_labor_sessions';
+      const sessions = await allSql('SELECT * FROM '+sessionTable+' WHERE batch_id=? ORDER BY id',[batchId]);
+      const overlaps = await allSql(`SELECT 1 FROM ${sessionTable} s JOIN production_labor_sessions other
         ON s.employee_id=other.employee_id AND s.id<>other.id
         AND julianday(other.started_at)<julianday(s.finished_at)
         AND (other.finished_at IS NULL OR julianday(other.finished_at)>julianday(s.started_at))

@@ -33,11 +33,13 @@ window.ProductionRateReview=(()=>{
         const card=el('article',null,'requirements-card'),proposal=row.proposal,remote=proposal?.proposed;
         card.append(el('h4',[row.product,row.requirement,row.task&&row.task!==row.requirement?row.task:null].filter(Boolean).join(' · ')),
           el('p',row.identity.basis+' · '+row.identity.unit),el('p','Effective average: '+describe(row.effective)));
+        if(row.effective?.sample){const sample=row.effective.sample;card.append(el('p','Verified batches '+number(sample.batchCount)+' · Direct '+(sample.directBatchCount??'Unknown')+' · Allocated '+(sample.allocatedBatchCount??'Unknown')+' · Manual '+(sample.manualBatchCount??'Unknown')));}
         if(row.accepted)card.append(el('p','Original local average: '+describe(row.original)),button(row.original?.source==='local_manual'?'Restore Local Manual Average':'Release Approved Replacement',()=>decide(row,'restore')));
         if(remote&&data.enabled){
           const delta=remote.value-proposal.current.value;
           card.append(el('p','Current: '+describe(proposal.current)),el('p','Proposed: '+describe(remote)),
             el('p','Completed batches: '+number(remote.sample.batchCount)+' · Measured quantity: '+number(remote.sample.quantity)),
+            el('p','Evidence batches · Direct '+(remote.sample.directBatchCount??'Unknown')+' · Allocated '+(remote.sample.allocatedBatchCount??'Unknown')+' · Manual '+(remote.sample.manualBatchCount??'Unknown')),
             el('p','Sample dates: '+remote.sample.first+' to '+remote.sample.last+' · Calculated '+remote.calculatedAt),
             el('p','Difference: '+number(delta)+' seconds ('+number(delta/proposal.current.value*100)+'%)'));
           if(proposal.deferred)card.append(el('p','Deferred for later review'));

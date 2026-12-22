@@ -94,10 +94,11 @@ function checkedRate(rate,origin) {
   const identity=rateIdentity(rate?.identity);
   if(!identity||rate.origin!==origin||rate.originSource!=null||!instant(rate.calculatedAt)||!hex(rate.evidenceRevision))throw fail('Invalid aggregate rate.',502);
   const raw=rate.sample;
-  const sample=raw?Object.fromEntries(['batchCount','quantity','personSeconds','first','last','sessionCount','reviewedTaskLogCount','outputRecordCount']
+  const sample=raw?Object.fromEntries(['batchCount','quantity','personSeconds','first','last','sessionCount','reviewedTaskLogCount','outputRecordCount','directBatchCount','allocatedBatchCount','manualBatchCount']
     .filter(key=>raw[key]!=null).map(key=>[key,raw[key]])):null;
   if(sample&&Object.entries(sample).some(([key,value])=>['first','last'].includes(key)?
     !string(value,10)||!/^\d{4}-\d{2}-\d{2}$/.test(value):typeof value!=='number'||!Number.isFinite(value)||value<0))throw fail('Invalid aggregate sample.',502);
+  if(sample&&['directBatchCount','allocatedBatchCount','manualBatchCount'].some(key=>sample[key]!=null&&(!Number.isSafeInteger(sample[key])||sample[key]>sample.batchCount)))throw fail('Invalid aggregate evidence counts.',502);
   const result={source:rate.source,origin,identity,value:rate.value,sample,calculatedAt:rate.calculatedAt,evidenceRevision:rate.evidenceRevision};
   if(!eligibleOrigin(result,origin,identity))throw fail('Aggregate has ineligible origin or evidence.',502);
   return result;

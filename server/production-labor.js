@@ -91,6 +91,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
       details TEXT NOT NULL DEFAULT '{}'
     )`);
     await runSql('CREATE INDEX IF NOT EXISTS production_activity_session ON production_activity_events(session_id, id)');
+    await require('./production-labor-allocation').initialize(runSql);
   }
   const active = (employee, tx) => getSql(`SELECT * FROM production_labor_sessions WHERE employee_id = ? AND ${open}`, [employee], tx);
   const byId = (id, tx) => getSql('SELECT * FROM production_labor_sessions WHERE id = ?', [id], tx);
@@ -232,10 +233,10 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     return result;
   }
 
-  async function phaseLabor(session, from, to) {
+  async function phaseLabor(session, from, to, tx) {
     const changes = await allSql(`SELECT effective_at,details FROM production_activity_events
-      WHERE session_id = ? AND action = 'phase' ORDER BY id`, [session.id]);
-    const breaks = await pauses(session);
+      WHERE session_id = ? AND action = 'phase' ORDER BY id`, [session.id],tx);
+    const breaks = await pauses(session,tx);
     const totals = { cooking: 0, processing: 0, packaging: 0, unclassified: 0 };
     let phase = changes.length ? JSON.parse(changes[0].details).from : session.phase;
     let cursor = session.started_at;
@@ -420,7 +421,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
   }
 
   async function batchPhaseActual(batchId) {
-    const sessions=await allSql(`SELECT * FROM production_labor_sessions WHERE batch_id=? AND
+    const sessions=await allSql(`SELECT * FROM production_labor_effective_sessions WHERE batch_id=? AND
       status='finished' AND review_status<>'pending'`,[batchId]);
     const totals={};
     for(const session of sessions) {
@@ -440,7 +441,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     const result = new Map();
     for (let index = 0; index < batchIds.length; index += 200) {
       const ids = batchIds.slice(index,index+200);
-      const rows = await allSql(`SELECT batch_id, ${batchActualColumns} FROM production_labor_sessions
+      const rows = await allSql(`SELECT batch_id, ${batchActualColumns} FROM production_labor_effective_sessions
         WHERE batch_id IN (${ids.map(()=>'?').join(',')}) GROUP BY batch_id`,[clock().toISOString(),...ids]);
       for (const row of rows) result.set(row.batch_id,row);
     }
@@ -448,7 +449,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     const unlinked=new Map();
     for(let index=0;index<products.length;index+=200) {
       const ids=products.slice(index,index+200);
-      const counts=await allSql(`SELECT item_id,COUNT(*) AS count FROM production_labor_sessions WHERE batch_id IS NULL
+      const counts=await allSql(`SELECT item_id,COUNT(*) AS count FROM production_labor_effective_sessions WHERE batch_id IS NULL
         AND item_id IN (${ids.map(()=>'?').join(',')}) GROUP BY item_id`,ids);
       for(const row of counts)unlinked.set(row.item_id,row.count);
     }
@@ -457,11 +458,11 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
   }
   async function batchActual(batchId, itemId) {
     const [totals,unlinked] = await Promise.all([batchActuals([batchId]),
-      getSql('SELECT COUNT(*) AS count FROM production_labor_sessions WHERE batch_id IS NULL AND item_id = ?',[itemId])]);
+      getSql('SELECT COUNT(*) AS count FROM production_labor_effective_sessions WHERE batch_id IS NULL AND item_id = ?',[itemId])]);
     return { finalized:null,provisional:null,open:0,pending:0,...totals.get(batchId),unlinked:unlinked.count };
   }
 
-  return { initialize, register, transition, report, operationsActivity, correct, choices, pauses, batchActual, batchActuals, batchPhaseActual };
+  return { initialize, register, transition, report, operationsActivity, correct, choices, pauses, batchActual, batchActuals, batchPhaseActual,sessionPhaseActual:(session,tx)=>phaseLabor(session,session.started_at,session.finished_at,tx) };
 };
 
 module.exports.centralMidnight = centralMidnight;

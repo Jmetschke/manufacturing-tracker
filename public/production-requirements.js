@@ -564,7 +564,7 @@ window.ProductionRequirements = (() => {
         card.dataset.estimateStatus=status;state.dataset.estimateStatus=status;state.textContent=labels[status];
         source.textContent='Source · '+(excluded?'—':seconds==null?'Unavailable':pending?'Manual estimate · unsaved':rateLabels[provenance?.source]||provenance?.label||req.approval?.name||'Approved estimate');
         sampleInfo.textContent=seconds!=null&&!pending&&provenance?.origin?
-          [provenance.origin,provenance.sample?.batchCount!=null?number(provenance.sample.batchCount)+' verified batches':null].filter(Boolean).join(' · '):'';
+          [provenance.origin,provenance.sample?.batchCount!=null?number(provenance.sample.batchCount)+' verified batches'+(provenance.sample.allocatedBatchCount!=null?' · '+provenance.sample.allocatedBatchCount+' allocated · '+provenance.sample.directBatchCount+' directly measured · '+provenance.sample.manualBatchCount+' manual evidence':''):null].filter(Boolean).join(' · '):'';
         valueLabel.textContent=excluded?'Process excluded':partial?'Known labor per standard batch':'Estimated labor per standard batch';
         value.textContent=excluded?'—':laborDuration(seconds);
         decimal.textContent=seconds==null?'':hoursLabel(seconds);

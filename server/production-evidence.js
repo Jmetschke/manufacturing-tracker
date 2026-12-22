@@ -350,26 +350,26 @@ module.exports = function productionEvidence({ runSql, allSql, getSql, withTrans
     return { entries, taskTotals: [...taskTotals], workdays: [...workdays], standalone };
   }
 
-  function batchLogRows(batchId) {
+  function batchLogRows(batchId,tx) {
     return allSql(logSelect + ` WHERE l.end_time IS NOT NULL AND EXISTS (
       SELECT 1 FROM production_labor_sessions s WHERE s.batch_id = ? AND s.employee_id = p.employee_id
         AND s.status = 'finished' AND s.review_status <> 'pending'
         AND julianday(s.started_at) < julianday(l.end_time) AND julianday(s.finished_at) > julianday(l.start_time)
-    )`,[batchId]);
+    )`,[batchId],tx);
   }
 
   // Completed-batch measurements require current, explicit attribution review.
   // Keep the existing automatic attribution policy for historical reporting.
-  async function reviewedBatchAttributions(batchId) {
+  async function reviewedBatchAttributions(batchId, tx, includeAutomatic=false) {
     const entries = [];
-    for (const row of await batchLogRows(batchId)) {
-      const entry = await inspectLink(row);
+    for (const row of await batchLogRows(batchId,tx)) {
+      const entry = await inspectLink(row,tx);
       const decision = entry.reviews[0];
       if (decision?.decision === 'exclude' && decision.snapshot === entry.snapshot && entry.status === 'excluded') continue;
       const reviewed = decision?.decision === 'confirm' && decision.snapshot === entry.snapshot &&
         entry.status === 'attributed';
       entries.push({ logId: row.log_id, taskId: row.task_id, reviewed, reviewId: reviewed ? decision.id : null,
-        allocations: reviewed ? entry.allocations.filter(allocation => allocation.batch_id === batchId) : [] });
+        allocations: reviewed||includeAutomatic&&entry.status==='attributed'&&!decision ? entry.allocations.filter(allocation => allocation.batch_id === batchId) : [] });
     }
     return entries;
   }

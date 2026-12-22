@@ -26,6 +26,7 @@ function measures(line, allocations, today) {
 
 module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,capacity,snapshots,
   evidence,labor,requirements:profiles,requireAdmin,rescheduleGuard=async()=>{},scheduleHistory=async()=>new Map(),setChecklist,readChecklistRevision,confirmations,saveConfirmation,location,clock=()=>new Date()}) {
+  const laborAllocation=require('./production-labor-allocation').create({allSql,runSql,withTransaction,labor,evidence,clock});
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_work_reviews (
       id TEXT PRIMARY KEY,batch_id TEXT NOT NULL,requirement_id TEXT NOT NULL,
@@ -389,9 +390,10 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       progress:calculateManufacturingProgress({batch,snapshots:history.snapshots,actual,output,attribution,reviewedQuantities:linkedQuantities(batch,grouped.get(id)),schedule,today:centralDay(clock())}),
       reviews:(await allSql('SELECT * FROM production_work_reviews WHERE batch_id=? ORDER BY recorded_at DESC,revision DESC LIMIT 100',[id])).map(row=>({requirementId:row.requirement_id,...review(row)}))};
     if(batch.processPlan){
+      result.laborAllocation=await laborAllocation.model(result);
       result.measurementProfile=await profiles.find(batch.profileVersionId).catch(()=>null);
-      const sessions=await allSql('SELECT * FROM production_labor_sessions WHERE batch_id=? ORDER BY id',[id]);
-      const overlaps=await allSql(`SELECT 1 FROM production_labor_sessions s JOIN production_labor_sessions other
+      const sessions=await allSql('SELECT * FROM production_labor_effective_sessions WHERE batch_id=? ORDER BY id',[id]);
+      const overlaps=await allSql(`SELECT 1 FROM production_labor_effective_sessions s JOIN production_labor_sessions other
         ON s.employee_id=other.employee_id AND s.id<>other.id AND julianday(other.started_at)<julianday(s.finished_at)
         AND (other.finished_at IS NULL OR julianday(other.finished_at)>julianday(s.started_at)) WHERE s.batch_id=? LIMIT 1`,[id]);
       result.measurementEligibility=require('./production-average-measurements').standardizedEligibility(result,sessions,overlaps.length>0);
@@ -677,7 +679,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     for(const receipt of checklistConfirmations)for(const task of receipt.tasks)if(!task.identityOnly)latest.set(task.id,{receipt,task});
     const rows=standardProcesses.PROCESSES.map(process=>{
       const linked=batch.requirements.find(row=>row.review?.checklistKey===process.key);
-      return {...linked,id:linked?.id||'milestone:'+process.key,name:process.name,processKey:process.key,
+      return {...linked,id:linked?.id||'milestone:'+process.key,name:process.name,phase:linked?.phase??process.phase,processKey:process.key,
         measurementScope:linked?.measurementScope||'legacy:'+process.key,status:owner.batch.checklist?.[process.key]?'completed':'ready'};
     });
     const taskCounts=new Map();
@@ -702,8 +704,12 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     }
     if(batch.permanent&&!detail.actual&&detail.output?.batch?.item_id)detail.actual=await labor.batchActual(id,detail.output.batch.item_id).catch(()=>null);
     const legacyOutput=checklistConfirmations.filter(receipt=>receipt.legacyOutput).at(-1)?.legacyOutput??null;
-    return {...detail,batch:{...batch,requirements:rows},calendarRevision,checklistConfirmations,legacyOutput,legacyOutputAllowed,
+    const matchingProducts=batch.itemId?[]:await allSql("SELECT id FROM items WHERE name=? COLLATE NOCASE",[batch.name]);
+    const model={...detail,batch:{...batch,itemId:batch.itemId??detail.output?.batch?.item_id??(matchingProducts.length===1?matchingProducts[0].id:null),requirements:rows},calendarRevision,checklistConfirmations,legacyOutput,legacyOutputAllowed,
       legacyLocator:batch.permanent?null:{batchType:owner.type,batchIndex:owner.index,item:owner.name}};
+    model.laborAllocation=await laborAllocation.model(model);
+    if(!model.actual&&model.batch.itemId&&batch.permanent)model.actual=await labor.batchActual(batch.id,model.batch.itemId);
+    return model;
   }
 
   async function reconcileCompletion(id,body){
@@ -726,7 +732,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       throw fail('Reload the current batch before editing.',409);
     }
     if(batch.permanent)await rescheduleGuard(id);
-    const sessions=await allSql('SELECT * FROM production_labor_sessions WHERE batch_id=? ORDER BY id',[id]);
+    const sessions=await allSql('SELECT * FROM production_labor_effective_sessions WHERE batch_id=? ORDER BY id',[id]);
     const sessionFingerprint=digest(sessions);
     const current=new Map();
     for(const receipt of detail.checklistConfirmations)for(const entry of receipt.laborEntries||[])current.set(entry.id,entry);
@@ -750,7 +756,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       if((prior||entry.hours===0||entry.mode==='correction')&&!text(body.reason,1000))throw fail('Enter a reason for corrections or explicit zero.');
       if(entry.mode==='correction'&&!prior)throw fail('There is no prior administrative entry to correct.');
       const observed=detail.progress.requirements.find(row=>row.id===line.id);
-      const attributed=observed?.attributedSeconds??observed?.phaseSeconds??null;
+      const allocated=detail.laborAllocation?.rows.find(row=>row.id===line.id);
+      const attributed=allocated?(allocated.directMs+allocated.allocatedMs)/1000:observed?.attributedSeconds??observed?.phaseSeconds??null;
       const baseline=prior&&prior.scope===line.measurementScope&&prior.sessionFingerprint===sessionFingerprint?prior.seconds:!prior?attributed:null;
       if(entry.mode==='additional'&&baseline==null)throw fail('Confirm an inclusive total before adding unrecorded labor.');
       const seconds=entry.hours*3600+(entry.mode==='additional'?baseline:0);
@@ -981,6 +988,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       if(!batch.processPlan){
         if(!batch.checklist.total||batch.checklist.checked!==batch.checklist.total||(batch.legacyManaged&&!batch.legacyDone))continue;
         let reason='legacy_scope_requires_review';
+        const allocation=batch.permanent?(await administrativeCompletion(batch.id)).laborAllocation:null;
         if(batch.permanent&&batch.snapshotId&&batch.itemId){
           const detail=await details(batch.id,{skipPreview:true});
           const snapshot=detail.history[0],scope=require('./production-average-measurements').batchMeasurementScope(snapshot);
@@ -988,18 +996,18 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
             const result=await completedAverages({location,identity:{
               productKey:'local-product-'+batch.itemId,taskKey:null,processScope:scope,basis:'per-batch',unit:detail.output.basis,batchSize:{quantity:Number(batch.quantity),unit:detail.output.basis}},
               localItemId:batch.itemId,localScope:scope,batchIds:[batch.id]});
-            if(result.rate)continue;
+            if(result.rate&&!(allocation?.remainingMs>0))continue;
             reason=result.excluded[0]||reason;
           }
         }
-        results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:batch.cookDate,quantity:batch.quantity,legacy:true,eligible:false,reasons:[reason],measurements:[]});
+        results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:batch.cookDate,quantity:batch.quantity,legacy:true,eligible:false,reasons:[reason,...(allocation?.remainingMs>0?['unassigned_recorded_labor']:[])],unassignedHours:allocation?allocation.remainingMs/3600000:null,measurements:[]});
         continue;
       }
       if(!batch.permanent||!batch.requirements.filter(row=>row.processKey).every(row=>row.status==='completed'))continue;
       const detail=await details(batch.id,{skipPreview:true});
       if(detail.progress.classification!=='completed')continue;
       const eligibility=detail.measurementEligibility;
-      if(!eligibility.eligible)results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:detail.progress.confirmed?.completedAt||batch.cookDate,quantity:batch.quantity,remaining:detail.progress.remaining,...eligibility});
+      if(!eligibility.eligible)results.push({id:batch.id,itemId:batch.itemId,name:batch.name,date:detail.progress.confirmed?.completedAt||batch.cookDate,quantity:batch.quantity,remaining:detail.progress.remaining,unassignedHours:detail.laborAllocation?.remainingMs/3600000,...eligibility});
     }
     return results;
   }
@@ -1035,6 +1043,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       return {...data,future:selections};
     }));
     app.get(root+'/batches/:id/admin-completion',wrap(true,req=>administrativeCompletion(req.params.id)));
+    app.post(root+'/batches/:id/labor-allocation',wrap(true,async req=>{const detail=await administrativeCompletion(req.params.id);await rescheduleGuard(req.params.id);await laborAllocation.save(detail,req.body||{});return administrativeCompletion(req.params.id);}));
     app.post(root+'/batches/:id/reconcile-completion',wrap(true,req=>reconcileCompletion(req.params.id,req.body||{})));
     app.post(root+'/batches/:id/review',wrap(true,req=>saveReview(req.params.id,req.body || {})));
     app.post(root+'/allocations/preview',wrap(true,req=>allocationPreview(req.body || {})));

@@ -613,6 +613,13 @@
       border-left: 3px solid #2364aa;
       padding: 5px 6px;
     }
+    .admin-batch-entry {min-width:0}
+    .calendar-quick-completion {padding:4px 6px;background:#f1f6fb;min-width:0;font-size:.85rem;overflow-wrap:anywhere}
+    .calendar-quick-task {display:grid;gap:3px;padding:5px 0;border-bottom:1px solid #ccd8e2}
+    .calendar-quick-task input[type=number],.calendar-quick-completion input[type=text] {width:100%;min-width:0;box-sizing:border-box}
+    @media print {.calendar-quick-completion {display:none!important}}
+    .labor-allocation-table {width:100%;table-layout:fixed}
+    .labor-allocation-table input {width:100%;min-width:0;box-sizing:border-box}
     .admin-calendar-deliveries {
       display: grid;
       gap: 4px;

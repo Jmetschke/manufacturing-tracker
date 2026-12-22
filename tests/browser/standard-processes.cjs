@@ -127,7 +127,51 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core'
   const request={versionId:profile.id,mappings:{},token:preview.token,confirmed:true,reviewer:'Synthetic Reviewer',reason:'Individual transition',requestId:randomUUID()};
   assert.equal((await api(transition+'/apply',request)).profileVersionId,profile.id);assert.equal((await api(transition+'/apply',request)).profileVersionId,profile.id);
   const receipts=await api(transition+'/history');assert.equal(receipts.length,1);assert.equal(receipts[0].requestId,request.requestId);
-  const adminPage=await admin.newPage();await adminPage.goto('/admin.html#section=productionRequirements');await adminPage.waitForLoadState('networkidle');await adminPage.locator('#productionRequirementsPanel').getByText('Production Requirements',{exact:true}).waitFor();
+  let adminPage=await admin.newPage();await adminPage.goto('/admin.html#section=productionRequirements');await adminPage.waitForLoadState('networkidle');await adminPage.locator('#productionRequirementsPanel').getByText('Production Requirements',{exact:true}).waitFor();
+  // Independent fixture batch tests calendar quick completion and allocation without changing earlier measurements.
+  const [allocationDay]=await api('/schedule?from='+today+'&to='+today);
+  const allocationPayload=JSON.parse(allocationDay.tasks);allocationPayload.batchHijnx.push({item:item.name,units:'250',_newBatch:true});
+  const allocationSaved=await api('/admin/schedule/'+today,{tasks:JSON.stringify(allocationPayload),base_revision:allocationDay.revision},'PUT');
+  const allocationBatch=JSON.parse(allocationSaved.tasks).batchHijnx.at(-1),allocationRoot='/admin/outstanding-production/batches/'+allocationBatch.batch_id;
+  // Seed only the disposable fixture while its server is stopped. This also
+  // verifies allocation calculations after a legacy split-store restart.
+  await admin.close();await worker.close();
+  const stopped=once(fixture.child,'exit');fixture.child.kill();await stopped;
+  const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(fixture.primary);
+  try{
+    const insert=db.prepare("INSERT INTO production_labor_sessions(id,employee_id,employee_name,item_id,item_name,batch_id,phase,started_at,finished_at,active_ms,status,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?, 'finished','timer',?,?)");
+    for(const [phase,start,end,ms] of [['cooking','12:00','13:00',3600000],[null,'13:00','15:00',7200000]])insert.run(randomUUID(),person.id,person.name,item.id,item.name,allocationBatch.batch_id,phase,'2026-01-01T'+start+':00.000Z','2026-01-01T'+end+':00.000Z',ms,'2026-01-01','2026-01-01');
+  }finally{db.close();}
+  fixture=await startFixture(dir,location,mode,{permanent:true,restart:true});
+  admin=await browser.newContext({baseURL:fixture.baseURL,viewport:{width:390,height:850}});worker=await browser.newContext({baseURL:fixture.baseURL});
+  assert.ok((await admin.request.post('/access',{data:{code:'synthetic-stage1-admin'}})).ok());assert.ok((await worker.request.post('/access',{data:{code:'synthetic-stage1-employee'}})).ok());
+  adminPage=await admin.newPage();
+  await adminPage.goto('/admin.html#section=calendar');await adminPage.waitForLoadState('networkidle');
+  const quick=adminPage.locator('.calendar-quick-completion[data-batch-id="'+allocationBatch.batch_id+'"]');
+  await quick.locator('summary').first().click();await quick.getByLabel('Cooking complete',{exact:true}).check();
+  const final=quick.locator('.calendar-quick-task').filter({has:adminPage.getByLabel('Final Count in METRC complete',{exact:true})});
+  await final.getByLabel('Combined person-hours').fill('0.25');
+  await quick.getByLabel('Confirm combined employee person-hours, counted once across processes').check();
+  const quickSaved=adminPage.waitForResponse(response=>response.url().endsWith(allocationRoot+'/reconcile-completion')&&response.request().method()==='POST');
+  await quick.getByRole('button',{name:'Save completion and labor'}).click();assert.ok((await quickSaved).ok());
+  let allocationDetail=await api(allocationRoot+'/admin-completion');
+  assert.equal(allocationDetail.batch.requirements.find(row=>row.processKey==='cooking').status,'completed');
+  assert.equal(allocationDetail.batch.requirements.find(row=>row.processKey==='finalCountEnteredMetrc').status,'ready');
+  assert.equal(allocationDetail.laborAllocation.directMs,3600000);assert.equal(allocationDetail.laborAllocation.remainingMs,7200000);
+  const packagingId=allocationDetail.batch.requirements.find(row=>row.processKey==='packaging').id;
+  const allocationBody={requestId:randomUUID(),token:allocationDetail.laborAllocation.token,reason:'Reviewed batch labor',sources:[],entries:[{id:packagingId,ms:3600000}]};
+  allocationDetail=await api(allocationRoot+'/labor-allocation',allocationBody);assert.equal(allocationDetail.laborAllocation.remainingMs,3600000);
+  await api(allocationRoot+'/labor-allocation',allocationBody);
+  allocationDetail=await api(allocationRoot+'/labor-allocation',{...allocationBody,requestId:randomUUID(),token:allocationDetail.laborAllocation.token,entries:[{id:packagingId,ms:7200000}]});
+  assert.equal(allocationDetail.laborAllocation.remainingMs,0);
+  await api(allocationRoot+'/reconcile-completion',{requestId:randomUUID(),calendarRevision:allocationDetail.calendarRevision,metrcConfirmed:true,entries:allocationDetail.batch.requirements.map(row=>({id:row.id,completed:true,mode:'total',hours:null}))});
+  await api('/admin/production-output/'+allocationBatch.batch_id,{request_id:randomUUID(),kind:'plan',planned:250,basis:'piece',reason:'Synthetic output basis'});
+  await api('/admin/production-output/'+allocationBatch.batch_id,{request_id:randomUUID(),kind:'accepted',quantity:250,basis:'piece'});
+  allocationDetail=await api(allocationRoot+'/admin-completion');assert.equal(allocationDetail.measurementEligibility.eligible,true,JSON.stringify(allocationDetail.measurementEligibility.reasons));
+  assert.equal(allocationDetail.measurementEligibility.seconds,11700);
+  await api(allocationRoot+'/labor-allocation',{...allocationBody,requestId:randomUUID(),token:allocationDetail.laborAllocation.token,entries:[{id:packagingId,ms:1800000}]});
+  assert.ok((await api('/admin/incomplete-data-batches')).some(row=>row.id===allocationBatch.batch_id&&row.unassignedHours===1.5));
+  console.log(location+' '+mode+' calendar quick completion, independent missing labor entry, partial/full/reversed allocations and measurement eligibility passed');
   await admin.close();await worker.close();console.log(location+' '+mode+' standardized generation, N/A, employee receipt without forecast, forecast preservation and individual transition passed');
  }catch(error){console.error(fixture.getLog());throw error;}finally{const exited=once(fixture.child,'exit');fixture.child.kill();await exited;await rm(dir,{recursive:true,force:true});}
 }}finally{await browser.close();}})().catch(error=>{console.error(error);process.exitCode=1;});
