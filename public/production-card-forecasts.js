@@ -56,7 +56,7 @@ window.ProductionCardForecasts = (() => {
   };
   function summary(card) {
     if (!card || card.conflict || !card.itemId) return 'Batch or product mapping unresolved';
-    if (card.stale) return 'Scheduled quantity or product changed · Saved forecast needs review';
+    if (card.stale) return card.legacyTimingRetired?'Legacy timing retired · Saved forecast needs review':'Saved forecast needs review';
     if (!card.estimate) return card.profileAvailable ? 'Forecast not yet created' : 'No published production profile';
     const forecast = card.estimate;
     return (forecast.totalLaborSeconds == null ? 'Incomplete · Known ' + hours(forecast.knownLaborSeconds) + ' · Unknown labor' :
@@ -272,12 +272,12 @@ window.ProductionCardForecasts = (() => {
       if (!data.batch) { body.append(node('p','Batch or product mapping unresolved')); return; }
       const latest = data.snapshots[0];
       const current = data.batch;
-      const card = { itemId:current.itemId,estimate:latest?.estimate, stale:latest?.reviewNeeded,profileAvailable:data.versions.length > 0 };
+      const card = { itemId:current.itemId,estimate:latest?.estimate, stale:latest?.reviewNeeded,legacyTimingRetired:latest?.legacyTimingRetired,profileAvailable:data.versions.length > 0 };
       const paneLabel = summary(card);
       pane.querySelector('summary').textContent = 'Labor Forecast · ' + paneLabel;
       body.append(node('p','Scheduled quantity · ' + number(current.quantity) + ' · ' + current.date));
       if (!latest && !data.versions.length) body.append(node('p','No published production profile'));
-      if (latest?.reviewNeeded) body.append(node('p','Scheduled quantity or product changed. The saved forecast is retained for comparison.'));
+      if (latest?.reviewNeeded) body.append(node('p',latest.legacyTimingRetired?'Legacy historical timing is retired from standardized planning. The saved forecast is retained for comparison; create a revised forecast.':'Scheduled quantity or product changed. The saved forecast is retained for comparison.'));
       if (data.currentPreview) {
         const preview = disclosure('Current unsaved preview · Profile v' + data.currentPreview.version);
         preview.append(estimateView(data.currentPreview,current.itemId,current));

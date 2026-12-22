@@ -2612,6 +2612,7 @@ const adminPanels = {
   activeSkus: "activeSkusPanel",
   deliveryAssignments: "deliveryAssignmentsPanel",
   productionRequirements: "productionRequirementsPanel",
+  historicalLaborCalculator: "historicalLaborCalculatorPanel",
   productionReadiness: "productionReadinessPanel",
   itemTasks: "itemTaskManagementPanel",
   employeeDirectory: "employeeDirectoryPanel",
@@ -7216,6 +7217,7 @@ async function loadActiveAdminTabData(context, { refresh = false } = {}) {
     case "activeSkus": return CurrentPackages.load();
     case "deliveryAssignments": return DeliveryAssignments.load();
     case "productionRequirements": return ProductionRequirements.open(context?.itemId, context?.taskId);
+    case "historicalLaborCalculator": return HistoricalLaborCalculator.open();
     case "productionReadiness": return refresh ? ProductionReadiness.load() : ProductionReadiness.open();
     case "itemTasks": return loadItemTaskManagement();
     case "employeeDirectory": return loadEmployeeChoices();

@@ -1,6 +1,6 @@
 const {randomUUID}=require('node:crypto');
 const {uuid}=require('./production-identity');
-const {fail,text}=require('./production-requirement-config');
+const {fail,text,retiredStandardRate}=require('./production-requirement-config');
 const {fingerprint}=require('./production-rate-catalog');
 const {SOURCE,rateFromApproval,resolveRate,compatibleRates,rateState}=require('./production-rate-resolution');
 
@@ -52,13 +52,15 @@ function createRateReview({location,allSql,getSql,runSql,withTransaction,exchang
         basis:contract.basis,unit:contract.unit,batchSize:contract.batchSize}:null;
       const identity=pin?.evidence.effective.identity||mapping?.identity||knownMappings.find(row=>row.localKey===localKey)?.identity||localIdentity;
       if(!identity)continue;
-      const original=rateFromApproval(record.requirement.approval,identity,location);
+      const standardConfig={standardized:Boolean(record.requirement.processKey)};
+      const activeApproval=retiredStandardRate(standardConfig,record.requirement.approval)?null:record.requirement.approval;
+      const original=rateFromApproval(activeApproval,identity,location);
       // A changed shared identity cannot silently repurpose a pinned value.
       const pinned=pin;
-      const measured=!pinned&&!record.requirement.approval&&localMeasured?await localMeasured(record,identity,location,measurementCache):null;
+      const measured=!pinned&&!activeApproval&&localMeasured?await localMeasured(record,identity,location,measurementCache):null;
       const current=pinned?pinned.evidence.effective:measured||original;
       const compatibleMapping=mapping&&compatibleRates(mapping.identity,identity);
-      const remote=compatibleMapping?chooseRemote(rates,identity,mapping.measurementEligible):null;
+      const remote=compatibleMapping?chooseRemote(rates.filter(rate=>!retiredStandardRate(standardConfig,rate)),identity,mapping.measurementEligible):null;
       const result=resolveRate({location,identity,local:current,remote,confirmedMatch:Boolean(enabled&&compatibleMapping)});
       const mappingEvidence=mapping?rows.filter(row=>row.status==='confirmed').map(row=>({id:row.match_id,revision:row.revision,localRevision:row.local_revision,remoteRevision:row.remote_revision})):[];
       const mappingRevision=mapping?fingerprint(mappingEvidence):null;
@@ -120,7 +122,9 @@ function createRateReview({location,allSql,getSql,runSql,withTransaction,exchang
       const original=rateFromApproval(record.requirement.approval,identity,location);
       if(pin&&compatibleRates(pin.evidence.effective.identity,identity)&&original.source===local.source&&rateState(original)==='available'&&local.value===original.value)effective=pin.evidence.effective;
     }
-    return resolveRate({location,identity,local:effective,remote:mapping?chooseRemote(context.rates,identity,mapping.measurementEligible):null,
+    const standardConfig={standardized:Boolean(record?.requirement?.processKey)};
+    if(retiredStandardRate(standardConfig,effective))effective=null;
+    return resolveRate({location,identity,local:effective,remote:mapping?chooseRemote(context.rates.filter(rate=>!retiredStandardRate(standardConfig,rate)),identity,mapping.measurementEligible):null,
       confirmedMatch:Boolean(mapping)});
   }
   function register(app){

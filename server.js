@@ -2000,17 +2000,11 @@ const historicalMapping=require('./server/production-historical-mapping').create
   location:db.deploymentIdentity?.code,allSql,getSql,runSql,withTransaction,findProfile:(id,tx)=>productionRequirements.find(id,tx),requireAdmin:requireAdminAccessRoute
 });
 const productionRequirements = require("./server/production-requirements")({
-  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates,historicalMapping,measurementReadiness:()=>outstandingProduction.incompleteDataBatches(),
-  protectMapped:async(itemId,requirementId,tx)=>{
-    if(!db.deploymentIdentity?.code)return;
-    const {local}=await productionRateExchange.reviewContext(tx);
-    const record=local.internal.get(require('./server/production-rate-catalog').key(db.deploymentIdentity?.code,'requirement',[itemId,requirementId]));
-    if(record&&await productionRateReview.activeReplacement(record,tx))throw Object.assign(new Error('Restore the individually approved remote replacement before changing the mapped estimate.'),{status:409});
-  }
+  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates,measurementReadiness:()=>outstandingProduction.incompleteDataBatches()
 });
 productionReadiness.register(app);
 productionRequirements.register(app);
-historicalMapping.register(app);
+require('./server/historical-labor-calculator').register(app,{allSql,requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
 const productionForecastSnapshots = require("./server/production-forecast-snapshots")({
   runSql, getSql, allSql, withTransaction, labor: productionLabor, requirements: productionRequirements,
   requireAdmin: requireAdminAccessRoute

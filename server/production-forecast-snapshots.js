@@ -1,8 +1,15 @@
 const { randomUUID, createHash } = require('node:crypto');
 const { uuid } = require('./production-identity');
-const { fail, text } = require('./production-requirement-config');
+const { fail, text, retiredStandardRate } = require('./production-requirement-config');
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function usesRetiredStandardLabor(snapshot){
+  const rows=snapshot?.estimate?.rows||[];
+  if(!snapshot?.batch?.processPlan&&!rows.some(row=>row.processKey))return false;
+  const config={standardized:true};
+  return rows.some(row=>retiredStandardRate(config,row.approvedRate)||retiredStandardRate(config,row.rateProvenance)||
+    retiredStandardRate(config,{source:row.rateProvenance?.originSource})||Boolean(row.mappedContributions?.length));
+}
 function batchInput(batch) {
   const raw = String(batch.units ?? '').trim();
   const parsed = Number(raw);
@@ -52,7 +59,8 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     const rows = await allSql('SELECT * FROM production_forecast_snapshots WHERE batch_id = ? ORDER BY revision DESC',[id]);
     return { batch: current, snapshots: rows.map(row => {
       const entry = snapshot(row);
-      return { ...entry, reviewNeeded: !current || entry.batch.state !== current.state };
+      const legacyTimingRetired=usesRetiredStandardLabor(entry);
+      return { ...entry, legacyTimingRetired,reviewNeeded: legacyTimingRetired||!current || entry.batch.state !== current.state };
     }) };
   }
 
@@ -77,7 +85,8 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
         (${group.map(()=>'?').join(',')}) ORDER BY batch_id,revision DESC`,group.map(batch=>batch.id));
       for(const row of rows) {
         const record=snapshot(row);
-        record.reviewNeeded=!states.get(row.batch_id)||states.get(row.batch_id)!==record.batch.state;
+        record.legacyTimingRetired=usesRetiredStandardLabor(record);
+        record.reviewNeeded=record.legacyTimingRetired||!states.get(row.batch_id)||states.get(row.batch_id)!==record.batch.state;
         if(!result.has(row.batch_id))result.set(row.batch_id,[]);
         result.get(row.batch_id).push(record);
       }
@@ -150,3 +159,4 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
   return { initialize, register, batchById, batches, history, progressHistory, latestFor, save };
 };
 module.exports.batchInput = batchInput;
+module.exports.usesRetiredStandardLabor=usesRetiredStandardLabor;

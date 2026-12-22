@@ -5,6 +5,10 @@ const conversions = ['unit', 'ratio', 'group', 'fixed', 'weight'];
 const roundingRules = ['exact', 'up', 'down', 'nearest'];
 const laborMethods = ['quantity', 'fixed-batch', 'fixed-occurrence', 'setup-plus-quantity', 'manual'];
 const variable = method => ['quantity', 'setup-plus-quantity'].includes(method);
+// Archived legacy timing approvals remain stored, but cannot drive a new
+// standardized production estimate. Cross-location measured/manual rates stay eligible.
+const legacyLaborSources=new Set(['mapped','exact','family','task-wide','imported','mapped_historical_estimate','local_historical_task','imported_ghost']);
+const retiredStandardRate=(profile,approval)=>profile?.standardized===true&&Boolean(approval&&legacyLaborSources.has(approval.source));
 const pieceBasis = Object.freeze({ unit: 'piece', confirmed: true });
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -197,11 +201,12 @@ function review(version, forPublish = false) {
         gap(outputIssues.join(' ') || 'Confirm how finished output and packaging materials are calculated.');
       }
     }
-    if (req.approval) approved++;
+    if (req.approval&&!retiredStandardRate(config,req.approval)) approved++;
     else {
       missingRates++;
-      gap('Approved labor rate unavailable.');
-      if (req.rateState !== 'unresolved' || !req.unresolvedReason) add('Approve a rate or explicitly document why it remains unresolved.');
+      const retired=retiredStandardRate(config,req.approval);
+      gap(retired?'Legacy timing estimate retired; enter manual labor or use verified standardized measurements.':'Approved labor rate unavailable.');
+      if (!retired&&(req.rateState !== 'unresolved' || !req.unresolvedReason)) add('Approve a rate or explicitly document why it remains unresolved.');
     }
   }
   if (!config.batchBasis.confirmed) missingBases++;
@@ -212,5 +217,5 @@ function review(version, forPublish = false) {
 }
 
 module.exports = { bases, phases, conversions, roundingRules, laborMethods, variable, fail, text, amount, date, id,basis,conversion,
-  profile, normalizeRequirement, bindConversion, calculated, rateFingerprint, validatePieceLabor, pieceBasis,
+  profile, normalizeRequirement, bindConversion, calculated, rateFingerprint, validatePieceLabor, pieceBasis,retiredStandardRate,
   preview: (...args) => require('./production-forecast').estimateRequirement(...args), review };

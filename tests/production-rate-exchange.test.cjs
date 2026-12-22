@@ -331,7 +331,7 @@ function standardize(data,req){
   return {config,requirements,plan,batchId};
 }
 
-test('mapped historical estimates offer individual remote replacement review and preserve accepted evidence',async t=>{
+test('retired standardized historical estimates allow compatible verified remote fallback without altering original approvals',async t=>{
   const il=store('IL'),ny=store('NY'),a=await endpoint(),b=await endpoint(),clock=()=>new Date(when);
   t.after(()=>{il.db.close();ny.db.close();a.server.close();b.server.close();});
   for(const [site,data] of [['IL',il],['NY',ny]]){
@@ -344,11 +344,21 @@ test('mapped historical estimates offer individual remote replacement review and
   for(const host of [a,b])for(const kind of ['product','requirement'])await call(host,'/review',decision(await call(host,''),kind));
   assert.equal((await left.exportRates()).rates.some(row=>row.source===SOURCE.mapped),false);
   await call(a,'/refresh',{kind:'rates'});
-  let row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.mapped);assert.equal(row.effective.value,400);
-  assert.equal(row.proposal.proposed.value,300);
-  await reviewCall(a,'/decision',reviewDecision(row,'accept'));row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.acceptedRemote);
+  let row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.remoteMeasured);assert.equal(row.effective.value,300);
+  assert.equal(row.proposal,null);
+  // Recreate a previously approved measured replacement on the original mapped
+  // baseline to prove the new source policy does not revoke historical approval.
+  const acceptedId=randomUUID(),proposed={...row.effective,source:SOURCE.completed};
+  const accepted={...row.effective,source:SOURCE.acceptedRemote,originSource:SOURCE.completed,approval:{decisionId:acceptedId,approvedAt:when,evidenceRevision:row.effective.evidenceRevision}};
+  il.db.prepare('INSERT INTO production_rate_review_events VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
+    acceptedId,'IL',row.localKey,row.baseline,'historical-approved-proposal','accept','synthetic reviewer',when,randomUUID(),'archived-request',
+    JSON.stringify({identity:row.identity,original:{source:SOURCE.mapped,value:400,origin:'IL'},proposed,effective:accepted}));
+  row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.acceptedRemote);assert.equal(row.effective.value,300);
   ny.outstanding.seconds=250;await call(a,'/refresh',{kind:'rates'});row=(await reviewCall(a)).entries[0];assert.equal(row.effective.value,300);assert.equal(row.proposal.proposed.value,250);
-  await reviewCall(a,'/decision',reviewDecision(row,'restore'));row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.mapped);assert.equal(row.effective.value,400);
+  await reviewCall(a,'/decision',reviewDecision(row,'restore'));row=(await reviewCall(a)).entries[0];assert.equal(row.effective.source,SOURCE.remoteMeasured);assert.equal(row.effective.value,250);
+  assert.equal(row.original.state,'missing');
+  const stored=JSON.parse(il.db.prepare('SELECT requirements_json FROM production_profile_versions').get().requirements_json);
+  assert.equal(stored.find(req=>req.processKey==='packaging').approval.source,'mapped');
   assert.ok((await right.exportRates()).rates.some(row=>row.source===SOURCE.manual));
 });
 

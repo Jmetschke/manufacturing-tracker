@@ -1,4 +1,4 @@
-const { amount, calculated, fail, pieceBasis, validatePieceLabor, variable } = require('./production-requirement-config');
+const { amount, calculated, fail, pieceBasis, validatePieceLabor, variable, retiredStandardRate } = require('./production-requirement-config');
 const {processScope}=require('./standard-processes');
 const ENGINE_VERSION = '3';
 
@@ -79,6 +79,8 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
     values.laborQuantity = null;
     values.laborBasis = null;
     issues.push(operationalIssue);
+  } else if(retiredStandardRate(profile,approval)||retiredStandardRate(profile,{source:requirement.rateProvenance?.originSource})){
+    issues.push('Legacy historical timing is retained for reference only. Enter a manual estimate or use verified standardized labor.');
   } else if (!approval || !Number.isFinite(approval.seconds) || approval.seconds <= 0) {
     issues.push('No approved rate or fixed labor estimate.');
   } else if(approval.source==='mapped'){
@@ -109,7 +111,7 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
     fixedLaborSeconds, variableLaborSeconds:laborSeconds == null ? null : laborSeconds - fixedLaborSeconds,
     appliedConversions:{ scheduled:requirement.scheduleConversion, handled:requirement.handledConversion,
       historical:requirement.timingConversion, finished:requirement.outputConversion },
-    approvedRate: approval ? { ...approval } : null,
+    approvedRate: approval&&!retiredStandardRate(profile,approval) ? { ...approval } : null,
     ...(mappedContributions?{mappedContributions}:{}),
     ...(requirement.rateProvenance?{rateProvenance:requirement.rateProvenance}:{}),
     waitingSeconds: labor.waitingSeconds ?? null, issues: [...issues, ...values.outputIssues] };

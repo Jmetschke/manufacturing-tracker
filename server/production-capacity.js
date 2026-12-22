@@ -264,7 +264,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         const saved = await getSql('SELECT * FROM production_forecast_snapshots WHERE batch_id=? ORDER BY revision DESC LIMIT 1',[body.batchId],tx);
         if (!calendarBatch || !saved || saved.id!==body.snapshotId) throw fail('Select the latest saved forecast for the current permanent batch.',409);
         const evidence = JSON.parse(saved.snapshot_json);
-        if (evidence.batch.state!==calendarBatch.state) throw fail('Revise the stale forecast before allocating labor.',409);
+        if (evidence.batch.state!==calendarBatch.state||require('./production-forecast-snapshots').usesRetiredStandardLabor(evidence)) throw fail('Revise the stale forecast before allocating labor.',409);
         const line = evidence.estimate.rows.find(entry=>entry.id===body.requirementId);
         if (!line) throw fail('The requirement is not part of the selected forecast.');
         if (body.employeeId != null && (!positiveId(body.employeeId) || !(await roster(tx)).some(person=>person.id===body.employeeId && person.active))) {
@@ -304,8 +304,9 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     return calendar.map(batch=>{
       const candidate = byBatch.get(batch.id);
       const saved=batch.processPlan&&candidate?.profile_version_id!==batch.processPlan.profileVersionId?null:candidate;
-      return { id:batch.id,itemId:batch.item_id,name:batch.label,date:batch.date,snapshotId:saved?.id ?? null,
-        stale:Boolean(saved && (Number(batch.units || 0)!==(saved.batch.quantity ?? 0) || batch.item_id!==saved.item_id)),
+      const legacyTimingRetired=Boolean(saved&&require('./production-forecast-snapshots').usesRetiredStandardLabor(saved));
+      return { id:batch.id,itemId:batch.item_id,name:batch.label,date:batch.date,snapshotId:saved?.id ?? null,legacyTimingRetired,
+        stale:Boolean(saved && (legacyTimingRetired||Number(batch.units || 0)!==(saved.batch.quantity ?? 0) || batch.item_id!==saved.item_id)),
         estimate:saved?.estimate ?? null };
     });
   }

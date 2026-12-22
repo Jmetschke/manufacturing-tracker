@@ -62,7 +62,6 @@ window.ProductionRequirements = (() => {
 
   let activeAssignments, activeAssignmentItem, assignmentLoad=0;
   const manualEntries=new Map();
-  let mappingDirty=false;
   function renderAssignments() {
     assignmentEditor.replaceChildren(node('summary','Legacy task assignments'));
     assignmentEditor.hidden=!activeAssignments||Boolean(version?.config.standardized);
@@ -161,7 +160,7 @@ window.ProductionRequirements = (() => {
     return version?.status === 'draft' && (JSON.stringify([version.config,version.requirements]) !== original||manualEntries.size>0);
   }
   function canLeave() {
-    return (!hasEdits()&&!mappingDirty) || window.confirm('Discard unsaved profile changes?');
+    return !hasEdits() || window.confirm('Discard unsaved profile changes?');
   }
   function needSaved() {
     if (hasEdits()) throw new Error('Save the draft before previewing, approving, or publishing.');
@@ -197,7 +196,7 @@ window.ProductionRequirements = (() => {
   async function selectProduct(next, versionId, taskId) {
     const request = ++selection;
     item = next;
-    manualEntries.clear();mappingDirty=false;
+    manualEntries.clear();
     activeAssignments=null;activeAssignmentItem=null;assignmentEditor.hidden=true;
     selectedTask = taskId;
     version = null;
@@ -213,7 +212,7 @@ window.ProductionRequirements = (() => {
     const result = versionId && await api('/versions/' + versionId);
     if (request !== selection) return;
     version = result || null;
-    manualEntries.clear();mappingDirty=false;
+    manualEntries.clear();
     original = version ? JSON.stringify([version.config,version.requirements]) : null;
     const identity = node('section', null, 'requirements-card');
     const header = item.name + ' · #' + item.id + (item.brand ? ' · ' + item.brand : '');
@@ -418,6 +417,7 @@ window.ProductionRequirements = (() => {
       if(req.outputSource!=='handled')adjustRule(req,'outputConversion',req.taskBasis,req.outputBasis);
     }
   }
+  const retiredStandardEstimate=approval=>['mapped','exact','family','task-wide','imported','mapped_historical_estimate','local_historical_task','imported_ghost'].includes(approval?.source);
   function confirmRoutineReview(){
     version.config.processConfirmed=true;
     version.config.processReview||='Administrator reviewed the applicable manufacturing processes and standard batch configuration.';
@@ -427,7 +427,7 @@ window.ProductionRequirements = (() => {
       req.reviewed=true;
       req.reviewNote||='Administrator reviewed process applicability in Production Requirements.';
       if(!req.labor.method)req.labor={method:'fixed-batch',waitingSeconds:0,setupSeconds:null};
-      if(!req.approval){req.rateState='unresolved';req.unresolvedReason||='Labor estimate not yet available.';}
+      if(!req.approval||retiredStandardEstimate(req.approval)){req.rateState='unresolved';req.unresolvedReason=retiredStandardEstimate(req.approval)?'Legacy historical timing retired from standardized planning.':req.unresolvedReason||'Labor estimate not yet available.';}
       if(manualEntries.has(req.id)){
         const value=manualEntries.get(req.id);
         if(value===null){req.rateState='unresolved';req.unresolvedReason='Administrator cleared the manual estimate.';}
@@ -470,7 +470,7 @@ window.ProductionRequirements = (() => {
     const draft=version.status==='draft',config=version.config,settings=node('section',null,'requirements-card');
     const grid=node('fieldset',null,'requirements-grid standard-product-fields');
     grid.disabled=!draft;
-    settings.append(node('h4','Standard batch'),grid);
+    settings.append(node('h4','Standard batch'),grid,node('p','Enter manual person-hours for initial planning. Verified standardized production measurements and compatible shared rates inform later estimates.'),action('Historical Labor Calculator',()=>showAdminTab('historicalLaborCalculator')));
     edit(grid,config,'batchQuantity','Standard batch quantity',{type:'number'});
     const unit=field(grid,'Unit of measurement',{choices:[['','Choose unit'],...options(data.options.bases),['other','Other unit']],value:data.options.bases.includes(config.batchBasis.unit)?config.batchBasis.unit:config.batchBasis.unit?'other':''});
     const other=field(grid,'Custom unit',{value:config.batchBasis.unit?.startsWith('other: ')?config.batchBasis.unit.slice(7):''});
@@ -504,8 +504,8 @@ window.ProductionRequirements = (() => {
         valueLabel=node('span',null,'standard-estimate-label'),batch=node('span',null,'standard-estimate-batch'),decimal=node('span',null,'standard-estimate-decimal');
       primary.append(valueLabel,value,decimal,batch);main.append(primary);
       const facts=node('div',null,'standard-estimate-facts'),source=node('span',null,'standard-rate-source'),
-        historicalStats=node('span',null,'standard-history-stats'),taskStats=node('span',null,'standard-history-tasks'),note=node('span',null,'standard-estimate-note');
-      facts.append(source,historicalStats,taskStats,note);main.append(facts);card.append(main);
+        sampleInfo=node('span',null,'standard-estimate-sample'),note=node('span',null,'standard-estimate-note');
+      facts.append(source,sampleInfo,note);main.append(facts);card.append(main);
       const editing=node('details',null,'standard-process-edit'),editHeading=node('summary','Edit process estimate'),editFields=node('div',null,'requirements-grid');
       editing.append(editHeading,editFields);card.append(editing);
       const applicability=field(editFields,req.name+' applicability',{choices:[...(req.disposition==='suggested'?[['suggested','Needs review']]:[]),['included','Applicable'],['excluded','Not Applicable']],value:req.disposition});
@@ -514,12 +514,7 @@ window.ProductionRequirements = (() => {
       const input=field(editFields,req.name+' estimated person-hours',{type:'number',value:manualEntries.has(req.id)?manualEntries.get(req.id):manual?req.approval.seconds/3600:''});
       input.parentElement.firstChild.textContent='Manual estimate (person-hours)';input.min='0';input.step='any';input.placeholder='Unknown';
       input.disabled=!draft||req.disposition!=='included';
-      const measurementReview=node('details',null,'standard-measurement-review'),measurementHeading=node('summary','Resolve measurement confirmations'),measurementBody=node('div');
-      measurementReview.append(measurementHeading,measurementBody);measurementReview.hidden=true;card.append(measurementReview);
-      const historical=node('details',null,'standard-historical-estimate');
-      const historicalHeading=node('summary','Historical calculation details'),historicalBody=node('div');
-      historical.append(historicalHeading,historicalBody);card.append(historical);
-      display.set(req.id,{card,source,state,value,valueLabel,batch,decimal,historicalStats,taskStats,note,measurementReview,measurementHeading,measurementBody,historical,historicalBody});inputs.set(req.id,input);
+      display.set(req.id,{card,source,state,value,valueLabel,batch,decimal,sampleInfo,note});inputs.set(req.id,input);
       input.addEventListener('input',()=>{
         if(input.value===''&&!manual&&!manualEntries.has(req.id))return;
         if(input.value===''&&!manual){manualEntries.delete(req.id);}
@@ -528,7 +523,6 @@ window.ProductionRequirements = (() => {
         updateSummary();
       });
       applicability.onchange=()=>{
-        if(mappingDirty&&!confirm('Discard unsaved historical mapping changes?')){applicability.value=req.disposition;return;}mappingDirty=false;
         updateApplicability(req,applicability.value);
         if(req.disposition!=='included')manualEntries.delete(req.id);
         input.disabled=req.disposition!=='included';
@@ -542,26 +536,14 @@ window.ProductionRequirements = (() => {
     summary.append(node('h4','Batch labor summary'),summaryValues,review);
     review.append(node('summary','Review and publication'));
     const reviewBody=node('div');review.append(reviewBody);
-    let estimates=new Map(),historicalEstimates=new Map(),historicalLoaded=false,renderedVersion=version.id,renderedRevision=version.revision;
-    let previewQuantity=null,previewSequence=0,quantityTimer,mappingEditor=null,measurementSaving=false;
+    let estimates=new Map(),renderedVersion=version.id,renderedRevision=version.revision;
+    let previewQuantity=null,previewSequence=0,quantityTimer;
     const savedConfig=JSON.parse(original)[0];
     function compatibleDraft(){
       return JSON.stringify([{...version.config,batchQuantity:savedConfig.batchQuantity},version.requirements])===original;
     }
-    async function resolveMatching(component,unit){
-      needSaved();
-      if(mappingDirty)throw Error('Save your historical mapping edits before confirming a unit.');
-      if(measurementSaving||busy)return;
-      measurementSaving=true;workspace.inert=true;
-      try{
-        await window.ProductionHistoricalMapping.confirmMatching(version,component,unit);
-        await refreshEstimates();
-        await mappingEditor?.refresh();
-        message('Historical unit confirmed. Labor estimates updated.');
-      }finally{measurementSaving=false;workspace.inert=false;}
-    }
     function updateSummary(){
-      let known=0,knownCount=0,previewCount=0;
+      let known=0,knownCount=0;
       const counts={complete:0,partial:0,incomplete:0,'not-applicable':0};
       const dirty=JSON.stringify([version.config,version.requirements])!==original;
       const quantity=config.batchQuantity,unitName=config.batchBasis.unit;
@@ -570,74 +552,25 @@ window.ProductionRequirements = (() => {
       const currentPreview=compatibleDraft()&&previewQuantity===quantity;
       const labels={complete:'Complete',partial:'Partial',incomplete:'Incomplete','not-applicable':'Not Applicable'};
       for(const req of version.requirements){
-        const {card,source,state,value,valueLabel,batch,decimal,historicalStats,taskStats,note,measurementReview,measurementHeading,measurementBody,historical,historicalBody}=display.get(req.id);
+        const {card,source,state,value,valueLabel,batch,decimal,sampleInfo,note}=display.get(req.id);
         const applicable=req.disposition==='included',excluded=req.disposition==='excluded';
         const pending=manualEntries.has(req.id),entered=manualEntries.get(req.id),estimate=currentPreview?estimates.get(req.id):null;
-        const mapped=currentPreview?historicalEstimates.get(req.id):null;
-        const contribution=mapped?.totalSeconds??mapped?.knownSeconds??null;
-        const components=mapped?.components||[];
-        const effectiveSource=estimate?.rateProvenance?.source||estimate?.approvedRate?.source;
-        const directHistorical=components.length===0&&effectiveSource==='local_historical_task'&&req.timingTaskId&&Number.isFinite(estimate?.variableLaborSeconds)&&scopeKnown;
-        const contributors=components.filter(row=>row.seconds!=null).length+(directHistorical?1:0);
-        const unresolved=components.filter(row=>row.seconds==null).length;
-        const withoutTiming=mapped?.counts?.withoutTiming??0,needsMeasurement=mapped?.counts?.needsMeasurement??0,otherUnresolved=mapped?.counts?.otherUnresolved??0;
-        const measurementTasks=components.filter(row=>row.review?.needsMeasurement);
-        const average=contribution!=null&&mapped.quantity>0?contribution/mapped.quantity:directHistorical?estimate.variableLaborSeconds/quantity:null;
-        historical.hidden=!applicable;
-        historicalStats.textContent='Historical average · '+(average==null?'Unavailable':number(average)+' sec/'+(mapped?.sourceBasis?.unit||unitName||'standard unit')+(mapped&&contribution!=null&&mapped.totalSeconds==null?' · known contributions':''));
-        taskStats.textContent=components.length+' mapped · '+contributors+' contributing · '+withoutTiming+' without timing · '+needsMeasurement+' requiring unit confirmation'+(otherUnresolved?' · '+otherUnresolved+' other review':'');
-        measurementReview.hidden=!applicable||!measurementTasks.length;
-        measurementHeading.textContent='Resolve '+measurementTasks.length+' measurement '+(measurementTasks.length===1?'confirmation':'confirmations');
-        measurementBody.replaceChildren();
-        for(const component of measurementTasks){
-          const item=node('div',null,'standard-measurement-task'),review=component.review,current=review.currentSample;
-          item.append(node('strong',component.taskName),node('span',number(current.secondsPerUnit)+' sec/recorded unit · '+number(current.valid)+' observations'));
-          const controls=node('div',null,'readiness-controls');
-          if(review.canConfirmMatching)controls.append(action('Confirm '+component.taskName+': 1 recorded unit = 1 '+review.suggestedUnit,()=>resolveMatching(component,review.suggestedUnit)));
-          controls.append(action(review.canConfirmMatching?'Use a different unit for '+component.taskName:'Review measurement for '+component.taskName,()=>mappingEditor?.focusTask(component.taskId)));
-          item.append(controls);measurementBody.append(item);
-        }
-        historicalBody.replaceChildren();
-        for(const component of components){
-          const body=component.seconds==null?'Unavailable':laborDuration(component.seconds)+' per batch · '+number(component.seconds/mapped.quantity)+' sec/'+(mapped.sourceBasis?.unit||'standard unit');
-          historicalBody.append(node('p',component.taskName+' · '+body+' · '+number(component.review?.currentSample?.valid??component.sample?.valid??0)+' observations'));
-          for(const issue of component.issues||[])historicalBody.append(node('p',issue));
-        }
-        if(directHistorical)historicalBody.append(node('p','Reviewed historical timing task · '+laborDuration(estimate.variableLaborSeconds)+' per standard batch'));
-        for(const issue of mapped?.issues||[])historicalBody.append(node('p',issue));
-        if(!mapped)historicalBody.append(node('p',!compatibleDraft()?'Save configuration to recalculate historical labor.':historicalLoaded?'Set a standard batch quantity or wait for recalculation.':'Loading saved historical mappings…'));
-        let seconds=applicable?(pending?(Number.isFinite(entered)&&entered>0?entered*3600:null):estimate?.laborSeconds??null):null;
-        let provenance=seconds!=null?(pending?'Manual estimate · unsaved':estimate?.rateProvenance?.label||req.approval?.name||'Approved estimate'):'Unavailable';
-        let partial=false;
-        if(applicable&&seconds==null&&!pending&&contribution!=null){
-          seconds=contribution;partial=mapped.totalSeconds==null;previewCount++;
-          provenance=(contributors>1?'Combined historical':'Historical')+(partial?' · known subtotal':' · pending approval');
-        }
-        if(applicable&&!pending&&['mapped_historical_estimate','mapped'].includes(effectiveSource)&&mapped&&mapped.totalSeconds==null){
-          // Keep the approved forecast intact while showing the currently reviewed mapping's known subtotal.
-          if(estimate?.laborSeconds!=null)historicalBody.append(node('p','Previously approved forecast · '+laborDuration(estimate.laborSeconds)));
-          seconds=contribution;partial=contribution!=null;if(partial)previewCount++;provenance=contribution!=null?'Combined historical · known subtotal':'Historical · current mapping unresolved';
-        }
-        if(seconds!=null&&!pending&&['mapped_historical_estimate','mapped'].includes(effectiveSource)&&!partial&&contributors>1)provenance='Combined historical · approved estimate';
-        if(seconds!=null&&!scopeKnown)partial=true;
+        const seconds=applicable?(pending?(Number.isFinite(entered)&&entered>0?entered*3600:null):estimate?.laborSeconds??null):null;
+        const provenance=estimate?.rateProvenance;
+        const rateLabels={local_manual:'Local manual',local_completed_batch:'Local measured',remote_manual_fallback:'Borrowed manual',remote_measured_fallback:'Borrowed measured',accepted_remote_replacement:'Approved remote measured replacement'};
+        const partial=seconds!=null&&!scopeKnown;
         const status=excluded?'not-applicable':seconds==null?'incomplete':partial?'partial':'complete';
         counts[status]++;
         card.dataset.estimateStatus=status;state.dataset.estimateStatus=status;state.textContent=labels[status];
-        source.textContent='Source · '+(excluded?'—':provenance);
+        source.textContent='Source · '+(excluded?'—':seconds==null?'Unavailable':pending?'Manual estimate · unsaved':rateLabels[provenance?.source]||provenance?.label||req.approval?.name||'Approved estimate');
+        sampleInfo.textContent=seconds!=null&&!pending&&provenance?.origin?
+          [provenance.origin,provenance.sample?.batchCount!=null?number(provenance.sample.batchCount)+' verified batches':null].filter(Boolean).join(' · '):'';
         valueLabel.textContent=excluded?'Process excluded':partial?'Known labor per standard batch':'Estimated labor per standard batch';
         value.textContent=excluded?'—':laborDuration(seconds);
         decimal.textContent=seconds==null?'':hoursLabel(seconds);
         batch.textContent=scopeLabel;
         note.textContent=excluded?'':!scopeKnown?'Confirm standard quantity and measurement unit.':!compatibleDraft()&&!pending?'Save configuration to recalculate.':!currentPreview&&!pending?'Recalculating saved estimates…':
-          status==='partial'?(mapped?.issues?.[0]||'Additional labor components remain unresolved.'):
-          status==='incomplete'?(req.disposition==='suggested'?'Review process applicability.':mapped?.issues?.[0]||estimate?.issues?.[0]||'No usable labor estimate.'):'';
-        if((status==='partial'||status==='incomplete')&&unresolved>0&&currentPreview){
-          const explanations=[];
-          if(needsMeasurement)explanations.push('Confirm the recorded unit for '+needsMeasurement+' '+(needsMeasurement===1?'task':'tasks')+' below.');
-          if(withoutTiming)explanations.push(withoutTiming+' '+(withoutTiming===1?'task has':'tasks have')+' no usable timing; use a reviewed manual estimate or collect future timing data.');
-          if(otherUnresolved)explanations.push(otherUnresolved+' '+(otherUnresolved===1?'task needs':'tasks need')+' an evidence or distinct-labor review in the historical details.');
-          note.textContent=explanations.join(' ');
-        }
+          status==='incomplete'?(req.disposition==='suggested'?'Review process applicability.':retiredStandardEstimate(req.approval)?'Legacy timing estimate retired. Enter manual person-hours or use verified standardized measurements.':'Enter manual person-hours or collect verified standardized production labor.'):'';
         if(seconds!=null){known+=seconds;knownCount++;}
         inputs.get(req.id).placeholder=seconds==null?'Unknown':number(seconds/3600);
       }
@@ -654,7 +587,6 @@ window.ProductionRequirements = (() => {
         badge.dataset.estimateStatus=status;countRow.append(badge);
       }
       summaryValues.replaceChildren(node('p',scopeLabel),summaryGrid,countRow);
-      if(previewCount)summaryValues.append(node('p','Includes unapproved historical estimates.'));
       if(dirty&&compatibleDraft())summaryValues.append(node('p','Unsaved batch quantity preview.'));
       reviewBody.replaceChildren();
       if(hasEdits())reviewBody.append(node('p','Save the reviewed configuration to refresh publication checks.'));
@@ -665,7 +597,6 @@ window.ProductionRequirements = (() => {
       }
       if(draft)reviewBody.append(action('Publish Profile',async()=>{
         needSaved();
-        if(mappingDirty)throw Error('Save historical mapping changes before publishing.');
         if(version.review.errors.length)throw Error('Resolve the publication review before publishing.');
         if(!confirm(version.review.forecastReady?'Publish this reviewed profile?':'Publish this reviewed process with the displayed estimate gaps?'))return;
         await refresh(await write('/versions/'+version.id+'/publish',{revision:version.revision,reason:'Administrator published the reviewed production process configuration.'}));
@@ -680,7 +611,7 @@ window.ProductionRequirements = (() => {
         const currentUnit=unit.value==='other'?(other.value.trim()?'other: '+other.value.trim().toLowerCase():null):unit.value||null;
         if(currentUnit&&(!config.batchBasis.confirmed||config.batchBasis.unit!==currentUnit))inheritBasis(currentUnit,config.batchBasis.unit);
         else if(currentUnit)inheritBasis(currentUnit,currentUnit);
-        if(mappingDirty&&!confirm('Save configuration and discard unsaved historical mappings?'))return;mappingDirty=false;await saveStandardDraft();
+        await saveStandardDraft();
       }),action('Review publication',()=>{review.open=true;review.scrollIntoView({block:'nearest'});}));
       settings.append(controls,node('p','Saving confirms the selected applicability and routine matching-unit conversions. Estimates may remain unknown.'));
     }
@@ -690,20 +621,15 @@ window.ProductionRequirements = (() => {
       if(!rows.isConnected||version?.id!==renderedVersion||version.revision!==renderedRevision)return;
       const quantity=config.batchQuantity,sequence=++previewSequence;
       if(!compatibleDraft()||!Number.isFinite(quantity)||quantity<=0||quantity>1e12){updateSummary();return;}
-      const [forecastValue,historicalValue]=await Promise.all([
-        api('/versions/'+renderedVersion+'/configuration-preview?quantity='+encodeURIComponent(quantity)),
-        api('/admin/historical-task-mapping/'+version.item_id+'/draft-preview',{method:'POST',body:{versionId:renderedVersion,proposals:[],quantity}})
-      ]);
+      const forecastValue=await api('/versions/'+renderedVersion+'/configuration-preview?quantity='+encodeURIComponent(quantity));
       if(sequence!==previewSequence||version?.id!==renderedVersion||version.revision!==renderedRevision||!rows.isConnected||config.batchQuantity!==quantity||!compatibleDraft())return;
       estimates=new Map(forecastValue.rows.map(row=>[row.id,row]));
-      historicalEstimates=new Map(historicalValue.processes.map(row=>[row.requirementId,row]));
-      historicalLoaded=true;previewQuantity=quantity;updateSummary();
+      previewQuantity=quantity;updateSummary();
     }
     const requestRefresh=()=>refreshEstimates().catch(error=>{if(rows.isConnected)message(error.message);});
     const quantityInput=grid.querySelector('[aria-label="Standard batch quantity"]');
     quantityInput.addEventListener('input',()=>{clearTimeout(quantityTimer);quantityTimer=setTimeout(requestRefresh,250);});
     requestRefresh();
-    mappingEditor=window.ProductionHistoricalMapping?.mount(workspace,version,refresh,{needSaved,onDirty:value=>{mappingDirty=value;},onSaved:requestRefresh});
     if(version.status==='published')workspace.append(transitionPanel(version));
     const history=node('details');history.append(node('summary','Forecasts, archive and audit history'),versionActions(draft,{hidePublish:true}));workspace.append(history);
   }
@@ -760,8 +686,6 @@ window.ProductionRequirements = (() => {
     workspace.append(groups, versionActions(draft));
   }
   function rerenderVersion(openRequirement) {
-    if(mappingDirty&&!confirm('Discard unsaved historical mapping changes?'))return;
-    mappingDirty=false;
     while (workspace.children.length > 1) workspace.lastElementChild.remove();
     renderVersion();
     if (openRequirement) {
@@ -773,7 +697,7 @@ window.ProductionRequirements = (() => {
     const section = node('details',null,'requirement-detail');
     section.dataset.requirementId = req.id;
     section.open = Boolean(selectedTask && (req.taskId === selectedTask || req.timingTaskId === selectedTask));
-    section.append(node('summary',(req.name || 'New requirement') + ' · ' + (req.processKey&&req.disposition==='excluded'?'Not Applicable':req.disposition) + (req.approval ? ' · Approved labor' : '')));
+    section.append(node('summary',(req.name || 'New requirement') + ' · ' + (req.processKey&&req.disposition==='excluded'?'Not Applicable':req.disposition) + (req.approval&&!retiredStandardEstimate(req.processKey?req.approval:null) ? ' · Approved labor' : '')));
     if (req.provenance?.length) section.append(node('p','Sources · ' + req.provenance.join(' · ')));
     if (req.mappingIssues?.length) section.append(list(req.mappingIssues));
     if (req.diagnosticWarnings?.length) section.append(node('p','Warnings at draft import'),list(req.diagnosticWarnings));
@@ -801,14 +725,14 @@ window.ProductionRequirements = (() => {
       edit(grid,req,'alternative','Alternative method group');
       edit(grid,req,'disposition','Review disposition',{choices:options(['suggested','included','excluded'])});
     }
-    edit(grid,req,'reviewed','I reviewed this requirement, mappings and diagnostic warnings',{type:'checkbox'});
+    edit(grid,req,'reviewed',req.processKey?'I reviewed this standardized requirement':'I reviewed this requirement, mappings and diagnostic warnings',{type:'checkbox'});
     edit(grid,req,'reviewNote','Requirement review reason',{type:'textarea'});
     edit(grid,req,'notes','Requirement notes',{type:'textarea'});
     basisFields(grid,'Required task quantity basis',req.taskBasis);
-    basisFields(grid,'Historical timing or manual rate quantity basis',req.timingBasis);
+    if(!req.processKey||['quantity','setup-plus-quantity'].includes(req.labor.method))basisFields(grid,req.processKey?'Standardized labor measurement basis':'Historical timing or manual rate quantity basis',req.timingBasis);
     basisFields(grid,'Finished output basis',req.outputBasis);
     conversionFields(grid,'Scheduled quantity to task quantity',req,'scheduleConversion');
-    conversionFields(grid,'Task quantity to historical rate quantity',req,'timingConversion');
+    if(!req.processKey||['quantity','setup-plus-quantity'].includes(req.labor.method))conversionFields(grid,req.processKey?'Task quantity to labor measurement quantity':'Task quantity to historical rate quantity',req,'timingConversion');
     edit(grid,req.labor,'method','Labor estimation method',{choices:[['','Unresolved'],...Object.entries(laborLabels)]});
     edit(grid,req.labor,'setupSeconds','Setup labor seconds',{type:'number'});
     edit(grid,req.labor,'waitingSeconds','Independent waiting seconds',{type:'number'});
@@ -836,13 +760,13 @@ window.ProductionRequirements = (() => {
     }
     if (req.approval) {
       const evidence = node('details');
-      evidence.append(node('summary','Approved Labor Evidence'),
+      evidence.append(node('summary',req.processKey&&retiredStandardEstimate(req.approval)?'Retired historical estimate (reference)':'Approved Labor Evidence'),
         node('p',req.approval.name + ' · ' + number(req.approval.seconds) + ' seconds · ' + (req.approval.basis || req.approval.mode)),
         node('p',req.approval.approvedAt + ' · ' + req.approval.reason), sample(req.approval));
       section.append(evidence);
     }
     if (req.provenance) section.append(previewPanel(req));
-    if (draft && req.provenance) {
+    if (draft && req.provenance && !req.processKey) {
       const rates = approvalPanel(req);
       if (section.open && selectedTask) rates.open = true;
       section.append(rates);
@@ -1040,7 +964,7 @@ window.ProductionRequirements = (() => {
           node('p','Scheduled quantity · ' + number(entry.estimate.scheduledQuantity) + ' ' + entry.scheduledBasis +
             ' · Calendar date when saved ' + entry.batch.date),
           renderForecast(entry.estimate));
-        if (entry.reviewNeeded) record.append(node('p','The current batch quantity or product differs, or the batch is unavailable. Review whether a revised forecast is needed.'));
+        if (entry.reviewNeeded) record.append(node('p',entry.legacyTimingRetired?'Legacy historical timing retired. This original forecast is retained; review a revised standardized forecast.':'The current batch quantity or product differs, or the batch is unavailable. Review whether a revised forecast is needed.'));
         history.append(record);
       }
       if (!value.batch || value.batch.itemId !== current.item_id || current.status !== 'published') return;
@@ -1185,7 +1109,7 @@ window.ProductionRequirements = (() => {
       message('Loading production requirements…');
       await load();
       const target=data.items.find(row=>row.id===Number(itemId||item?.id));
-      if(target&&((itemId!=null&&Number(itemId)!==item?.id)||(!hasEdits()&&!mappingDirty)))await selectProduct(target,null,taskId);
+      if(target&&((itemId!=null&&Number(itemId)!==item?.id)||!hasEdits()))await selectProduct(target,null,taskId);
       message('');
     } catch(error) { message(error.message); }
   }

@@ -1,5 +1,14 @@
 # Production Requirements configuration
 
+## Standardized production and historical reference
+
+For standardized profiles, configure the six permanent processes, applicable work, standard batch quantity and unit, and initial manual person-hours per batch. Verified standardized completed-batch measurements, compatible cross-location manual and measured fallbacks, and individually approved measured replacements remain part of the planning workflow.
+
+The separate **History & Tools → Historical Labor Calculator** reads local Detailed Task Timer records only. Its weighted reference estimate is total positive duration from completed, positive-quantity observations divided by their total recorded quantity, multiplied by the desired quantity. Original timing rows do not record a measurement unit; any previously reviewed historical basis is shown as reference evidence. Calculator filters, exports, and previews make no changes to profiles or schedules.
+
+Legacy historical mappings and approved evidence are retained in their existing audit history. Legacy timing approvals are unavailable as active standardized rates; previously saved standardized forecasts using them remain immutable and require review before being used for current planning. The legacy profile configuration described below remains available for existing legacy batches. The standardized cross-location matching and approval workflow continues independently.
+
+
 Open **Admin → Production Requirements**, or follow a product or task link from **Production Data Readiness**. Search the existing item catalog or filter by production company and profile status. Choose a product and select a version. A product can have one open draft.
 
 ## Configure a process

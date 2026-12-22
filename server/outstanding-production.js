@@ -133,7 +133,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       const snapshot=compatibleSnapshot?saved:null;
       const definitions=new Map((snapshot?.requirements_json?JSON.parse(snapshot.requirements_json):[]).map(req=>[req.id,req]));
       const active=byBatch.get(id)||[];
-      const lines=new Map((forecast?.estimate?.rows||[]).map(line=>[line.id,line]));
+      const lines=new Map((forecast?.estimate?.rows||[]).map(line=>[line.id,forecast?.legacyTimingRetired?{...line,laborSeconds:null,rateProvenance:null}:line]));
       const forecastLineIds=new Set(lines.keys());
       if(plan)for(const process of standardProcesses.applicable(plan))if(!lines.has(process.id))lines.set(process.id,{id:process.id,name:process.name,phase:process.phase,processKey:process.key,processScope:standardProcesses.processScope(plan.profileVersionId,process,entry.batch.units)});
       for(const row of active) if(!lines.has(row.requirement_id)) lines.set(row.requirement_id,{id:row.requirement_id,name:'Earlier forecast requirement',phase:'Unclassified'});
@@ -180,7 +180,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       items.set(id,{id,permanent,name:entry.name,itemId:plan?.itemId??forecast?.itemId ?? null,processPlan:plan??null,brand:entry.type,
         cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? null,
         snapshotId:forecast?.snapshotId ?? null,version:forecast?.estimate?.version ?? null,profileVersionId:plan?.profileVersionId??snapshot?.profile_version_id ?? null,
-        knownForecast:forecast?.estimate?.knownLaborSeconds==null?null:forecast.estimate.knownLaborSeconds/3600,
+        knownForecast:forecast?.legacyTimingRetired||forecast?.estimate?.knownLaborSeconds==null?null:forecast.estimate.knownLaborSeconds/3600,
         approvedForecast:forecast?.stale||forecast?.estimate?.totalLaborSeconds==null?null:forecast.estimate.totalLaborSeconds/3600,
         status:record?.status || (historical?'unresolved':closed?'completed':'ready'),
         forecastStatus:!forecast?.estimate?'missing':forecast.stale?'stale':forecast.estimate.totalLaborSeconds==null?'incomplete':'complete',
@@ -190,7 +190,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         warnings:[...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
           ...(!permanent?['This legacy batch needs a permanent calendar identity before it can be scheduled or reviewed here.']:[]),
           ...(missingCalendar?['This batch is retained from forecast or review history. Its current calendar entry is unavailable.']:[]),
-          ...(!forecast?.estimate?['No usable saved forecast or unresolved product mapping.']:[])]});
+          ...(forecast?.legacyTimingRetired?['Legacy historical timing retired; review a revised standardized forecast.']:!forecast?.estimate?['No usable saved forecast or unresolved product mapping.']:[])]});
     }
     for(const id of duplicates) {
       const item=items.get(id);item.warnings.push('The permanent batch ID has multiple calendar owners. Resolve the calendar identity before scheduling.');

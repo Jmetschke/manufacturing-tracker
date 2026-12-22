@@ -1,5 +1,6 @@
 const {SOURCE,rateState}=require('./production-rate-resolution');
 const {key,fingerprint}=require('./production-rate-catalog');
+const {retiredStandardRate}=require('./production-requirement-config');
 const {quantities}=require('./production-forecast');
 
 const remoteSources=new Set([SOURCE.remoteManual,SOURCE.remoteMeasured,SOURCE.acceptedRemote]);
@@ -30,13 +31,15 @@ function createPlanningRates({location,review}){
   function resolveVersion(version,data,quantity){
     if(!version)return version;
     const entries=new Map((data?.entries||[]).map(entry=>[entry.localKey,entry]));
-    return {...version,requirements:version.requirements.map(req=>{
+    return {...version,requirements:version.requirements.map(original=>{
+      const req=retiredStandardRate(version.config,original.approval)?{...original,approval:null}:original;
       if(req.disposition!=='included')return req;
       const entry=entries.get(key(location,'requirement',[version.item_id,req.id]));
       const local=localProvenance(req.approval,location);
       // Historical or future profile versions retain their own approval policy.
       if(entry?.profileId!==version.id||!entry.effective||!(remoteSources.has(entry.effective.source)||entry.effective.source===SOURCE.completed&&!req.approval))return {...req,rateProvenance:local};
       const rate=entry.effective,identity=entry.identity;
+      if(retiredStandardRate(version.config,rate)||retiredStandardRate(version.config,{source:rate.originSource}))return {...req,rateProvenance:local};
       if(identity.basis==='per-batch'&&quantity!=null&&identity.batchSize?.quantity!==quantity)return {...req,rateProvenance:local};
       const approval={source:rate.source,seconds:rate.value,
         mode:identity.basis==='per-unit'?'seconds-per-unit':req.labor.method,

@@ -26,14 +26,14 @@ window.ProductionRateReview=(()=>{
       async function decide(row,action){
         if(!reviewerName.trim())throw Error('Enter the reviewing administrator name.');
         const token=action==='restore'?row.restoreToken:row.proposal.token;
-        if(['accept','restore'].includes(action)&&!confirm(action==='accept'?'Accept this individual measured average?':'Restore this original local manual average?'))return;
+        if(['accept','restore'].includes(action)&&!confirm(action==='accept'?'Accept this individual measured average?':'Return this requirement to its local rate resolution?'))return;
         await api('/decision',{action,localKey:row.localKey,token,reviewer:reviewerName,requestId:window.newProductionRequestId()});await load();
       }
       for(const row of data.entries.filter(row=>data.enabled||row.accepted)){
         const card=el('article',null,'requirements-card'),proposal=row.proposal,remote=proposal?.proposed;
         card.append(el('h4',[row.product,row.requirement,row.task&&row.task!==row.requirement?row.task:null].filter(Boolean).join(' · ')),
           el('p',row.identity.basis+' · '+row.identity.unit),el('p','Effective average: '+describe(row.effective)));
-        if(row.accepted)card.append(el('p','Original local average: '+describe(row.original)),button(row.original?.source==='mapped_historical_estimate'?'Restore Mapped Historical Estimate':'Restore Local Manual Average',()=>decide(row,'restore')));
+        if(row.accepted)card.append(el('p','Original local average: '+describe(row.original)),button(row.original?.source==='local_manual'?'Restore Local Manual Average':'Release Approved Replacement',()=>decide(row,'restore')));
         if(remote&&data.enabled){
           const delta=remote.value-proposal.current.value;
           card.append(el('p','Current: '+describe(proposal.current)),el('p','Proposed: '+describe(remote)),
@@ -42,7 +42,7 @@ window.ProductionRateReview=(()=>{
             el('p','Difference: '+number(delta)+' seconds ('+number(delta/proposal.current.value*100)+'%)'));
           if(proposal.deferred)card.append(el('p','Deferred for later review'));
           const controls=el('div',null,'readiness-controls');controls.append(button('Accept Measured Average',()=>decide(row,'accept')),
-            button(row.original?.source==='mapped_historical_estimate'?'Retain Mapped Historical Estimate':'Retain Local Manual Average',()=>decide(row,'retain')),button('Decide Later',()=>decide(row,'defer')));card.append(controls);
+            button(row.original?.source==='local_manual'?'Retain Local Manual Average':'Retain Current Average',()=>decide(row,'retain')),button('Decide Later',()=>decide(row,'defer')));card.append(controls);
         }
         content.append(card);
       }

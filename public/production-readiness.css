@@ -105,28 +105,15 @@
 .production-workload-drill article { padding:.5rem; border-bottom:1px solid #8885; overflow-wrap:anywhere; }
 @media(max-width:650px){.production-workload-day{grid-template-columns:1fr;gap:.2rem}.production-workload-day>button{justify-self:start}}
 
-#productionRequirementsPanel .historical-mapping-row {
-  display:grid;
-  grid-template-columns:minmax(8rem,1.15fr) minmax(7rem,1fr) minmax(6rem,.8fr) minmax(8rem,1fr) minmax(7rem,1fr);
-  gap:.55rem;align-items:center;
-}
-#productionRequirementsPanel .historical-mapping-group {padding:.55rem 0;border-top:1px solid #aab5bf66;min-width:0;}
-#productionRequirementsPanel .historical-mapping-row > * {min-width:0;overflow-wrap:anywhere;}
 #productionRequirementsPanel input:not([type=checkbox]),
 #productionRequirementsPanel select,
 #productionRequirementsPanel textarea {box-sizing:border-box;width:100%;min-width:0;}
 #productionRequirementsPanel [hidden] {display:none!important;}
-#productionRequirementsPanel .mapping-estimate {padding:.4rem 0;border-top:1px solid #aab5bf66;display:grid;gap:.25rem;}
 .admin-completion {min-width:0;overflow-wrap:anywhere;}
 .admin-completion .capacity-grid {display:grid;grid-template-columns:minmax(9rem,1fr) minmax(7rem,1fr) minmax(7rem,1fr);gap:.45rem;align-items:start;padding:.35rem 0;border-bottom:1px solid #aab5bf66;}
 .admin-completion label {display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;}
 .admin-completion input:not([type=checkbox]),.admin-completion select {max-width:100%;min-width:0;box-sizing:border-box;}
 .admin-completion .readiness-controls {display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0;}
-@media(max-width:850px){
-  #productionRequirementsPanel .mapping-header {display:none;}
-  #productionRequirementsPanel .historical-mapping-row {grid-template-columns:repeat(2,minmax(0,1fr));}
-  #productionRequirementsPanel .historical-mapping-row > :first-child {grid-column:1/-1;}
-}
 @media(max-width:480px){
   .admin-completion .capacity-grid {grid-template-columns:minmax(0,1fr);}
 }
@@ -188,12 +175,10 @@
 #productionRequirementsPanel .standard-estimate-note {color:var(--estimate-ink,#475569);font-size:.8rem;}
 #productionRequirementsPanel .standard-estimate-note:empty,
 #productionRequirementsPanel .standard-estimate-decimal:empty {display:none;}
-#productionRequirementsPanel .standard-process-edit,
-#productionRequirementsPanel .standard-historical-estimate {
+#productionRequirementsPanel .standard-process-edit {
   border-top:1px solid #aab5bf55;padding-top:.45rem;margin:.5rem 0 .2rem;
 }
-#productionRequirementsPanel .standard-process-edit > summary,
-#productionRequirementsPanel .standard-historical-estimate > summary {font-size:.86rem;}
+#productionRequirementsPanel .standard-process-edit > summary {font-size:.86rem;}
 #productionRequirementsPanel .standard-process-edit > .requirements-grid {margin-top:.6rem;}
 #productionRequirementsPanel .standard-batch-estimate-grid {
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem;
@@ -214,21 +199,20 @@
   #productionRequirementsPanel .standard-estimate-facts {padding-top:.25rem;border-top:1px solid #aab5bf55;}
   #productionRequirementsPanel .standard-process-row {padding:.7rem .65rem .3rem;}
 }
-#productionRequirementsPanel .standard-measurement-review {
-  border-top:1px solid #aab5bf55;
-  padding-top:.45rem;
-  margin:.5rem 0 .2rem;
+#historicalLaborCalculatorPanel .historical-labor-filters,
+#historicalLaborCalculatorPanel .historical-labor-metrics {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.7rem;align-items:end;
 }
-#productionRequirementsPanel .standard-measurement-review > summary {
-  color:var(--estimate-ink,#475569);
-  font-size:.86rem;
-}
-#productionRequirementsPanel .standard-measurement-task {
-  display:grid;
-  gap:.2rem;
-  padding:.6rem 0;
-  border-bottom:1px solid #aab5bf55;
-}
-#productionRequirementsPanel .standard-measurement-task > span {font-size:.84rem;}
-#productionRequirementsPanel .standard-measurement-task .readiness-controls {margin:.2rem 0;gap:.35rem;}
-#productionRequirementsPanel .standard-measurement-task button {max-width:100%;white-space:normal;overflow-wrap:anywhere;}
+#historicalLaborCalculatorPanel label {display:grid;gap:.25rem;min-width:0;}
+#historicalLaborCalculatorPanel input,#historicalLaborCalculatorPanel select {box-sizing:border-box;width:100%;min-width:0;}
+#historicalLaborCalculatorPanel .historical-labor-card {border:1px solid #aab5bf88;border-radius:.5rem;padding:.8rem;margin:.8rem 0;min-width:0;}
+#historicalLaborCalculatorPanel .historical-labor-metrics {align-items:stretch;}
+#historicalLaborCalculatorPanel .historical-labor-metrics > div {border:1px solid #aab5bf88;border-radius:.35rem;padding:.7rem;display:grid;align-content:start;gap:.3rem;min-width:0;}
+#historicalLaborCalculatorPanel .historical-labor-metrics strong {font-size:1.25rem;overflow-wrap:anywhere;}
+#historicalLaborCalculatorPanel .historical-labor-metrics > div:first-child strong {font-size:1.6rem;}
+#historicalLaborCalculatorPanel .historical-labor-table-scroll {overflow-x:auto;max-width:100%;min-width:0;}
+#historicalLaborCalculatorPanel table {width:100%;border-collapse:collapse;font-size:.85rem;}
+#historicalLaborCalculatorPanel th,#historicalLaborCalculatorPanel td {text-align:left;vertical-align:top;padding:.5rem;border-bottom:1px solid #aab5bf55;min-width:6rem;}
+#historicalLaborCalculatorPanel th button {white-space:normal;text-align:left;}
+#historicalLaborCalculatorPanel summary {cursor:pointer;font-weight:600;}
+#productionRequirementsPanel .standard-estimate-sample:empty {display:none;}

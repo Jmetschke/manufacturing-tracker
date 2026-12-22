@@ -28,7 +28,7 @@ test('approved product-specific activities combine independently converted weigh
  assert.equal(result.totalSeconds,12000);assert.deepEqual(result.components.map(row=>[row.quantity,row.seconds]),[[5000,10000],[250,2000]]);
  const approval=await service.approval(v,req,{token:result.token,reviewer:'Reviewer'});assert.equal(approval.source,'mapped');
  assert.equal(mappedLabor(approval,5001,v.config.batchBasis).seconds,12010);
- req.approval={...approval,mode:'fixed-batch'};const forecast=estimateBatch(v,5000,[]);assert.equal(forecast.totalLaborSeconds,12000);assert.equal(forecast.rows[0].mappedContributions.length,2);
+ req.approval={...approval,mode:'fixed-batch'};const forecast=estimateBatch(v,5000,[]);assert.equal(forecast.totalLaborSeconds,null);assert.match(forecast.rows[0].issues.join(),/Legacy historical timing/);assert.equal(forecast.rows[0].approvedRate,null);
  await assert.rejects(service.approval(v,{...req,approval:{source:'manual'}},{token:result.token,reviewer:'Reviewer'}),/takes precedence/);
  await save(service,2,payload(b,1));const other=await service.view(2,b.id);assert.equal(other.tasks[0].sample.secondsPerUnit,5);
  assert.equal((await service.view(1,v.id)).history.length,3);const isolated=createHistoricalMapping({...params,location:'NY'});assert.equal((await isolated.view(1,v.id)).history.length,0);
@@ -94,4 +94,15 @@ test('unconfirmed suggested matching basis is excluded until explicit review, th
  const reviewed=await service.processPreview(v,req.id,5000);
  assert.equal(reviewed.knownSeconds,12000);assert.equal(reviewed.totalSeconds,null);
  assert.deepEqual(reviewed.counts,{mapped:3,contributing:2,withoutTiming:1,needsMeasurement:0,otherUnresolved:0});
+});
+
+test('retired standardized forecast snapshots are recognized without altering historic snapshot content',()=>{
+ const {usesRetiredStandardLabor}=require('../server/production-forecast-snapshots');
+ const retired={batch:{processPlan:{}},estimate:{rows:[{processKey:'packaging',laborSeconds:700,approvedRate:{source:'mapped'},mappedContributions:[{seconds:700}]}]}};
+ const original=structuredClone(retired);
+ assert.equal(usesRetiredStandardLabor(retired),true);
+ assert.deepEqual(retired,original);
+ assert.equal(usesRetiredStandardLabor({batch:{processPlan:{}},estimate:{rows:[{processKey:'packaging',approvedRate:{source:'manual'}}]}}),false);
+ assert.equal(usesRetiredStandardLabor({batch:{processPlan:{}},estimate:{rows:[{processKey:'packaging',rateProvenance:{source:SOURCE.acceptedRemote,originSource:SOURCE.completed}}]}}),false);
+ assert.equal(usesRetiredStandardLabor({batch:{},estimate:{rows:[{approvedRate:{source:'exact'}}]}}),false);
 });
