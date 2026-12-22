@@ -52,9 +52,7 @@ window.OutstandingProduction=(()=>{
     showAdminTab('calendar');
     const day=batch.cookDate||batch.date;
     const rows=await request('/schedule?from='+day+'&to='+day);
-    renderAdminFocusedScheduleDay(day,parseSchedulePayload(rows[0]?.tasks||''),[]);
-    const card=document.querySelector('[data-detail-forecast="'+batch.id+'"]');
-    if(card)card.open=true;
+    if(!openCalendarBatchById(day,parseSchedulePayload(rows[0]?.tasks||''),batch.id))throw Error("The scheduled batch could not be located.");
   }
   function reviewForm(model,req,reload,people) {
     const batch=model.batch, prior=req?.review||batch.review, scope=req?.id||'batch';

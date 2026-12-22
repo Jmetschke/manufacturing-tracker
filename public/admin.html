@@ -867,6 +867,13 @@
       padding: 16px;
       width: min(1040px, 100%);
     }
+    .calendar-day-focus.calendar-batch-modal {align-items:center}
+    .calendar-batch-modal .calendar-focus-dialog {width:min(480px,100%);box-sizing:border-box;max-height:calc(100dvh - 32px)}
+    .calendar-batch-modal .calendar-day-focus-body {grid-template-columns:minmax(0,1fr);gap:8px}
+    .calendar-batch-summary {display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}
+    .calendar-batch-summary button {justify-self:start}
+    .calendar-batch-day-card {display:grid;gap:5px;padding:8px 0;border-bottom:1px solid #d8ded3}
+    .calendar-batch-modal .calendar-quick-completion {margin:0}
     .calendar-focus-header {
       align-items: center;
       display: flex;
@@ -1872,6 +1879,7 @@
       h3 { font-size: 1.25rem; }
       input, select, button { min-height: 52px; font-size: 18px; padding: 12px; }
       .calendar-day-focus { align-items: stretch; padding: 10px; }
+      .calendar-batch-modal .calendar-focus-dialog {max-height:calc(100dvh - 20px)}
       .calendar-focus-dialog { max-height: calc(100vh - 20px); padding: 12px; width: 100%; }
       .calendar-day-focus-body { grid-template-columns: 1fr; }
       .calendar-focus-header { align-items: flex-start; }

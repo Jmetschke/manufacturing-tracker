@@ -1016,18 +1016,11 @@ function appendBatchList(container, payload, sourceDate = "") {
     item.className = "admin-batch-item";
     if (sourceDate) setupCalendarEventDrag(item, { kind: "batch", batch_id: batch.batch_id, batchType, batchIndex: batch.legacyIndex ?? batchIndex,
       item: batch.item, sourceDate, date: sourceDate,
-      open:()=>{
-        const focused={...batch,batchType,batchIndex:batch.legacyIndex??batchIndex,scheduleDate:sourceDate,revision:adminScheduleRevisions.get(sourceDate)};
-        renderAdminFocusedDay(sourceDate,{batchHijnx:batchType==="hijnx"?[focused]:[],batchSb:batchType==="sb"?[focused]:[],testPickups:[]},[],[],[],[]);
-        const edit=document.createElement("button");
-        edit.type="button";edit.textContent="Edit Batch";
-        edit.onclick=()=>{closeAdminCalendarDayFocus();editScheduleDay(sourceDate);};
-        document.getElementById("adminCalendarDayFocusBody").prepend(edit);
-      } });
+      open:()=>renderCalendarBatchModal({...batch,batchType,batchIndex:batch.legacyIndex??batchIndex,scheduleDate:sourceDate}) });
     item.textContent=[batch.item,batch.units&&batch.units+" units",batchType==="hijnx"?"Hijnx":"Snackbar",
       "Batch "+(batchIndex+1)].filter(Boolean).join(" · ");
     const entry=document.createElement("div");entry.className="admin-batch-entry";batchList.append(entry);entry.append(item);
-    if(sourceDate)appendCompletionReconciliation(entry,administrativeBatchId({...batch,scheduleDate:sourceDate,batchType,batchIndex:batch.legacyIndex??batchIndex}),loadAdminCalendar,false,true);
+    if(sourceDate&&!isFutureCalendarBatch(sourceDate))appendCompletionReconciliation(entry,administrativeBatchId({...batch,scheduleDate:sourceDate,batchType,batchIndex:batch.legacyIndex??batchIndex}),loadAdminCalendar,false,true);
     if (sourceDate && batch.batch_id && globalThis.ProductionRescheduling) {
       const move = document.createElement("button");
       move.type = "button";
@@ -1113,6 +1106,67 @@ function shouldShowGeneratedProcessingTask(task, activeDateIso, scheduleDate, ba
   return completedOnDate ||
     isScheduledDay ||
     (isToday && batch && isBatchInProgress(batch) && !completedForBatch);
+}
+
+function isFutureCalendarBatch(scheduledDate, now=new Date()) {
+  const timeZone=document.body.dataset.appLocation==='NY'?'America/New_York':'America/Chicago';
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(part=>[part.type,part.value]));
+  return scheduledDate>parts.year+'-'+parts.month+'-'+parts.day;
+}
+
+function appendCalendarBatchSummary(container,batch,{includeName=true}={}) {
+  const summary=document.createElement('div');
+  summary.className='calendar-batch-summary';
+  if(includeName){
+    const name=document.createElement('b');name.textContent=batch.item||'Production batch';summary.append(name);
+  }
+  const date=document.createElement('span');date.textContent='Scheduled '+formatDisplayDate(batch.scheduleDate);
+  const quantity=document.createElement('span');quantity.textContent=batch.units?'Quantity: '+batch.units+' (unit unspecified)':'Quantity not set';
+  summary.append(date,quantity);
+  const forecast=document.createElement('span');forecast.hidden=true;summary.append(forecast);
+  const edit=document.createElement('button');edit.type='button';edit.textContent='Edit Batch';
+  edit.onclick=()=>{closeAdminCalendarDayFocus();editScheduleDay(batch.scheduleDate);};
+  summary.append(edit);container.append(summary);
+  if(batch.batch_id)globalThis.ProductionCardForecasts?.batchSummary(batch).then(result=>{
+    if(!summary.isConnected||!result)return;
+    if(batch.units&&result.unit)quantity.textContent='Quantity: '+batch.units+' '+result.unit;
+    if(result.seconds!=null){
+      forecast.textContent='Estimated batch labor: '+new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(result.seconds/3600)+' person-hours';
+      forecast.hidden=false;
+    }
+  }).catch(()=>{});
+}
+
+function appendCalendarBatchChecklist(container,batch) {
+  if(isFutureCalendarBatch(batch.scheduleDate))return;
+  appendCompletionReconciliation(container,administrativeBatchId(batch),async()=>{
+    closeAdminCalendarDayFocus();await loadAdminCalendar();
+  },true,true);
+}
+
+function renderCalendarBatchModal(batch) {
+  const panel=document.getElementById('adminCalendarDayFocus');
+  const title=document.getElementById('adminCalendarDayFocusTitle');
+  const body=document.getElementById('adminCalendarDayFocusBody');
+  panel.classList.add('calendar-batch-modal');
+  title.textContent=batch.item||'Production batch';
+  body.replaceChildren();
+  appendCalendarBatchSummary(body,batch,{includeName:false});
+  appendCalendarBatchChecklist(body,batch);
+  panel.hidden=false;
+  panel.querySelector('button').focus();
+}
+
+function openCalendarBatchById(date,payload,id) {
+  for(const [batchType,list] of [['hijnx',payload.batchHijnx],['sb',payload.batchSb]]){
+    const batchIndex=list.findIndex(batch=>batch.batch_id===id);
+    if(batchIndex>=0){
+      const batch=list[batchIndex];
+      renderCalendarBatchModal({...batch,batchType,batchIndex:batch.legacyIndex??batchIndex,scheduleDate:date});
+      return true;
+    }
+  }
+  return false;
 }
 
 function appendBatchDetail(container, batch) {
@@ -2459,6 +2513,7 @@ function renderAdminFocusedDay(isoDate, payload, projectedTasks, projectedProces
   const body = document.getElementById("adminCalendarDayFocusBody");
   if (!panel || !title || !body) return;
 
+  panel.classList.remove("calendar-batch-modal");
   title.textContent = formatDisplayDate(isoDate);
   body.innerHTML = "";
 
@@ -2486,7 +2541,10 @@ function renderAdminFocusedDay(isoDate, payload, projectedTasks, projectedProces
       block.appendChild(createFocusEmpty("No production batches."));
       return;
     }
-    batches.forEach(batch => appendBatchDetail(block, batch));
+    batches.forEach(batch => {
+      const item=document.createElement("div");item.className="calendar-batch-day-card";
+      appendCalendarBatchSummary(item,batch);appendCalendarBatchChecklist(item,batch);block.append(item);
+    });
   }, "focus-batches");
 
   section("Kitchen Tasks", block => appendTaskFocusDetails(block, projectedTasks, "No kitchen tasks scheduled."), "focus-kitchen");
@@ -2523,6 +2581,7 @@ function closeAdminCalendarDayFocus() {
   if (!panel) return;
 
   panel.hidden = true;
+  panel.classList.remove("calendar-batch-modal");
   if (body) body.innerHTML = "";
 }
 

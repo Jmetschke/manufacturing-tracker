@@ -245,11 +245,23 @@ window.ProductionCardForecasts = (() => {
       if (!response.ok) throw new Error('Could not reopen the calendar batch.');
       const rows = await response.json();
       const payload = parseSchedulePayload(rows[0]?.tasks || '');
-      renderAdminFocusedScheduleDay(target.date,payload,[]);
-      const card = document.querySelector('[data-detail-forecast="' + target.id + '"]');
-      if (card) card.open = true;
-      else showMessage('The batch may have moved. Open it at its current calendar date.', 'error');
+      if(!openCalendarBatchById(target.date,payload,target.id))showMessage('The batch may have moved. Open it at its current calendar date.', 'error');
     },output),output);
+  }
+  async function batchSummary(batch) {
+    if (!batch.batch_id) return null;
+    const data=await request(root+'/batches/'+batch.batch_id);
+    const latest=data.snapshots[0];
+    const profile=data.versions.find(row=>row.id===batch.processPlan?.profileVersionId);
+    let estimate=latest&&!latest.reviewNeeded?latest.estimate:data.currentPreview;
+    // A standardized calendar batch has an explicit published profile. Its
+    // unsaved preview uses the same estimation engine as the batch editor.
+    if(!estimate&&profile?.basis&&data.batch?.quantity>0){
+      estimate=await request('/admin/production-requirements/versions/'+profile.id+'/forecast-preview',{
+        batchQuantity:data.batch.quantity,apply:[],skip:[]
+      }).catch(()=>null);
+    }
+    return {unit:estimate?.scheduledBasis??profile?.basis??null,seconds:estimate?.totalLaborSeconds??null};
   }
   function append(parent,batch) {
     globalThis.ProductionProgress?.card(parent,batch);
@@ -447,5 +459,5 @@ window.ProductionCardForecasts = (() => {
     return failures.length;
   }
 
-  return { calendar, chip, cards, append, editor, capture, afterCalendarSave, returnControl };
+  return {batchSummary, calendar, chip, cards, append, editor, capture, afterCalendarSave, returnControl };
 })();

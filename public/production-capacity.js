@@ -393,9 +393,7 @@ window.ProductionCapacity = (() => {
     return adminFetch('/schedule'+range(cook.date,cook.date)).then(async response=>{
       if(!response.ok) throw new Error('Could not reopen the production card.');
       const rows=await response.json();
-      renderAdminFocusedScheduleDay(cook.date,parseSchedulePayload(rows[0]?.tasks||''),[]);
-      const forecast=document.querySelector('[data-detail-forecast="'+cook.id+'"]');
-      if(forecast) forecast.open=true;
+      if(!openCalendarBatchById(cook.date,parseSchedulePayload(rows[0]?.tasks||''),cook.id))throw Error('The scheduled batch could not be located.');
     });
   }
   function comparison(result,parent,message,allocationEditor) {
