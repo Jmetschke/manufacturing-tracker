@@ -1,0 +1,33 @@
+.facility-task-row {display:grid;gap:8px;padding:10px;border:1px solid #d8ded3;border-radius:5px;background:#fbfcfa;margin-bottom:8px;min-width:0}
+.facility-task-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));gap:8px;align-items:start}
+.facility-task-field {display:grid;gap:4px;font-size:.85rem;font-weight:600;min-width:0}
+.facility-task-field input,.facility-task-field select,.facility-task-field textarea {width:100%;box-sizing:border-box;min-width:0;max-width:100%;margin:0}
+.facility-task-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.facility-task-actions button,.facility-catalog-row button,.facility-assignment-row button,.facility-breakdown button,.facility-task-activity button {width:auto;flex:none;min-height:32px;padding:6px 10px;font-size:.9rem;margin:0}
+.facility-task-row [hidden],#facilityTaskCatalogPanel[hidden]{display:none!important}
+.facility-breakdown {min-width:0;border-top:1px solid #d8ded3;padding:6px 0}
+.facility-breakdown summary {cursor:pointer;font-size:.9rem;font-weight:600}
+.facility-assignment-row,.facility-catalog-row {display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:6px 0}
+.facility-assignment-row label {flex:1 1 100px}
+.facility-catalog-row input {flex:1 1 160px;min-width:0;max-width:100%;box-sizing:border-box}
+#facilityTaskCatalogPanel {padding:8px;border:1px solid #d8ded3;background:#fff}
+.facility-task-activity {display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:8px 0;min-width:0}
+.facility-task-activity .facility-task-field {flex:1 1 100px;max-width:180px}
+.facility-task-activity .facility-task-field:first-child {display:flex;align-items:center;flex:0 1 auto;gap:5px}
+.facility-task-activity input[type=checkbox] {width:auto;min-height:0}
+.facility-task-activity small {flex-basis:100%}
+#scheduleEditor .schedule-task-row,#scheduleEditor .batch-plan-task,#scheduleEditor .event-row-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));min-width:0;align-items:start}
+#scheduleEditor .schedule-task-order {grid-column:1/-1;text-align:left}
+#scheduleEditor .schedule-task-field,#scheduleEditor .schedule-task-actions {grid-column:auto;min-width:0}
+#scheduleEditor .schedule-task-actions {grid-column:1/-1;justify-content:flex-end;align-items:center}
+#scheduleEditor .schedule-task-actions button {flex:none;width:auto;white-space:nowrap;min-height:32px;padding:6px 10px;font-size:.9rem}
+#scheduleEditor .schedule-assignment-panel {grid-column:1/-1;min-width:0}
+#scheduleEditor .schedule-assignment-row {grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr))}
+#scheduleEditor .schedule-task-date,#scheduleEditor input,#scheduleEditor select,#scheduleEditor textarea {min-width:0;max-width:100%;box-sizing:border-box}
+#scheduleEditor .event-row,#scheduleEditor .test-pickup-row,#scheduleEditor .batch-plan-card {min-width:0}
+#scheduleEditor .test-pickup-row {grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))}
+#scheduleEditor .test-pickup-item-picker {min-width:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}
+#scheduleEditor .schedule-task-section,.facility-task-row {grid-template-columns:minmax(0,1fr)}
+#scheduleEditor .schedule-task-section > *, .facility-task-actions,.facility-catalog-row {min-width:0;max-width:100%}
+#scheduleEditor .facility-task-actions button {max-width:100%;white-space:normal}
+#scheduleEditor .event-row-grid > button,#scheduleEditor .test-pickup-row > button,#scheduleEditor .batch-plan-task > button {width:auto;justify-self:start;white-space:normal;min-height:32px;padding:6px 10px;font-size:.9rem}

@@ -1,6 +1,7 @@
 const { randomUUID,createHash } = require('node:crypto');
 const { date,fail,text } = require('./production-requirement-config');
 const { uuid,batches,generatedTasks } = require('./production-identity');
+const facilityTasks=require('../public/facility-task-model');
 const { daysBetween,addDay,weekly,exception,sourcesFor,weekday,instant } = require('./production-availability');
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -27,11 +28,20 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
   for (const row of calendar) {
     const payload = parse(row.tasks);
     const generated = new Set(generatedTasks(payload).map(entry=>entry.task));
-    for (const task of [...(payload.tasks || []),...(payload.processingTasks || [])]) {
+    const ordinary=new Set(payload.tasks||[]);
+    for (const task of [...ordinary,...(payload.processingTasks || [])]) {
       if (!task?.text) continue;
       if(task.processKey&&!/^\d{4}-\d\d-\d\d$/.test(task.scheduleDate||''))continue;
       const parent=task.processKey?batches(payload).find(row=>row.batch.batch_id===task.batch_id):null;
       const productionGenerated = generated.has(task);
+      const facility=ordinary.has(task)&&facilityTasks.isFacility(task);
+      if(facility&&(task.facilityTask||task.facilityEmployeeId||task.facilityEmployee)){
+        for(const day of facilityTasks.plannedDays(task,row.schedule_date))if(day.date>=from&&day.date<=to)lines.push({
+          date:day.date,name:task.text,taskId:task.facilityTaskId,batchId:null,facility:true,generated:false,
+          assignments:day.assignments.map(entry=>({...entry,employeeId:entry.employeeId||resolve(entry.name)})),hours:day.hours,unresolved:day.unresolved,
+          actualHours:task.facilityActuals?.[day.date]?.hours??null});
+        continue;
+      }
       const start = /^\d{4}-\d\d-\d\d$/.test(task.scheduleDate || '') && Number.isFinite(Date.parse(task.scheduleDate))
         ? task.scheduleDate : row.schedule_date;
       const planned = Math.max(0,Number(task.totalHours) || 0);
@@ -57,7 +67,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
       for (const [day,assignments] of dated) if (day >= from && day <= to) lines.push({
         date:day,name:task.text,taskId:task.batch_task_id ?? null,batchId:task.batch_id ?? null,
         ...(task.processKey?{processKey:task.processKey,requirementId:task.requirementId,processCompleted:Boolean(parent?.batch.checklist?.[task.processKey])}:{}),
-        generated:productionGenerated,assignments,hours:assignments.reduce((sum,a)=>sum+a.hours,0),unresolved
+        generated:productionGenerated,...(facility?{facility:true,actualHours:task.facilityActuals?.[day]?.hours??null}:{}),assignments,hours:assignments.reduce((sum,a)=>sum+a.hours,0),unresolved
       });
     }
   }
@@ -396,12 +406,12 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const dayAllocations = allocations.filter(row=>row.work_date===day);
       const dayLegacy = legacy.filter(row=>row.date===day);
       const phases = {Cooking:0,Processing:0,Packaging:0,'Other or Unclassified':0},processHours={};
-      let scheduledForecast=0, creditedForecast=0, scheduledLegacy=0, scheduled=0, assigned=0, unassigned=0, unresolved=false;
+      let scheduledForecast=0, creditedForecast=0, scheduledLegacy=0, scheduledFacility=0, scheduled=0, assigned=0, unassigned=0, unresolved=false;
       const warn = message=>{warnings.add(message);unresolved=true;};
-      function credit(amount,employeeId,phase,hasAssignment=employeeId!=null,processKey) {
+      function credit(amount,employeeId,phase,hasAssignment=employeeId!=null,processKey,facility=false) {
         if(processKey)processHours[processKey]=(processHours[processKey]||0)+amount;
         scheduled+=amount;
-        phases[Object.hasOwn(phases,phase) ? phase : 'Other or Unclassified']+=amount;
+        if(!facility)phases[Object.hasOwn(phases,phase) ? phase : 'Other or Unclassified']+=amount;
         if (hasAssignment) {
           assigned+=amount;
           if (!employeeId || !map.has(employeeId)) warn('An assignment has no active or unambiguous employee identity.');
@@ -434,6 +444,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         }
       }
       for (const entry of dayLegacy) {
+        if(entry.facility)scheduledFacility+=entry.hours;
         scheduledLegacy+=entry.hours;
         if (entry.unresolved) warn('Legacy planned hours lack an unambiguous allocation or exceed their plan.');
         if (replacements.has(entry.taskId)) continue;
@@ -444,8 +455,8 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
           }
         }
         const standardPhase=entry.processKey?require('./standard-processes').PROCESSES.find(row=>row.key===entry.processKey)?.phase:null;
-        for (const item of entry.assignments) credit(item.hours,item.employeeId,standardPhase,Boolean(item.name),entry.processKey);
-        creditedLegacy.push({name:entry.name,hours:entry.hours,batchId:entry.batchId,unresolved:entry.unresolved});
+        for (const item of entry.assignments) credit(item.hours,item.employeeId,standardPhase,Boolean(item.name||item.employeeId),entry.processKey,entry.facility);
+        creditedLegacy.push({name:entry.name,hours:entry.hours,batchId:entry.batchId,unresolved:entry.unresolved,facility:entry.facility===true});
       }
 
       const cooks = catalog.filter(row=>(projectedCookDates.get(row.id)||row.date)===day);
@@ -511,7 +522,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       return {date:day,facility,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
         driving:total('drivingHours'),scheduledWorking:total('scheduledWorking'),
-        available,scheduledForecast,creditedForecast,scheduledLegacy,scheduled,assigned,unassigned,phases,processHours,generated,unallocated,workers,
+        available,scheduledForecast,creditedForecast,scheduledLegacy,scheduledFacility,scheduledProduction:scheduled-scheduledFacility,scheduled,assigned,unassigned,phases,processHours,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
         scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedLegacy,
         cooks:cooks.map(({estimate,...cook})=>({...cook,rateSources:[...new Set((estimate?.rows||[]).map(row=>row.rateProvenance?.label).filter(Boolean))]}))};
@@ -520,7 +531,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const available=results.some(row=>row.available!=null) ? results.reduce((sum,row)=>sum+(row.available??0),0) : null;
     const scheduled=results.reduce((sum,row)=>sum+row.scheduled,0);
     return { hypothetical:Boolean(scenario),days:results,
-      weekly:{available,scheduled,complete,balance:complete ? available-scheduled : null,
+      weekly:{available,scheduled,scheduledFacility:results.reduce((sum,row)=>sum+row.scheduledFacility,0),scheduledProduction:results.reduce((sum,row)=>sum+row.scheduledProduction,0),complete,balance:complete ? available-scheduled : null,
         unallocated:results.some(row=>row.unallocated!=null) ? results.reduce((sum,row)=>sum+(row.unallocated??0),0) : null} };
   }
   function register(app) {

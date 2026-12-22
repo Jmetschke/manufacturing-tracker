@@ -468,7 +468,8 @@ window.OutstandingProduction=(()=>{
           }
           const projected=day.filteredProjected.reduce((sum,row)=>sum+row.hours,0);
           if(projected){const segment=button('Projected '+hours(projected),()=>showRows(day.filteredProjected,day.date+' · Advisory projection'),notice);segment.className='workload-projected';segment.style.flexBasis=(projected/max*100)+'%';bar.append(segment);}
-          const numbers=node('small','Available '+hours(day.available)+' · Confirmed '+hours(day.required)+(day.unknown?' · '+day.unknown+' unknown':''));
+          if(day.facilityHours>0){const facility=node('span','Facility '+hours(day.facilityHours));facility.style.flexBasis=(day.facilityHours/max*100)+'%';facility.style.background='#88652e';facility.title='Facility task labor '+hours(day.facilityHours);bar.append(facility);}
+          const numbers=node('small','Available '+hours(day.available)+' · Confirmed '+hours(day.required)+' · Facility '+hours(day.facilityHours)+(day.unknown?' · '+day.unknown+' unknown':''));
           if(day.available!=null){const marker=node('span');marker.className='workload-capacity-marker';marker.style.left=(day.available/max*100)+'%';bar.append(marker);}
           line.append(dateButton,bar,numbers);chart.append(line);
           const tr=node('tr'),dateCell=node('td');dateCell.append(button(day.date,()=>showRows([...day.filtered,...day.filteredProjected],day.date),notice));tr.append(dateCell);

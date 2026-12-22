@@ -92,7 +92,7 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
     for(const entry of day.legacy||[])if(entry.requirementId&&byRequirement.has(key(entry.batchId,entry.requirementId))&&!replaced.has(entry.taskId)&&!batches.find(batch=>batch.id===entry.batchId)?.requirements.find(req=>req.id===entry.requirementId)?.allocations?.length)recognized+=entry.hours;
     const other=Math.max(0,day.scheduled-recognized);
     const required=other+assigned.reduce((total,row)=>total+row.committedHours,0);
-    return {date:day.date,available:day.available,availabilityComplete:day.availabilityComplete,otherHours:other,
+    return {date:day.date,available:day.available,availabilityComplete:day.availabilityComplete,otherHours:other,facilityHours:day.scheduledFacility??0,
       required,unknown:assigned.filter(row=>row.hours===null).length,facility:day.facility,
       capacity:compare(day.available,required,day.availabilityComplete,assigned.every(row=>row.hours!==null)&&day.demandComplete),
       projected:[],remainingCapacity:day.availabilityComplete&&day.available!==null&&!day.warnings?.some(message=>/unambiguous|unavailable, stale|duplicate|unresolved batch identity/i.test(message))?Math.max(0,day.available-required):null};

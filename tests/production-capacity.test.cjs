@@ -347,3 +347,20 @@ test('calendar adjustments preserve recurring schedules and facility authority',
   await set(service,{...edit,action:'restore'});
   assert.equal((await service.availability(monday,monday)).dates[0].employees[0].net,8);
 });
+
+test('facility task demand is added once alongside production and never deducted from availability',async t=>{
+  const {service,db,batch,requirement,snapshot,calendar,estimate}=await fixture(t);
+  estimate.knownLaborSeconds=32*3600;estimate.totalLaborSeconds=32*3600;estimate.rows[0].laborSeconds=32*3600;
+  const row=db.prepare('SELECT snapshot_json FROM production_forecast_snapshots WHERE id=?').get(snapshot);
+  const saved=JSON.parse(row.snapshot_json);saved.estimate.knownLaborSeconds=32*3600;saved.estimate.totalLaborSeconds=32*3600;saved.estimate.rows[0].laborSeconds=32*3600;
+  db.prepare('UPDATE production_forecast_snapshots SET snapshot_json=? WHERE id=?').run(JSON.stringify(saved),snapshot);
+  // Five workers with eight hours each, independent of facility assignments.
+  for(let id=3;id<=5;id++)db.prepare('INSERT INTO employee_choices VALUES(?,?,1)').run(id,'Worker '+id);
+  await set(service,{employeeIds:[1,2,3,4,5],kind:'weekly',date:monday,payload:pattern({shifts:[period('08:00','16:00')]})});
+  await service.allocation(request({batchId:batch,snapshotId:snapshot,requirementId:requirement,workDate:monday,hours:32}));
+  calendar[0].tasks.tasks.push({facilityTask:true,facilityTaskId:randomUUID(),text:'Facility cleaning',scheduleDate:monday,days:1,totalHours:5,assignments:[],facilityEmployeeId:1,facilityEmployee:'Alex'});
+  const [day]=(await service.dashboard(monday,monday)).days;
+  assert.equal(day.available,40);assert.equal(day.scheduledProduction,32);assert.equal(day.scheduledFacility,5);assert.equal(day.scheduled,37);assert.equal(day.capacity.balance,3);
+  assert.equal(day.workers.find(person=>person.id===1).assigned,5);
+  assert.equal(day.phases.Cooking,32);assert.equal(day.phases['Other or Unclassified'],0);
+});

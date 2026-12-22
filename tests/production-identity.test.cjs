@@ -141,7 +141,7 @@ test('individual task completion follows the ID and leaves same-name occurrences
     updateBatchCompletionFromTask() {}, normalizeCompletionText: text => text.toLowerCase() };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('function parseSchedulePayloadForCleanup'), source.indexOf('const EVENT_EDITABLE_FIELDS')) +
-    source.slice(source.indexOf('function normalizeCompletionFallbackTask'), source.indexOf('async function clearWeekendScheduleTasks')), context);
+    source.slice(source.indexOf('function normalizeCompletionFallbackTask'), source.indexOf('async function writeScheduleDayToDatabases')), context);
   const initial = reconcileProductionIdentity(payload([batch()], [
     task(0), task(0, { sourceTaskOrder: 2, completedDates: ['2026-12-08'] })
   ]), payload());

@@ -2232,6 +2232,7 @@
   </style>
   <link rel="stylesheet" href="/application-shell.css">
   <link rel="stylesheet" href="/operations-overview.css">
+<link rel="stylesheet" href="facility-tasks.css">
 </head>
 <body data-app-location="{{APP_LOCATION}}" data-app-shell="admin">
 
@@ -2743,10 +2744,13 @@
       </section>
       <section class="schedule-editor-group schedule-task-section">
         <div class="schedule-editor-section-header">
-          <h4>Kitchen Tasks</h4>
-          <button type="button" onclick="addScheduleTask()">Add Task</button>
+          <h4>Facility Tasks</h4>
+          <div class="facility-task-actions"><button type="button" onclick="FacilityTasks.add()">Add Task</button><button type="button" onclick="FacilityTasks.manage()">Manage Task List</button></div>
         </div>
+        <div id="facilityTaskCatalogStatus" role="status"></div>
+        <div id="facilityTaskCatalogPanel" hidden></div>
         <div id="scheduleTaskRows"></div>
+        <details id="facilityArchivedTasks" hidden></details>
       </section>
       <section class="schedule-editor-group pickup-group">
         <div class="schedule-editor-section-header">
@@ -2762,6 +2766,7 @@
         </div>
         <div id="batchTaskPlanner" class="batch-task-planner" hidden></div>
         <div id="processingTaskRows"></div>
+        <details id="legacyLinkedTaskPanel" hidden><summary>Legacy linked production tasks</summary><div id="legacyLinkedTaskRows"></div></details>
       </section>
     </div>
     <div class="edit-actions">
@@ -3091,6 +3096,8 @@
 <script src="outstanding-production.js"></script>
 <script src="production-rescheduling.js"></script>
 <script src="operations-overview.js"></script>
+<script src="facility-task-model.js"></script>
+<script src="facility-tasks.js"></script>
 <script src="admin.js"></script>
 
 <script src="/current-packages-print.js"></script>

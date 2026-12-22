@@ -6,6 +6,9 @@ const PWA_CACHE_NAME = "production-tracker-static-v12";
 const STATIC_PATHS = new Set([
   "/app.js",
   "/admin.js",
+  "/facility-task-model.js",
+  "/facility-tasks.js",
+  "/facility-tasks.css",
   "/alerts.js",
   "/pwa-install.js",
   "/dispensary-locations.js",

@@ -39,6 +39,7 @@ function filterDailyIncompleteTasks(tasks, batches) {
   const completedBatches = new Set(batches.filter(batch => !isBatchInProgress(batch))
     .map(batch => `${batch.scheduleDate}\n${batch.batch_id || `${batch.batchType}:${batch.batchIndex}`}`));
   return tasks.filter(task => {
+    if(globalThis.FacilityTaskModel?.isFacility(task,task.taskType))return true;
     if (task.completed || task.completedAny) return false;
     if (!task.sourceBatchKey) return true;
     const key = task.batch_id || task.sourceBatchKey.split(':').slice(0, 2).join(':');

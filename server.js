@@ -1349,14 +1349,6 @@ function isIsoDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
-function isWeekendIsoDate(value) {
-  if (!isIsoDate(value)) return false;
-
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(year, month - 1, day);
-  return date.getDay() === 0 || date.getDay() === 6;
-}
-
 const batchChecklistStepKeys = {
   "Cooking": "cooking",
   "Post Cooking Processing": "postCookingProcessing",
@@ -1768,12 +1760,6 @@ async function ensureCalendarEventIds() {
   }
 }
 
-function removeScheduleTasks(rawValue) {
-  const payload = parseSchedulePayloadForCleanup(rawValue);
-  payload.tasks = payload.tasks.filter(task => productionIdentity.uuid(task?.batch_id));
-  return JSON.stringify(payload);
-}
-
 function normalizeCompletionFallbackTask(value, sourceDate) {
   if (!value || typeof value !== "object") return null;
 
@@ -1884,24 +1870,6 @@ function setScheduleTaskCompletion(rawValue, taskType, taskIndex, activeDate, co
   return JSON.stringify(payload);
 }
 
-async function clearWeekendScheduleTasks() {
-  const rows = await allSql("SELECT schedule_date, tasks FROM schedule_days", [], calendarDb);
-
-  for (const row of rows) {
-    if (!isWeekendIsoDate(row.schedule_date)) continue;
-
-    const payload = parseSchedulePayloadForCleanup(row.tasks);
-    if (!payload.tasks.length) continue;
-
-    const retained = payload.tasks.filter(task => productionIdentity.uuid(task?.batch_id));
-    if (retained.length === payload.tasks.length) continue;
-    payload.tasks = retained;
-    await writeScheduleDayToDatabases(row.schedule_date, JSON.stringify(payload));
-
-    console.log(`Removed weekend calendar tasks from ${row.schedule_date}`);
-  }
-}
-
 async function writeScheduleDayToDatabases(scheduleDate, tasks) {
   if(sharedSchedule)return calendarStore.update(scheduleDate,()=>tasks);
   const sql = `
@@ -2005,6 +1973,10 @@ const productionRequirements = require("./server/production-requirements")({
 productionReadiness.register(app);
 productionRequirements.register(app);
 require('./server/historical-labor-calculator').register(app,{allSql,requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
+const facilityTaskRules = require("./server/facility-tasks");
+const facilityTasks = facilityTaskRules.create({allSql,runSql,getSql,withTransaction,
+  requireAdmin:requireAdminAccessRoute,calendarStore,parseCalendar:parseSchedulePayloadForCleanup,hasAdminAccess});
+facilityTasks.register(app);
 const productionForecastSnapshots = require("./server/production-forecast-snapshots")({
   runSql, getSql, allSql, withTransaction, labor: productionLabor, requirements: productionRequirements,
   requireAdmin: requireAdminAccessRoute
@@ -2446,7 +2418,7 @@ async function initializeDatabase() {
   await addMissingColumn("alert_recipients", "created_at", "TEXT");
   await reconcileCalendarDatabase();
   await ensureCalendarEventIds();
-  await clearWeekendScheduleTasks();
+
 
   // The database becomes the durable item master after first initialization. This
   // prevents names replaced by a master-list import from being re-added on restart.
@@ -2457,6 +2429,7 @@ async function initializeDatabase() {
   await productionProcessTransition.initialize();
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
+  await facilityTasks.initialize();
   await outstandingProduction.initialize();
   await checklistConfirmations.initialize();
   await productionRateExchange.initialize();
@@ -3697,14 +3670,14 @@ app.put("/admin/schedule/:date", async (req, res) => {
       }
       incomingPayload.events = reconcileIncomingEvents(incomingPayload.events, storedEvents, scheduleDate);
       const previousPayload=parseSchedulePayloadForCleanup(previous?.tasks);
+      facilityTaskRules.reconcileDay(incomingPayload,previousPayload);
       productionIdentity.reconcileProductionIdentity(incomingPayload,previousPayload);
       if(productionIdentity.batches(incomingPayload).length){
         let profiles;
         const resolveProfile=async name=>{profiles??=await productionRequirements.standardizedProfiles(scheduleDate);const matches=profiles.filter(row=>row.product_name===name||row.product_name===productionBatchItemAliases[name]);return matches.length===1?matches[0]:null;};
         await standardProcesses.prepareDay(incomingPayload,previousPayload,resolveProfile,scheduleDate);
       }
-      const reconciledTasks = JSON.stringify(incomingPayload);
-      return isWeekendIsoDate(scheduleDate) ? removeScheduleTasks(reconciledTasks) : reconciledTasks;
+      return JSON.stringify(incomingPayload);
     });
     res.json({ message: "Schedule updated", ...saved });
   } catch (err) {

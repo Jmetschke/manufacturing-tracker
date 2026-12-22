@@ -726,6 +726,7 @@ function normalizeScheduleAssignments(value, days) {
 }
 
 function normalizeScheduleTask(task) {
+  if(typeof task==="string")task={text:task};
   const text = String(task && task.text ? task.text : "").trim();
   const item = String(task && task.item ? task.item : "").trim();
   const units = Math.max(0, Number.parseFloat(task && task.units) || 0);
@@ -740,6 +741,7 @@ function normalizeScheduleTask(task) {
     : [];
 
   return {
+    ...FacilityTaskModel.metadata(task||{}),
     text,
     item,
     units,
@@ -759,7 +761,7 @@ function normalizeScheduleTask(task) {
 }
 
 function getTaskDisplayText(task) {
-  return task.item ? `${task.item} - ${task.text}` : task.text;
+  return (task.facilityTask||task.taskType==="tasks"&&FacilityTaskModel.isFacility(task,task.taskType)) ? task.text : task.item ? `${task.item} - ${task.text}` : task.text;
 }
 
 function formatTaskHours(value) {
@@ -885,10 +887,13 @@ function groupDailyTaskAssignments(tasks) {
     const key = generatedTaskKey || `${task.taskType || ""}\n${task.sourceScheduleDate || ""}\n${task.sourceTaskIndex ?? ""}\n${task.sourceBatchKey || ""}\n${task.item || ""}\n${task.text}`;
     if (!groups.has(key)) {
       groups.set(key, {
+        ...FacilityTaskModel.metadata(task,task.activeDate),
+        facilityActualHours:task.facilityActualHours??null,
         item: task.item || "",
         text: task.text,
         taskType: task.taskType || "tasks",
         sourceScheduleDate: task.sourceScheduleDate || "",
+        sourceRevision:task.sourceRevision,
         sourceTaskIndex: Number.isInteger(task.sourceTaskIndex) ? task.sourceTaskIndex : null,
         activeDate: task.activeDate || "",
         batch_id: task.batch_id,
@@ -934,6 +939,7 @@ function groupDailyTaskAssignments(tasks) {
 
 function createProjectedTask(task, row, taskType, taskIndex, activeDate, dayIndex, overrides = {}) {
   return {
+    ...FacilityTaskModel.metadata(task,activeDate),
     item: task.item,
     text: task.text,
     days: task.days,
@@ -947,6 +953,7 @@ function createProjectedTask(task, row, taskType, taskIndex, activeDate, dayInde
     sourceBatchLabel: task.sourceBatchLabel,
     sourceTaskOrder: task.sourceTaskOrder,
     sourceScheduleDate: row.schedule_date,
+    sourceRevision:row.revision,
     sourceTaskIndex: taskIndex,
     taskType,
     activeDate,
@@ -1006,6 +1013,7 @@ async function toggleScheduleTaskCompletion(task, completed, checkbox) {
 }
 
 function appendTaskCompletionControl(item, task) {
+  if(FacilityTaskModel.isFacility(task,task.taskType)){FacilityTasks.activity(item,task,async()=>{await loadSchedule();});return;}
   if (!task.sourceScheduleDate || !task.activeDate || !Number.isInteger(task.sourceTaskIndex)) return;
 
   const label = document.createElement("label");
@@ -1031,7 +1039,7 @@ function appendCalendarTaskSummary(container, tasks) {
 
   const heading = document.createElement("div");
   heading.className = "calendar-kitchen-heading";
-  heading.textContent = "Kitchen Tasks";
+  heading.textContent = "Facility Tasks";
   container.appendChild(heading);
 
   const list = document.createElement("ol");
@@ -1053,7 +1061,7 @@ function appendCalendarTaskSummary(container, tasks) {
 
 function appendTaskFocusDetails(block, projectedTasks, emptyText) {
   const groups = groupDailyTaskAssignments(projectedTasks)
-    .filter(task => task.completed || !task.completedAny);
+    .filter(task => FacilityTaskModel.isFacility(task,task.taskType)||task.completed || !task.completedAny);
   if (!groups.length) {
     block.appendChild(createFocusEmpty(emptyText));
     return;
@@ -1523,11 +1531,11 @@ async function loadDailyReport() {
 
   const cards = [
     createDailyReportCard({
-      title: "Kitchen Tasks",
+      title: "Facility Tasks",
       count: countGroupedTasks(scheduleDay.tasks || []),
-      note: scheduleDay.tasks.length ? "Tap to review assignments" : "No kitchen tasks scheduled",
+      note: scheduleDay.tasks.length ? "Tap to review assignments" : "No facility tasks scheduled",
       className: "kitchen",
-      onFocus: () => showDailyReportFocus("Kitchen Tasks", body => appendTaskFocusDetails(body, scheduleDay.tasks || [], "No kitchen tasks scheduled."))
+      onFocus: () => showDailyReportFocus("Facility Tasks", body => appendTaskFocusDetails(body, scheduleDay.tasks || [], "No facility tasks scheduled."))
     }),
     createDailyReportCard({
       title: "Processing Tasks",
@@ -1599,7 +1607,7 @@ function renderFocusedScheduleDay(isoDate, scheduleDay, deliveries) {
     batches.forEach(batch => appendBatchDetail(block, batch));
   }, "focus-batches");
 
-  section("Kitchen Tasks", block => appendTaskFocusDetails(block, scheduleDay.tasks || [], "No kitchen tasks scheduled."), "focus-kitchen");
+  section("Facility Tasks", block => appendTaskFocusDetails(block, scheduleDay.tasks || [], "No facility tasks scheduled."), "focus-kitchen");
 
   section("Deliveries", block => appendFocusLines(block, deliveries, delivery =>
     `${delivery.calendar_delivery_status}: ${delivery.standard_item_name || delivery.item_name} - QTY ${delivery.package_qty || ""}`.trim(),
@@ -1820,6 +1828,9 @@ function buildActiveScheduleByDate(rows, visibleStart, visibleEnd) {
     });
 
     payload.tasks.forEach((task, taskIndex) => {
+      if((task.facilityTask||task.facilityEmployeeId||task.facilityEmployee)&&FacilityTaskModel.isFacility(task)){
+        FacilityTasks.project(task,row,taskIndex,createProjectedTask,(day,projected)=>{const active=new Date(day+"T00:00:00");if(active<rangeStart||active>rangeEnd)return;if(!activeSchedule.has(day))activeSchedule.set(day,{batchHijnx:[],batchSb:[],events:[],tasks:[],testPickups:[],processingTasks:[]});activeSchedule.get(day).tasks.push(projected);});return;
+      }
       let remainingHours = task.totalHours;
       const startDate = isIsoDate(task.scheduleDate)
         ? dateOnly(new Date(`${task.scheduleDate}T00:00:00`))
@@ -2700,6 +2711,7 @@ function renderScheduleCalendar(weekStart, scheduleByDate, deliveriesByDate) {
     const deliveries = deliveriesByDate.get(isoDate) || [];
     appendEventList(cell, scheduleDay.events || []);
     appendBatchList(cell, scheduleDay);
+    appendCalendarTaskSummary(cell,(scheduleDay.tasks||[]).filter(task=>FacilityTaskModel.isFacility(task,task.taskType)));
     appendTestPickupList(cell, scheduleDay.testPickups || []);
     cell.addEventListener("click", () => renderFocusedScheduleDay(isoDate, scheduleDay, deliveries));
     cell.addEventListener("keydown", event => {
