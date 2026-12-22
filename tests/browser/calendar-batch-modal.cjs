@@ -41,8 +41,8 @@ const {startFixture}=require('./application-shell.cjs');
         const modal=page.locator('#adminCalendarDayFocus');
         await modal.getByText('Quantity: 250 piece',{exact:true}).waitFor();
         await modal.getByText('Estimated batch labor: 2 person-hours',{exact:true}).waitFor();
-        assert.deepEqual(await modal.getByRole('button').allTextContents(),['Close','Edit Batch']);
-        assert.equal(await modal.locator('input,select,details,.forecast-chip').count(),0);
+        assert.deepEqual(await modal.getByRole('button').filter({visible:true}).allTextContents(),['Close','Edit Batch']);
+        assert.equal(await modal.locator('input[type=checkbox],input[type=number],[data-admin-production-checklist],.forecast-chip').count(),0);
         for(const width of [320,390,768,1280]){
           await page.setViewportSize({width,height:850});
           const box=await modal.locator('.calendar-focus-dialog').boundingBox();

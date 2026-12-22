@@ -26,6 +26,7 @@ function printAdminCalendarView() {
 
 async function loadAdminCalendar() {
   const loadSequence = ++adminCalendarLoadSequence;
+  adminCalendarCardsByDate=new Map();adminCalendarCardsSequence=-1;
   if (!adminCalendarStartDate) {
     setDefaultCalendarRange();
   }
@@ -138,7 +139,7 @@ function renderAdminCalendar(gridStart, options = {}) {
     cell.addEventListener("click", event => {
       if (event.target.closest("[draggable=true], button")) return;
       if(!scheduleDay.batchHijnx.length&&!scheduleDay.batchSb.length&&!activeEvents.length&&!activeDeliveries.length&&
-        !scheduleDay.tasks.length&&!scheduleDay.testPickups.length&&!scheduleDay.processingTasks.length) addCalendarBatch(isoDate);
+        !scheduleDay.tasks.length&&!scheduleDay.testPickups.length&&!scheduleDay.processingTasks.length&&!(adminCalendarCardsSequence===adminCalendarLoadSequence&&(adminCalendarCardsByDate.get(isoDate)||[]).length)) addCalendarBatch(isoDate);
       else renderAdminFocusedScheduleDay(isoDate, scheduleDay, activeDeliveries);
     });
     cell.addEventListener("keydown", event => {
@@ -156,15 +157,10 @@ function renderAdminCalendar(gridStart, options = {}) {
       capacity.textContent = "Loading scheduled capacity…";
       cell.appendChild(capacity);
     }
-    if (globalThis.OutstandingProduction) {
-      const allocation = document.createElement("div");
-      allocation.dataset.outstandingWorkDate = isoDate;
-      allocation.addEventListener("click", event => event.stopPropagation());
-      cell.appendChild(allocation);
-    }
     const editButton = document.createElement("button");
     editButton.type = "button";
-    editButton.textContent = "Edit";
+    editButton.textContent = "Edit Day";
+    editButton.className="calendar-edit-day";
     editButton.addEventListener("click", event => {
       event.stopPropagation();
       editScheduleDay(isoDate);
@@ -182,26 +178,27 @@ let calendarEventMovePending = false;
 
 function setupCalendarEventDrag(item, event) {
   item.draggable = true;
-  item.setAttribute("role", "button");
-  item.setAttribute("aria-pressed", "false");
+  if(!event.grouped){item.setAttribute("role", "button");item.setAttribute("aria-pressed", "false");}
   const select = () => {
     document.querySelectorAll(".calendar-card-selected").forEach(card => {
       card.classList.remove("calendar-card-selected");
-      card.setAttribute("aria-pressed", "false");
+      if(card.getAttribute("role")==="button")card.setAttribute("aria-pressed", "false");
     });
     item.classList.add("calendar-card-selected");
-    item.setAttribute("aria-pressed", "true");
+    if(!event.grouped)item.setAttribute("aria-pressed", "true");
   };
   item.addEventListener("click", click => { click.stopPropagation(); select(); event.open?.(); });
-  item.addEventListener("keydown", key => {
+  if(!event.grouped)item.addEventListener("keydown", key => {
     key.stopPropagation();
     if (key.key === "Enter" || key.key === " ") { key.preventDefault(); select(); event.open?.(); }
   });
-  item.tabIndex = 0;
+  if(!event.grouped)item.tabIndex = 0;
   item.title = event.kind === "batch" ? "Open batch details or drag to move the cook." :
-    event.kind === "allocation" ? "Open the allocation or drag to propose a new work date." :
+    event.kind === "allocation" ? (event.grouped?"Open batch details or drag to propose a new task date.":"Open the allocation or drag to propose a new work date.") :
       "Select and drag this event to another day. The drop date becomes the new start date.";
   item.addEventListener("dragstart", drag => {
+    if(drag.target!==item)return;
+    drag.stopPropagation();
     if (calendarEventMovePending || scheduleDaySavePending) { drag.preventDefault(); return; }
     select();
     calendarDraggedEvent = { ...event };
@@ -209,7 +206,8 @@ function setupCalendarEventDrag(item, event) {
     drag.dataTransfer.setData("text/plain", event.id || `${event.batchType}:${event.batchIndex}`);
     item.classList.add("calendar-event-dragging");
   });
-  item.addEventListener("dragend", () => {
+  item.addEventListener("dragend", event => {
+    if(event.target!==item)return;event.stopPropagation();
     calendarDraggedEvent = null;
     item.classList.remove("calendar-event-dragging");
     document.querySelectorAll(".calendar-drop-target").forEach(cell => cell.classList.remove("calendar-drop-target"));

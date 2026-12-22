@@ -99,3 +99,51 @@ function dueWork(batch,today){
   return [...due];
 }
 module.exports.dueWork=dueWork;
+
+
+// Calendar presentation uses permanent identity and work date, never product text.
+function calendarCards(batches,from,to){
+  const cards=[];
+  for(const batch of batches){
+    if(batch.missingCalendar||batch.duplicate)continue;
+    const byDate=new Map();
+    function card(date){
+      if(date<from||date>to)return null;
+      if(!byDate.has(date))byDate.set(date,{batchId:batch.id,permanent:batch.permanent,product:batch.name,
+        brand:batch.brand,number:batch.number,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,date,tasks:[]});
+      return byDate.get(date);
+    }
+    card(batch.cookDate);
+    function merge(date,id,name,completed,checklistId,generated,allocation){
+      const group=card(date);if(!group)return;
+      let task=group.tasks.find(row=>row.id===id);
+      if(!task){task={id,name,completed,checklistIds:[],generated:false,generatedAssignments:[],allocations:[]};group.tasks.push(task);}
+      task.completed=task.completed&&completed;
+      if(checklistId&&!task.checklistIds.includes(checklistId))task.checklistIds.push(checklistId);
+      if(generated){
+        task.generated=true;
+        if(!task.generatedAssignments.some(row=>row.taskId===generated.taskId&&row.startDate===generated.startDate))task.generatedAssignments.push(generated);
+      }
+      if(allocation&&!task.allocations.some(row=>row.allocationId===allocation.allocationId))task.allocations.push(allocation);
+    }
+    for(const scheduled of batch.scheduledTasks||[]){
+      for(const day of scheduledDays(scheduled)){
+        const req=batch.requirements.find(row=>row.id===scheduled.id||
+          row.allocations?.some(allocation=>allocation.work_date===day.date&&allocation.legacy_task_id===scheduled.taskId));
+        const id=req?.id||scheduled.id;
+        if(!id)continue;
+        const name=scheduled.name||req?.name||batch.worklist?.find(row=>row.id===scheduled.id)?.name||'Production task';
+        merge(day.date,id,name,scheduled.completed,scheduled.id,{taskId:scheduled.taskId,startDate:scheduled.date,days:scheduled.days});
+      }
+    }
+    for(const req of batch.requirements||[])for(const allocation of req.allocations||[]){
+      const day=allocation.work_date;
+      merge(day,req.id,req.name,req.status==='completed'&&!outstanding(req),req.id,false,
+        {allocationId:allocation.allocation_id,batchId:batch.id,requirementId:req.id,date:day,hours:allocation.minutes/60});
+    }
+    for(const group of byDate.values())cards.push(group);
+  }
+  return cards.sort((a,b)=>a.date.localeCompare(b.date)||a.cookDate.localeCompare(b.cookDate)||
+    a.brand.localeCompare(b.brand)||(a.number??0)-(b.number??0)||a.batchId.localeCompare(b.batchId));
+}
+module.exports.calendarCards=calendarCards;

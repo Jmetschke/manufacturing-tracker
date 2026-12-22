@@ -3648,6 +3648,29 @@ app.get('/admin/standard-process-profiles',async(req,res)=>{
   try{const profiles=await productionRequirements.standardizedProfiles(req.query.date||undefined);res.json(profiles.map(row=>({id:row.id,itemId:row.item_id,name:row.product_name,processes:row.requirements.map(req=>({key:req.processKey,id:req.id,name:req.name,applicable:req.disposition==='included'}))})));}
   catch(error){res.status(error.status||500).json({message:error.status?error.message:'Standard process profiles unavailable.'});}
 });
+// Move only the selected generated task's start date. The calendar remains
+// authoritative and the existing cook identity, task identity and evidence stay intact.
+app.put("/admin/schedule/generated-task-date", async (req,res)=>{
+  if(!requireAdminAccessRoute(req,res))return;
+  const {sourceDate,newDate,batch_id,batch_task_id,base_revision}=req.body||{};
+  const validDay=value=>isIsoDate(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
+  if(!validDay(sourceDate)||!validDay(newDate)||!productionIdentity.uuid(batch_id)||!productionIdentity.uuid(batch_task_id))return res.status(400).send("Choose a valid production task and date.");
+  try{
+    await productionRescheduling.pendingGuard(batch_id);
+    const saved=await calendarStore.save(sourceDate,base_revision,previous=>{
+      if(!previous)throw productionIdentity.conflict("The original cook day no longer exists.");
+      const payload=parseSchedulePayloadForCleanup(previous.tasks);
+      productionIdentity.findBatch(payload,{batch_id});
+      const matches=productionIdentity.generatedTasks(payload).filter(({task})=>task.batch_id===batch_id&&task.batch_task_id===batch_task_id);
+      if(matches.length!==1)throw productionIdentity.conflict("The scheduled task changed. Refresh the calendar.");
+      matches[0].task.scheduleDate=newDate;
+      matches[0].task.generatedTaskPlanned=true;
+      return JSON.stringify(payload);
+    });
+    res.json(saved);
+  }catch(error){res.status(error.status||500).send(error.status?error.message:"Could not reschedule the production task.");}
+});
+
 app.put("/admin/schedule/:date", async (req, res) => {
   const scheduleDate = req.params.date;
   const tasks = String(req.body.tasks || "").trim();

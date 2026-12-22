@@ -115,9 +115,11 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
       await page.goto('/admin.html#section=calendar');
       const activate=locator=>mobile ? locator.tap() : locator.click();
       const source=page.locator('[data-schedule-date="'+(mobile?monday:date)+'"]');
-      await source.locator('.admin-batch-item').waitFor();
+      await source.locator('.admin-batch-item[data-calendar-batch-id="'+batch.id+'"]').waitFor();
       if(mobile) {
-        await activate(source.getByRole('button',{name:'Move Cook',exact:true}));
+        await activate(source.locator('[data-calendar-batch-id="'+batch.id+'"]').getByRole('button',{name:'View Batch',exact:true}));
+        await activate(page.locator('#adminCalendarDayFocus').getByText('Scheduling actions',{exact:true}));
+        await activate(page.locator('#adminCalendarDayFocus').getByRole('button',{name:'Move Cook',exact:true}));
         await page.getByLabel('New cook date').fill(wednesday);
         await activate(page.getByRole('button',{name:'Review Cook Move',exact:true}));
         await page.getByLabel('Rescheduling option').selectOption('B');
@@ -125,7 +127,7 @@ const friday=day(0),monday=day(3),tuesday=day(4),wednesday=day(5);
       } else {
         const target=page.locator('[data-schedule-date="'+monday+'"]');
         const transfer=await page.evaluateHandle(()=>new DataTransfer());
-        await source.locator('.admin-batch-item').dispatchEvent('dragstart',{dataTransfer:transfer});
+        await source.locator('.admin-batch-item[data-calendar-batch-id="'+batch.id+'"]').dispatchEvent('dragstart',{dataTransfer:transfer});
         await target.dispatchEvent('dragover',{dataTransfer:transfer});
         await target.dispatchEvent('drop',{dataTransfer:transfer});
         await page.getByRole('heading',{name:'Review Production Cook Reschedule'}).waitFor();

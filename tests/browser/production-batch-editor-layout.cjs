@@ -52,9 +52,9 @@ async function verify(browser,engine,location,mode){
     const original=JSON.parse((await schedule()).tasks);
     const page=await admin.newPage();await page.goto('/admin.html#section=calendar');await page.waitForLoadState('networkidle');
     const dateCell=page.locator(`[data-schedule-date="${day}"]`);
-    try{await dateCell.getByRole('button',{name:'Edit',exact:true}).waitFor({timeout:10000});}
+    try{await dateCell.getByRole('button',{name:'Edit Day',exact:true}).waitFor({timeout:10000});}
     catch{await page.evaluate(()=>showAdminTab('calendar'));}
-    await dateCell.getByRole('button',{name:'Edit',exact:true}).click();
+    await dateCell.getByRole('button',{name:'Edit Day',exact:true}).click();
     const editor=page.locator('#scheduleEditor'),hi=editor.locator('#batchHijnxRows .batch-row'),sb=editor.locator('#batchSbRows .batch-row');
     await editor.getByRole('button',{name:'Add Hijnx Batch',exact:true}).click();
     await hi.last().getByLabel('Production item').selectOption({label:product});await hi.last().getByLabel('Batch quantity').fill('345');
@@ -78,7 +78,7 @@ async function verify(browser,engine,location,mode){
     assert.equal(current.batchHijnx[2].units,'345');assert.equal(current.batchHijnx[2].processPlan.profileVersionId,profile.id);
     assert.deepEqual(current.batchSb.map(row=>row.units),['200','100']);assert.equal(current.processingTasks.filter(task=>task.batch_id===current.batchHijnx[2].batch_id).length,5);
     // Reopen the authoritative saved date and verify permanent identity and N/A representation.
-    await dateCell.getByRole('button',{name:'Edit',exact:true}).click();
+    await dateCell.getByRole('button',{name:'Edit Day',exact:true}).click();
     assert.equal(await hi.last().getAttribute('data-batch-id'),current.batchHijnx[2].batch_id);
     assert.equal(await hi.last().locator('label[title="Not Applicable"]').count(),1);
     assert.ok(await hi.last().locator('.batch-checklist-input').first().isDisabled());

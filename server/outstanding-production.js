@@ -192,7 +192,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       for(const {task,field,index} of generated)legacyRows.push({id:task.batch_task_id||'generated:'+field+':'+index,name:task.text||'Manufacturing task',status:task.completedDates?.length?'completed':'ready'});
       for(const req of requirements)if(!legacyRows.some(line=>line.id===req.id)&&!['cancelled','closed','not_applicable'].includes(req.status))legacyRows.push({id:req.id,name:req.name,status:req.status});
       const worklist=plan?standardRows.map(req=>({id:req.id,name:req.name,status:req.status})):legacyRows;
-      const scheduledTasks=generated.map(({task,field,index})=>({id:task.processKey?(task.requirementId||standardRows.find(req=>req.processKey===task.processKey)?.id):task.batch_task_id||'generated:'+field+':'+index,
+      const scheduledTasks=generated.map(({task,field,index})=>({name:task.text||'Manufacturing task',taskId:task.batch_task_id,id:task.processKey?(task.requirementId||standardRows.find(req=>req.processKey===task.processKey)?.id):task.batch_task_id||'generated:'+field+':'+index,
         date:task.scheduleDate||(!task.processKey&&task.assignments?.length?row.schedule_date:""),days:task.days,hours:task.totalHours,assignments:task.assignments||[],completed:task.processKey?Boolean(entry.batch.checklist?.[task.processKey]):Boolean(task.completedDates?.length),standard:Boolean(task.processKey)}));
 
       items.set(id,{id,permanent,name:entry.name,itemId:plan?.itemId??forecast?.itemId ?? null,processPlan:plan??null,brand:entry.type,
@@ -1057,6 +1057,11 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     app.get('/admin/production-performance/planning',wrap(true,req=>planning(req.query.from,req.query.to)));
     app.get(root+'/overview',wrap(true,req=>overview(req.query.from,req.query.to)));
     app.get(root+'/calendar-work',wrap(true,req=>calendarWork(req.query)));
+    app.get(root+'/calendar-cards',wrap(true,async req=>{
+      const from=date(req.query.from,false),to=date(req.query.to,false);
+      if(to<from||Date.parse(to)-Date.parse(from)>42*86400000)throw fail('Choose up to six weeks.');
+      return {cards:workState.calendarCards(await catalog(),from,to)};
+    }));
     app.get(root+'/schedule',wrap(true,req=>schedule(req.query.date)));
     app.get(root+'/today',wrap(true,todayWorklist));
     app.get(root+'/batches/:id',wrap(true,async req=>{

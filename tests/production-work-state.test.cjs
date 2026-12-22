@@ -42,3 +42,23 @@ test('daily worklist includes each unfinished explicitly scheduled requirement o
   assert.deepEqual(dueWork({...model,worklist:model.worklist.map(row=>({...row,status:'completed'}))},today),[]);
   assert.deepEqual(dueWork({...model,worklist:model.worklist.map(row=>({...row,status:'completed'})),requirements:[{...req('Cooking',[today],'completed'),review:{reworkSeconds:3600}}]},today),['Cooking']);
 });
+
+test('calendar cards group by permanent batch and date, merge generated and independent requirement assignments and retain completed tasks',()=>{
+  const {calendarCards}=require('../server/production-work-state');
+  const next='2026-12-18';
+  const first={id:'batch-a',permanent:true,name:'Same product',brand:'hijnx',number:1,quantity:100,cookDate:today,
+    scheduledTasks:[{id:'cooking',taskId:'generated-cook',name:'Cooking',date:today,standard:true,days:1,completed:true},
+      {id:'packing',taskId:'generated-pack',name:'Packaging',date:next,standard:true,days:1,completed:false}],
+    requirements:[req('cooking',[today],'completed'),req('packing',[today,next,next])]};
+  const second={...first,id:'batch-b',number:2,scheduledTasks:[],requirements:[req('packing',[today])]};
+  const cards=calendarCards([first,second],today,next);
+  assert.equal(cards.length,3);
+  const current=cards.find(row=>row.batchId==='batch-a'&&row.date===today);
+  assert.deepEqual(current.tasks.map(row=>row.id),['cooking','packing']);
+  assert.equal(current.tasks[0].completed,true);
+  assert.equal(current.tasks[0].allocations.length,1);
+  const tomorrow=cards.find(row=>row.batchId==='batch-a'&&row.date===next);
+  assert.deepEqual(tomorrow.tasks.map(row=>row.id),['packing']);
+  assert.equal(tomorrow.tasks[0].allocations.length,2);
+  assert.equal(cards.filter(row=>row.date===today).length,2);
+});

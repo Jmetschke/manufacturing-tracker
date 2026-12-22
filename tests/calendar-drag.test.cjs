@@ -20,7 +20,9 @@ test('drag targets submit the event identity and both revisions, then apply save
   vm.createContext(ctx); vm.runInContext('let calendarDraggedEvent = null;' + code, ctx);
   ctx.setupCalendarEventDrag(item, { id: 'id', sourceDate: '2026-11-09', date: '2026-11-09' });
   ctx.setupCalendarDropTarget(cell, '2026-11-10');
-  const drag = { dataTransfer: { setData() {} }, preventDefault() {}, stopPropagation() {} };
+  const drag = { target:item, dataTransfer: { setData() {} }, preventDefault() {}, stopPropagation() {} };
+  item.listeners.dragstart({...drag,target:cell});
+  assert.equal(drag.dataTransfer.effectAllowed,undefined);
   item.listeners.dragstart(drag);
   assert.equal(drag.dataTransfer.effectAllowed, 'move');
   cell.listeners.dragover(drag);
