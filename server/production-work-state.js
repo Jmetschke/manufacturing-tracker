@@ -92,6 +92,7 @@ function dueWork(batch,today){
   if(batch.closed||batch.duplicate||batch.missingCalendar)return [];
   const applicable=(batch.worklist||[]).filter(row=>!['cancelled','closed','not_applicable'].includes(row.status));
   const unfinished=new Set(applicable.filter(outstanding).map(row=>row.id));
+  for(const req of batch.requirements||[])if(req.review?.reworkSeconds>0)unfinished.add(req.id);
   const due=new Set();
   for(const req of batch.requirements||[])if(unfinished.has(req.id)&&req.allocations?.some(row=>row.work_date===today))due.add(req.id);
   for(const task of batch.scheduledTasks||[])if(!task.completed&&unfinished.has(task.id)&&scheduledDays(task).some(row=>row.date===today))due.add(task.id);

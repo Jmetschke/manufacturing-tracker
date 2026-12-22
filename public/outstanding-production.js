@@ -231,7 +231,7 @@ window.OutstandingProduction=(()=>{
     const heading=item.querySelector('summary');heading.className='production-work-card-summary';
     const tasks=(batch.worklist||batch.requirements||[]).filter(row=>!['cancelled','closed','not_applicable'].includes(row.status));
     const completed=tasks.filter(row=>row.status==='completed').length;
-    const next=tasks.find(row=>row.status!=='completed');
+    const next=tasks.find(row=>row.status!=='completed')||(batch.requirements||[]).find(row=>row.review?.reworkSeconds>0);
     const name=node('strong',batch.name);name.className='production-work-card-name';
     const info=node('span',[batch.brand==='sb'?'Snackbar':batch.brand==='hijnx'?'Hijnx':batch.brand,
       (batch.quantity??'Quantity unknown')+' '+(batch.basis||'units'),batch.priority===1?'High priority':batch.priority===3?'Low priority':null].filter(Boolean).join(' · '));

@@ -40,4 +40,5 @@ test('daily worklist includes each unfinished explicitly scheduled requirement o
   assert.deepEqual(dueWork({...model,missingCalendar:true},today),[]);
   assert.deepEqual(dueWork({...model,requirements:[],scheduledTasks:[]},today),[]);
   assert.deepEqual(dueWork({...model,worklist:model.worklist.map(row=>({...row,status:'completed'}))},today),[]);
+  assert.deepEqual(dueWork({...model,worklist:model.worklist.map(row=>({...row,status:'completed'})),requirements:[{...req('Cooking',[today],'completed'),review:{reworkSeconds:3600}}]},today),['Cooking']);
 });

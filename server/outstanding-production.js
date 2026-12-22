@@ -352,7 +352,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       }).filter(batch=>{
         if(query.scope==='future')return batch.cookDate>today&&!batch.exception.active;
         if(['all','historical','closed'].includes(query.scope))return true;
-        if(batch.worklist?.length&&batch.worklist.every(row=>terminal.has(row.status)))return false;
+        if(batch.worklist?.length&&batch.worklist.every(row=>terminal.has(row.status))&&!batch.requirements.some(req=>req.review?.reworkSeconds>0))return false;
         return batch.exception.active||!batch.historical&&batch.exception.issues.includes('overdue');
       });
       assessed.sort((a,b)=>order.indexOf(a.exception.group)-order.indexOf(b.exception.group)||a.priority-b.priority||
