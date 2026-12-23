@@ -49,6 +49,14 @@ const activityAlerts = createActivityAlerts({
   wasPublished: async key => Boolean(await getSql("SELECT 1 FROM alerts WHERE event_key = ?", [key]))
 });
 const deliveryAssignments = require("./server/delivery-assignments");
+const deliveryOptions = { readWorkbook: readXlsxFile, runSql, allSql, getSql, withTransaction,
+  cardsAdded: activityAlerts.deliveryCardsAdded, recordManual: db.deploymentIdentity?.code === 'IL'
+    ? (tx, source) => dropboxDelivery.recordManual(tx, source) : undefined };
+const deliveryService = deliveryAssignments.createService(deliveryOptions);
+const dropboxDelivery = require('./server/dropbox-delivery-sync').create({
+  location: db.deploymentIdentity?.code, runSql, getSql, withTransaction, delivery: deliveryService, requireAdmin: requireAdminAccessRoute
+});
+
 const bulkInventory = require("./server/bulk-inventory")({
   runSql, allSql, getSql, withTransaction, auditSaved: activityAlerts.auditSaved
 });
@@ -2080,6 +2088,7 @@ async function initializeDatabase() {
   if(authority && !sharedSchedule)throw new Error("This primary database has a reviewed calendar cutover. Keep CALENDAR_AUTHORITY=primary.");
   if(sharedSchedule)await sharedSchedule.initialize();
   await deliveryAssignments.initialize(runSql);
+  if (dropboxDelivery) await dropboxDelivery.initialize();
 
   await employees.initialize();
   await runSql(`
@@ -2754,8 +2763,9 @@ deliveryAssignments.register(app, {
     type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
     limit: "14mb"
   }),
-  readWorkbook: readXlsxFile, runSql, allSql, getSql, withTransaction, cardsAdded: activityAlerts.deliveryCardsAdded
+  ...deliveryOptions, service: deliveryService
 });
+if (dropboxDelivery) dropboxDelivery.register(app);
 
 app.post("/active-skus/import-preview", express.raw({
   type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
@@ -6176,6 +6186,7 @@ initializeDatabase()
   .then(() => {
     app.listen(PORT, () => {
       console.log("Running on port " + PORT);
+      dropboxDelivery?.start();
       let running = false;
       async function checkActivityAlerts() {
         if (running) return;

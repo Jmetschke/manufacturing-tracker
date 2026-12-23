@@ -239,6 +239,7 @@ const DeliveryAssignments = (() => {
         render();
       }
       loaded = true;
+      panel.dispatchEvent(new Event('delivery-loaded'));
       if (status.dataset.loadError) {
         status.textContent = '';
         delete status.dataset.loadError;
@@ -249,6 +250,70 @@ const DeliveryAssignments = (() => {
         status.textContent = error.message;
       }
     }
+  }
+
+  // Illinois has a separate administrative sync control; New York keeps the manual-only workspace.
+  if (document.body.dataset.appLocation === 'IL') {
+    const box = document.createElement('section');
+    box.className = 'delivery-dropbox-sync';
+    box.innerHTML = `
+      <div class="delivery-dropbox-heading"><h3>Dropbox synchronization</h3><span data-sync-connection role="status"></span></div>
+      <dl data-sync-details></dl>
+      <p data-sync-warning role="status"></p>
+      <div class="delivery-dropbox-actions">
+        <button type="button" data-sync-now>Sync Now</button>
+        <button type="button" data-sync-toggle></button>
+      </div>`;
+    panel.querySelector('.delivery-assignment-toolbar').after(box);
+    const details = box.querySelector('[data-sync-details]');
+    const connection = box.querySelector('[data-sync-connection]');
+    const warning = box.querySelector('[data-sync-warning]');
+    const syncNow = box.querySelector('[data-sync-now]');
+    const toggle = box.querySelector('[data-sync-toggle]');
+    let syncState, pending = false, previousScheduleUpdate;
+    const time = value => value ? new Date(value).toLocaleString('en-US', { timeZone: 'America/Chicago', dateStyle: 'short', timeStyle: 'short' }) : '—';
+    function showSync(state) {
+      syncState = state;
+      connection.textContent = state.busy ? 'Checking…' : state.connection;
+      const entries = [
+        ['Automatic sync', state.automatic ? 'Enabled · every ' + state.intervalSeconds / 60 + ' min' : 'Paused'],
+        ['Last checked (CT)', time(state.lastChecked)], ['Last Dropbox import (CT)', time(state.lastSuccess)],
+        ['Next check (CT)', time(state.nextCheck)], ['Last schedule source', state.lastSource || 'Existing schedule'],
+        ['Schedule updated (CT)', time(state.lastScheduleAt)],
+        ['Last Dropbox import', state.counts ? state.counts.cards + ' cards · ' + state.counts.stops + ' stops' : '—'],
+        ['Skipped without driver', state.counts?.missingDriver ?? '—']
+      ];
+      details.replaceChildren(...entries.flatMap(([label, value]) => {
+        const term = document.createElement('dt'), description = document.createElement('dd');
+        term.textContent = label; description.textContent = value; return [term, description];
+      }));
+      warning.textContent = state.warning || (state.counts?.conflictingDetails ? state.counts.conflictingDetails + ' conflicting delivery details on last import.' : '');
+      const unavailable = !state.environmentEnabled || !state.configured;
+      syncNow.disabled = pending || state.busy || unavailable;
+      toggle.disabled = pending || unavailable;
+      toggle.textContent = state.automatic ? 'Pause Automatic Sync' : 'Enable Automatic Sync';
+      if (previousScheduleUpdate !== undefined && state.lastScheduleAt !== previousScheduleUpdate && !grid.contains(document.activeElement)) load();
+      previousScheduleUpdate = state.lastScheduleAt;
+    }
+    async function refreshSync() {
+      if (pending || panel.hidden || !panel.getClientRects().length) return;
+      try { showSync(await send('/admin/delivery-dropbox')); }
+      catch (error) { connection.textContent = 'Unavailable'; warning.textContent = error.message; syncNow.disabled = toggle.disabled = true; }
+    }
+    async function act(url, options) {
+      if (pending) return;
+      pending = true; syncNow.disabled = toggle.disabled = true; connection.textContent = 'Checking…';
+      try { showSync(await send(url, options)); await load(); }
+      catch (error) { warning.textContent = error.message; }
+      finally { pending = false; await refreshSync(); }
+    }
+    syncNow.disabled = toggle.disabled = true;
+    syncNow.onclick = () => act('/admin/delivery-dropbox/sync', { method: 'POST' });
+    toggle.onclick = () => act('/admin/delivery-dropbox/automatic', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !syncState?.automatic }) });
+    window.setInterval(refreshSync, 10000);
+    document.addEventListener('visibilitychange', refreshSync);
+    panel.addEventListener('delivery-loaded', refreshSync);
   }
 
   const importForm = panel.querySelector('[data-import-delivery]');
@@ -283,6 +348,7 @@ const DeliveryAssignments = (() => {
       delete status.dataset.loadError;
       status.textContent = messages.join(' ');
       fileInput.value = '';
+      panel.dispatchEvent(new Event('delivery-loaded'));
     } catch (error) {
       status.textContent = error.message;
     } finally {

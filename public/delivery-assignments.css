@@ -128,3 +128,14 @@
   .delivery-day-navigation:not([hidden]) { justify-content: space-between; }
   .delivery-day-navigation small { display: block; color: rgb(32 48 57 / 70%); text-align: center; }
 }
+
+.delivery-dropbox-sync {border:1px solid #a1aeb2;border-radius:6px;padding:12px;margin:10px 0;background:#f7f9fa}
+.delivery-dropbox-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.delivery-dropbox-heading h3 {margin:0;font-size:1rem}
+.delivery-dropbox-heading span {font-size:.85rem;font-weight:600}
+.delivery-dropbox-sync dl {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 10px;margin:10px 0;font-size:.86rem}
+.delivery-dropbox-sync dt {color:#44515b}
+.delivery-dropbox-sync dd {margin:0;overflow-wrap:anywhere;font-weight:600}
+.delivery-dropbox-sync p {margin:6px 0;font-size:.85rem}
+.delivery-dropbox-actions {display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:760px) {.delivery-dropbox-sync dl {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}

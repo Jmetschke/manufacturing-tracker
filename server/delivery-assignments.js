@@ -116,7 +116,7 @@ async function initialize(runSql) {
   await runSql('CREATE INDEX IF NOT EXISTS delivery_assignments_date ON delivery_assignments(delivery_date, id)');
 }
 
-function register(app, { raw, readWorkbook, runSql, allSql, getSql, withTransaction, cardsAdded, clock = () => new Date() }) {
+function createService({ readWorkbook, runSql, allSql, withTransaction, cardsAdded, clock = () => new Date(), recordManual }) {
   const cardKey = ({ date, driver }) => JSON.stringify([date, cellText(driver).replace(/\s+/g, ' ').toLowerCase()]);
   function notifyAdded(cards) {
     if (!cardsAdded || !cards.length) return;
@@ -128,44 +128,59 @@ function register(app, { raw, readWorkbook, runSql, allSql, getSql, withTransact
     assignments: (await allSql('SELECT * FROM delivery_assignments ORDER BY delivery_date, id', [], tx))
       .map(({ id, delivery_date, revision, card }) => ({ ...JSON.parse(card), id, date: delivery_date, revision }))
   });
+
+  async function parseWorkbook(buffer, now = clock()) {
+    let rows;
+    try {
+      if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error();
+      rows = await readWorkbook(buffer, { sheet: SHEET });
+    } catch {
+      throw Object.assign(new Error('Choose a delivery workbook with the ORDERS TO DELIVER sheet. Existing assignments were preserved.'), { status: 400 });
+    }
+    let parsed;
+    try { parsed = parseDeliveryAssignments(rows, now); }
+    catch (error) { throw Object.assign(new Error(error.message + ' Existing assignments were preserved.'), { status: 400 }); }
+    if (!parsed.assignments.length) throw Object.assign(new Error('No valid deliveries for today or upcoming dates were found. Existing assignments were preserved.'), { status: 400 });
+    return parsed;
+  }
+  async function replace(parsed, tx, now) {
+    const { today, assignments, missingDriver, conflictingDetails } = parsed;
+    const existing = await allSql('SELECT delivery_date, card FROM delivery_assignments WHERE delivery_date >= ?', [today], tx);
+    const keys = new Set(existing.map(row => cardKey({ date: row.delivery_date, driver: JSON.parse(row.card).driver })));
+    await runSql('DELETE FROM delivery_assignments WHERE delivery_date >= ?', [today], tx);
+    for (const { date, ...card } of assignments) {
+      await runSql('INSERT INTO delivery_assignments (delivery_date, card) VALUES (?, ?)', [date, JSON.stringify(card)], tx);
+    }
+    const schedule = await readSchedule(tx, now);
+    const added = schedule.assignments.filter(card => card.date >= today && !keys.has(cardKey(card)));
+    return { ...schedule, added, importedCount: assignments.length, missingDriver, conflictingDetails };
+  }
+  async function manualImport(buffer) {
+    const now = clock();
+    const parsed = await parseWorkbook(buffer, now);
+    const { added, ...result } = await withTransaction(async tx => {
+      const saved = await replace(parsed, tx, now);
+      if (recordManual) await recordManual(tx, 'manual upload');
+      return saved;
+    });
+    notifyAdded(added);
+    return result;
+  }
+  return { readSchedule, parseWorkbook, replace, manualImport, notifyAdded };
+}
+
+function register(app, options) {
+  const { raw, getSql, withTransaction, recordManual } = options;
+  const service = options.service || createService(options);
+  const { readSchedule, manualImport, notifyAdded } = service;
   app.get('/delivery-assignments', async (req, res) => {
     try { res.set('Cache-Control', 'no-store').json(await readSchedule()); }
     catch (error) { console.error('Delivery schedule load:', error.message); res.status(500).json({ message: 'Could not load the delivery schedule.' }); }
   });
   app.post('/delivery-assignments/import', raw, async (req, res) => {
-    let rows;
-    try {
-      if (!Buffer.isBuffer(req.body) || !req.body.length) throw new Error();
-      rows = await readWorkbook(req.body, { sheet: SHEET });
-    } catch {
-      return res.status(400).json({ message: 'Choose a delivery workbook with the ORDERS TO DELIVER sheet. Existing assignments were preserved.' });
-    }
-    const now = clock();
-    let parsed;
-    try {
-      parsed = parseDeliveryAssignments(rows, now);
-    } catch (error) {
-      return res.status(400).json({ message: error.message + ' Existing assignments were preserved.' });
-    }
-    const { today, assignments, missingDriver, conflictingDetails } = parsed;
-    if (!assignments.length) {
-      return res.status(400).json({ message: 'No valid deliveries for today or upcoming dates were found. Existing assignments were preserved.' });
-    }
-    try {
-      const { added, ...result } = await withTransaction(async tx => {
-        const existing = await allSql('SELECT delivery_date, card FROM delivery_assignments WHERE delivery_date >= ?', [today], tx);
-        const keys = new Set(existing.map(row => cardKey({ date: row.delivery_date, driver: JSON.parse(row.card).driver })));
-        await runSql('DELETE FROM delivery_assignments WHERE delivery_date >= ?', [today], tx);
-        for (const { date, ...card } of assignments) {
-          await runSql('INSERT INTO delivery_assignments (delivery_date, card) VALUES (?, ?)', [date, JSON.stringify(card)], tx);
-        }
-        const schedule = await readSchedule(tx, now);
-        const added = schedule.assignments.filter(card => card.date >= today && !keys.has(cardKey(card)));
-        return { ...schedule, added, importedCount: assignments.length, missingDriver, conflictingDetails };
-      });
-      notifyAdded(added);
-      res.json(result);
-    } catch (error) {
+    try { res.json(await manualImport(req.body)); }
+    catch (error) {
+      if (error.status === 400) return res.status(400).json({ message: error.message });
       console.error('Delivery schedule import:', error.message);
       res.status(500).json({ message: 'Could not save the delivery schedule. Try importing again.' });
     }
@@ -185,10 +200,15 @@ function register(app, { raw, readWorkbook, runSql, allSql, getSql, withTransact
         .filter(stop => stop.name || stop.time)
     };
     try {
+      const save = async tx => {
       const saved = body.id == null
-        ? await getSql('INSERT INTO delivery_assignments (delivery_date, card) VALUES (?, ?) RETURNING id, revision', [date, JSON.stringify(card)])
+        ? await getSql('INSERT INTO delivery_assignments (delivery_date, card) VALUES (?, ?) RETURNING id, revision', [date, JSON.stringify(card)], tx)
         : await getSql(`UPDATE delivery_assignments SET delivery_date = ?, card = ?, revision = revision + 1
-          WHERE id = ? AND revision = ? RETURNING id, revision`, [date, JSON.stringify(card), body.id, body.revision]);
+          WHERE id = ? AND revision = ? RETURNING id, revision`, [date, JSON.stringify(card), body.id, body.revision], tx);
+      if (saved && recordManual) await recordManual(tx, 'manual card edit');
+      return saved;
+      };
+      const saved = recordManual ? await withTransaction(save) : await save();
       if (!saved) return res.status(409).json({ message: 'This card changed after you opened it. Reopen Delivery Assignments to see the latest schedule.' });
       const record = { ...card, ...saved, date };
       if (body.id == null) notifyAdded([record]);
@@ -200,4 +220,4 @@ function register(app, { raw, readWorkbook, runSql, allSql, getSql, withTransact
   });
 }
 
-module.exports = { SHEET, centralDates, parseDeliveryAssignments, initialize, register };
+module.exports = { SHEET, centralDates, parseDeliveryAssignments, initialize, createService, register };
