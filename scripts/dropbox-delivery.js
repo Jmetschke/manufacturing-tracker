@@ -15,7 +15,17 @@ const privateDir = path.join(os.homedir(), 'Library', 'Application Support', 'Ma
 const credentialPath = path.join(privateDir, 'illinois-credentials.json');
 const reportPath = path.join(privateDir, 'illinois-validation.json');
 
+function validAppKey(key) {
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(key)) return false;
+  // Reject accidentally pasted repetitions of the entire credential.
+  for (let length = 8; length <= key.length / 2; length++) {
+    if (key.length % length === 0 && key.slice(0, length).repeat(key.length / length) === key) return false;
+  }
+  return true;
+}
+
 function authorizationUrl(key) {
+  if (!validAppKey(key)) throw new Error('Invalid app key format or repeated paste.');
   const url = new URL('https://www.dropbox.com/oauth2/authorize');
   url.search = new URLSearchParams({
     client_id: key, response_type: 'code', token_access_type: 'offline', scope: SCOPES.join(' ')
@@ -164,19 +174,30 @@ function readCredentials() {
 function createPrompt() {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run interactively in your Mac Terminal.');
   let hidden = false;
+  let label = '';
   const output = new Writable({ write(chunk, encoding, callback) {
     if (!hidden) process.stdout.write(chunk);
     callback();
   }});
   const terminal = readline.createInterface({ input: process.stdin, output, terminal: true, historySize: 0 });
+  // Readline owns the input buffer. This listener displays only its length;
+  // it never appends the pasted characters a second time.
+  function showLength() {
+    if (hidden) process.stdout.write('\r\x1b[2K' + label + '[' + terminal.line.length + ' characters entered]');
+  }
+  process.stdin.on('keypress', showLength);
+  terminal.on('close', () => process.stdin.removeListener('keypress', showLength));
   terminal.on('SIGINT', () => { terminal.close(); process.exit(130); });
   return {
-    ask(label, secret = false) {
+    ask(question, secret = false) {
       hidden = secret;
-      process.stdout.write(label);
+      label = question;
+      process.stdout.write(question);
+      if (secret) showLength();
       return new Promise(resolve => terminal.question('', value => {
+        if (secret) process.stdout.write('\r\x1b[2K' + question + '[' + value.trim().length + ' characters entered]\n');
         hidden = false;
-        if (secret) process.stdout.write('\n');
+        label = '';
         resolve(value.trim());
       }));
     },
@@ -186,7 +207,11 @@ function createPrompt() {
 
 async function authorize(prompt) {
   if (fs.existsSync(credentialPath)) throw new Error('Illinois credentials already exist. Use validate to test the saved authorization.');
-  const key = await prompt.ask('Dropbox app key (hidden): ', true);
+  let key;
+  do {
+    key = await prompt.ask('Dropbox app key (hidden; paste once): ', true);
+    if (!validAppKey(key)) console.log('Invalid app key format or repeated paste. Copy the key once from EO Main App and try again.');
+  } while (!validAppKey(key));
   const secret = await prompt.ask('Dropbox app secret (hidden): ', true);
   if (!key || !secret) throw new Error('App key and secret are required.');
   const opened = spawnSync('/usr/bin/open', [authorizationUrl(key).href], { stdio: 'ignore' });
@@ -260,9 +285,9 @@ if (require.main === module) main().catch(error => {
   // Raw provider, network and workbook errors may contain private content.
   console.error(error instanceof DropboxError ? error.message :
     error.code === 'ENOENT' ? 'Required local file is missing. Complete authorization first.' :
-      error.message && /^(Use this |Usage: |Could not verify FileVault|The local credential|Run interactively|Illinois credentials already|The credential file|App key and secret|Could not open|An authorization code|Dropbox did not issue|The returned authorization|The authorization must|Enter a numeric|Choose H|Enter the exact|Select an Excel|Workbook exceeds|The workbook changed|Downloaded workbook|This utility|Missing delivery headers:|Ambiguous delivery headers:|Multiple delivery header rows)/.test(error.message)
+      error.message && /^(Use this |Usage: |Could not verify FileVault|The local credential|Run interactively|Illinois credentials already|The credential file|App key and secret|Could not open|An authorization code|Dropbox did not issue|The returned authorization|The authorization must|Enter a numeric|Choose H|Enter the exact|Select an Excel|Workbook exceeds|The workbook changed|Downloaded workbook|This utility|Invalid app key format|Missing delivery headers:|Ambiguous delivery headers:|Multiple delivery header rows)/.test(error.message)
         ? error.message : 'Dropbox connectivity or workbook validation failed. Check the selected file and permissions.');
   process.exitCode = 1;
 });
 
-module.exports = { authorizationUrl, tokenRequest, createClient, dropboxContentHash, validateWorkbook };
+module.exports = { validAppKey, createPrompt, authorizationUrl, tokenRequest, createClient, dropboxContentHash, validateWorkbook };

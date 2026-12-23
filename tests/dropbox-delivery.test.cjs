@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { zipSync, strToU8 } = require('fflate');
-const { authorizationUrl, tokenRequest, createClient, dropboxContentHash, validateWorkbook } = require('../scripts/dropbox-delivery');
+const { validAppKey, authorizationUrl, tokenRequest, createClient, dropboxContentHash, validateWorkbook } = require('../scripts/dropbox-delivery');
 
 test('authorization requests only the two read scopes and offline access without a redirect', () => {
   const url = authorizationUrl('test-key');
@@ -10,6 +10,16 @@ test('authorization requests only the two read scopes and offline access without
   assert.equal(url.searchParams.get('token_access_type'), 'offline');
   assert.equal(url.searchParams.get('scope'), 'files.metadata.read files.content.read');
   assert.equal(url.searchParams.has('redirect_uri'), false);
+});
+
+test('app key validation rejects repeated pasted credentials, whitespace and empty keys', () => {
+  const key = 'Abc123XYZdef456';
+  assert.equal(validAppKey(key), true);
+  assert.equal(validAppKey(key.repeat(4)), false);
+  assert.equal(validAppKey(key.repeat(2)), false);
+  assert.equal(validAppKey(''), false);
+  assert.equal(validAppKey('abc 123 xyz'), false);
+  assert.throws(() => authorizationUrl(key.repeat(4)), /repeated paste/);
 });
 
 test('refresh requests are server-side and do not accept additional permissions', async () => {
