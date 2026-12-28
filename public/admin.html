@@ -2659,6 +2659,13 @@
 <section id="calendarPanel" class="admin-panel">
   <p id="sharedScheduleStatus" role="status" hidden></p>
   <div id="calendarForecastRetry" role="status"></div>
+  <details class="production-needs-panel" id="legacyArchivePanel">
+    <summary>Archive historical legacy task assignments</summary>
+    <p>Review legacy assignments scheduled on or before December 15, 2026. Production batches and original completion and labor records are retained.</p>
+    <button type="button" onclick="previewLegacyTaskArchive()">Preview archive</button>
+    <p id="legacyArchiveStatus" role="status"></p>
+    <button type="button" id="legacyArchiveConfirm" hidden onclick="confirmLegacyTaskArchive()">Confirm reviewed archive</button>
+  </details>
   <div class="calendar-tools">
     <button type="button" onclick="changeAdminCalendarWeeks(-1)">Previous 2 Weeks</button>
     <span id="calendar_range_label"></span>

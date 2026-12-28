@@ -76,6 +76,20 @@ function createCalendarStore({ database, mirrorDatabase, getSql, runSql, onSaved
       catch (err) { if (err.status !== 409 || attempt === 2) throw err; }
     }
   }
-  return { read, save, update };
+  // All cutoff markers and their immutable audit receipt share the authoritative transaction.
+  async function archiveMany(prepare){
+    const result=await withTransaction(async tx=>{
+      const prepared=await prepare(tx),saved=[];
+      for(const row of prepared.rows){
+        const current=await write(row.previous.schedule_date,row.tasks,row.previous,tx);
+        if(!mirrorDatabase)await onCommit?.(row.previous,current,{legacyArchive:true},tx);
+        saved.push(current);
+      }
+      return {saved,result:prepared.result};
+    },database);
+    if(mirrorDatabase)for(const row of result.saved)queueMirror(row.schedule_date,row.tasks);
+    return result.result;
+  }
+  return { read, save, update, archiveMany };
 }
 module.exports = { createCalendarStore, revision };

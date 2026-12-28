@@ -114,13 +114,14 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
         const id = entry.batch.batch_id;
         if (!uuid(id) || (exactBatchId && id !== exactBatchId)) continue;
         if (!owners.has(id)) owners.set(id, []);
-        owners.get(id).push({ entry, date: row.schedule_date, tasks: exactBatchId ? generatedTasks(parseCalendar(row.tasks)) : [] });
+        owners.get(id).push({ entry, date: row.schedule_date, tasks: generatedTasks(parseCalendar(row.tasks)), archive:require("./legacy-task-archive").archiveInfo(parseCalendar(row.tasks),entry,row.schedule_date) });
       }
     }
     const linked = [];
     for (const [id, matches] of owners) {
       if (matches.length !== 1) continue;
-      const [{ entry, date, tasks }] = matches;
+      const [{ entry, date, tasks, archive }] = matches;
+      if(!includeCompleted&&archive.allArchived)continue;
       const { batch, name, index, type } = entry;
       const processKeys=require('./standard-processes').keysFor(batch);
       const completed = processKeys.filter(key => batch.checklist?.[key]).length;
@@ -131,7 +132,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
       if (matchesByName.length !== 1) continue;
       linked.push({ id, item_id: matchesByName[0].id, item_name: matchesByName[0].name, label: name,
         date, units: batch.units || '', processPlan:batch.processPlan??null, metrc: batch.metrc_number || '', number: index + 1, company: type,
-        tasks: tasks.filter(({task}) => task.batch_id === id && uuid(task.batch_task_id)).map(({task}) => ({id: task.batch_task_id, name: task.text})),
+        tasks: tasks.filter(({task}) => exactBatchId&&task.batch_id === id && uuid(task.batch_task_id)&&(includeCompleted||!require("./legacy-task-archive").fullyArchived(task,date))).map(({task}) => ({id: task.batch_task_id, name: task.text})),
         status: completed === processKeys.length ? 'Completed' : completed ? 'In progress' : date < today ? 'Outstanding' : 'Scheduled' });
     }
     const rank = batch => batch.date === today ? 0 : batch.date < today ? 1 : 2;

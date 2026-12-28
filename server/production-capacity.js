@@ -1,3 +1,4 @@
+const legacyArchive=require('./legacy-task-archive');
 const { randomUUID,createHash } = require('node:crypto');
 const { date,fail,text } = require('./production-requirement-config');
 const { uuid,batches,generatedTasks } = require('./production-identity');
@@ -34,6 +35,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
       if(task.processKey&&!/^\d{4}-\d\d-\d\d$/.test(task.scheduleDate||''))continue;
       const parent=task.processKey?batches(payload).find(row=>row.batch.batch_id===task.batch_id):null;
       const productionGenerated = generated.has(task);
+      if(productionGenerated&&legacyArchive.fullyArchived(task,row.schedule_date))continue;
       const facility=ordinary.has(task)&&facilityTasks.isFacility(task);
       if(facility&&(task.facilityTask||task.facilityEmployeeId||task.facilityEmployee)){
         for(const day of facilityTasks.plannedDays(task,row.schedule_date))if(day.date>=from&&day.date<=to)lines.push({
@@ -64,7 +66,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
       }
       const unresolved = Boolean((remaining && (!explicit || span !== 1)) || assigned > planned);
       if (unresolved && !dated.has(startDay)) dated.set(startDay,[]);
-      for (const [day,assignments] of dated) if (day >= from && day <= to) lines.push({
+      for (const [day,assignments] of dated) if (day >= from && day <= to && !task.legacyArchivedDays?.some(record=>record.date===day)) lines.push({
         date:day,name:task.text,taskId:task.batch_task_id ?? null,batchId:task.batch_id ?? null,
         ...(task.processKey?{processKey:task.processKey,requirementId:task.requirementId,processCompleted:Boolean(parent?.batch.checklist?.[task.processKey])}:{}),
         generated:productionGenerated,...(facility?{facility:true,actualHours:task.facilityActuals?.[day]?.hours??null}:{}),assignments,hours:assignments.reduce((sum,a)=>sum+a.hours,0),unresolved
@@ -351,6 +353,16 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       return entry?.size===1 ? [...entry][0] : null;
     };
     const effectiveCalendar = calendarProjection ? [...calendar.filter(row=>!calendarProjection.has(row.schedule_date)), ...calendarProjection.values()] : calendar;
+    const excludedBatches=new Set(),excludedAllocations=new Set();
+    for(const day of effectiveCalendar){
+      const payload=parseCalendar(day.tasks);
+      for(const entry of batches(payload)){
+        const archive=legacyArchive.archiveInfo(payload,entry,day.schedule_date);
+        if(archive.allArchived&&entry.batch.batch_id)excludedBatches.add(entry.batch.batch_id);
+        for(const {task} of archive.archivedTasks)if(task.batch_task_id)for(const record of task.legacyArchivedDays)excludedAllocations.add(key(task.batch_task_id,record.date,''));
+      }
+    }
+    for(let i=allocations.length-1;i>=0;i--)if(excludedBatches.has(allocations[i].batch_id)||excludedAllocations.has(key(allocations[i].legacy_task_id,allocations[i].work_date,'')))allocations.splice(i,1);
     const projectedCookDates = new Map();
     if(calendarProjection) {
       for(const row of calendarProjection.values()) for(const {batch} of batches(parseCalendar(row.tasks))) {
@@ -459,7 +471,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         creditedLegacy.push({name:entry.name,hours:entry.hours,batchId:entry.batchId,unresolved:entry.unresolved,facility:entry.facility===true});
       }
 
-      const cooks = catalog.filter(row=>(projectedCookDates.get(row.id)||row.date)===day);
+      const cooks = catalog.filter(row=>!excludedBatches.has(row.id)).filter(row=>(projectedCookDates.get(row.id)||row.date)===day);
       const authoritative = effectiveCalendar.filter(row=>row.schedule_date===day).flatMap(row=>batches(parseCalendar(row.tasks)));
       if (authoritative.some(entry=>!byBatch.has(entry.batch.batch_id))) warn('A cook has an unresolved batch identity or product mapping.');
       let generated=null, unallocated=null;

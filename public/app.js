@@ -748,7 +748,7 @@ function normalizeScheduleTask(task) {
 
   return {
     ...FacilityTaskModel.metadata(task||{}),
-    workDates:task?.workDates,
+    workDates:task?.workDates,legacyArchivedDays:task?.legacyArchivedDays,
     text,
     item,
     units,
@@ -1221,6 +1221,11 @@ function standardProcessProjection(task,activeDate,completed){
   return {neededHours:total,completed,completedAny:completed,processKey:task.processKey};
 }
 function shouldShowGeneratedProcessingTask(task, activeDateIso, scheduleDate, batch, completedGeneratedTaskKeys) {
+  if(task.legacyArchivedDays?.length){
+    const dates=getTaskWorkDates(task,dateOnly(new Date((task.scheduleDate||scheduleDate)+'T00:00:00')));
+    if(dates.every((day,index)=>task.legacyArchivedDays.some(record=>record.dayIndex===index&&record.date===toIsoDate(day))))return false;
+    if(task.legacyArchivedDays.some(record=>record.date===activeDateIso))return false;
+  }
   if(task.processKey&&batch?.processPlan)return isIsoDate(task.scheduleDate)&&getTaskWorkDates(task,dateOnly(new Date(task.scheduleDate+'T00:00:00'))).some(day=>toIsoDate(day)===activeDateIso);
   const completedOnDate = taskWasCompletedOn(task, activeDateIso);
   const completedForBatch = generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
@@ -1300,12 +1305,18 @@ function closeDailyReportFocus() {
   if (body) body.innerHTML = "";
 }
 
+function localLegacyArchived(payload,batch,type,index,date){
+  if(batch.processPlan)return false;
+  const key=getGeneratedBatchKey(type,index,batch.item);
+  const tasks=[...payload.tasks,...payload.processingTasks].filter(task=>batch.batch_id?task.batch_id===batch.batch_id:getGeneratedSourceBatchBaseKey(task.sourceBatchKey)===key);
+  return tasks.length>0&&tasks.every(task=>task.legacyArchivedDays?.length&&getTaskWorkDates(task,dateOnly(new Date((task.scheduleDate||date)+'T00:00:00'))).every((day,dayIndex)=>task.legacyArchivedDays.some(record=>record.dayIndex===dayIndex&&record.date===toIsoDate(day))));
+}
 function getBatchesFromScheduleRows(rows) {
   return rows.flatMap(row => {
     const payload = parseSchedulePayload(row.tasks);
     return [
-      ...payload.batchHijnx.map((batch, batchIndex) => ({ ...batch, label: "Hijnx", scheduleDate: row.schedule_date, revision: row.revision, batchType: "hijnx", batchIndex: batch.legacyIndex ?? batchIndex })),
-      ...payload.batchSb.map((batch, batchIndex) => ({ ...batch, label: "SB", scheduleDate: row.schedule_date, revision: row.revision, batchType: "sb", batchIndex: batch.legacyIndex ?? batchIndex }))
+      ...payload.batchHijnx.map((batch, batchIndex) => ({ ...batch, legacyAssignmentsArchived: localLegacyArchived(payload,batch,"hijnx",batchIndex,row.schedule_date), label: "Hijnx", scheduleDate: row.schedule_date, revision: row.revision, batchType: "hijnx", batchIndex: batch.legacyIndex ?? batchIndex })),
+      ...payload.batchSb.map((batch, batchIndex) => ({ ...batch, legacyAssignmentsArchived: localLegacyArchived(payload,batch,"sb",batchIndex,row.schedule_date), label: "SB", scheduleDate: row.schedule_date, revision: row.revision, batchType: "sb", batchIndex: batch.legacyIndex ?? batchIndex }))
     ];
   });
 }
@@ -1319,6 +1330,7 @@ function renderDailyWorkingBatches(batches,models,today,employee) {
     (models.get(a.batch_id)?.oldestWork||a.scheduleDate).localeCompare(models.get(b.batch_id)?.oldestWork||b.scheduleDate)||a.batchIndex-b.batchIndex||a.batchType.localeCompare(b.batchType);
   const ordered=batches.slice().sort(compare).filter(batch=>{
     const model=models.get(batch.batch_id);
+    if(batch.legacyAssignmentsArchived)return false;
     return batch.scheduleDate===today||model?.assigned.length||model?.started||
       (!model?.modern&&batch.scheduleDate<today&&getBatchProgress(batch).completed>0);
   });
@@ -1792,6 +1804,9 @@ function buildActiveScheduleByDate(rows, visibleStart, visibleEnd) {
       const workDates = getTaskWorkDates(task,startDate);
 
       workDates.forEach((activeDate, dayIndex) => {
+        if(task.legacyArchivedDays?.some(record=>record.dayIndex===dayIndex&&record.date===toIsoDate(activeDate))) {
+          remainingHours=Math.max(0,remainingHours-(task.assignments||[]).filter(row=>row.dayIndex===dayIndex).reduce((sum,row)=>sum+row.hours,0));return;
+        }
         const dayAssignments = (task.assignments || [])
           .filter(assignment => assignment.dayIndex === dayIndex);
         const projectedTasks = [];
@@ -1862,6 +1877,9 @@ function buildActiveScheduleByDate(rows, visibleStart, visibleEnd) {
       const workDates = getTaskWorkDates(task,startDate);
 
       workDates.forEach((activeDate, dayIndex) => {
+        if(task.legacyArchivedDays?.some(record=>record.dayIndex===dayIndex&&record.date===toIsoDate(activeDate))) {
+          remainingHours=Math.max(0,remainingHours-(task.assignments||[]).filter(row=>row.dayIndex===dayIndex).reduce((sum,row)=>sum+row.hours,0));return;
+        }
         const dayAssignments = (task.assignments || [])
           .filter(assignment => assignment.dayIndex === dayIndex);
         const projectedTasks = [];

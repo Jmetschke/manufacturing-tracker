@@ -73,7 +73,7 @@ function sequence(rows, states) {
 function calculateManufacturingProgress({batch,snapshots=[],actual,output,attribution,reviewedQuantities={},schedule=[],today=batch.cookDate}) {
   const ordered=[...snapshots].sort((a,b)=>b.revision-a.revision);
   const original=ordered.at(-1);
-  const current=ordered.find(snapshot=>snapshot.reviewNeeded===false);
+  const current=batch.archivedAssignmentCount&&!batch.processPlan?null:ordered.find(snapshot=>snapshot.reviewNeeded===false);
   const states=new Map(batch.requirements.map(row=>[row.id,row]));
   const baseline=new Map((original?.estimate.rows||[]).map(line=>[line.id,line]));
   const rows=current?.estimate.rows||(batch.processPlan?batch.requirements.filter(row=>row.processKey).map(row=>({id:row.id,name:row.name,phase:row.phase,processKey:row.processKey,processScope:row.measurementScope,laborSeconds:null})):[]);
@@ -197,7 +197,7 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
       finalizedRevisedVariance:finalizedComplete?actualSeconds-approved:null,
       finalizedOriginalFraction:finalizedComplete&&sameScope&&originalSeconds>0?(actualSeconds-originalSeconds)/originalSeconds:null,
       finalizedRevisedFraction:finalizedComplete&&approved>0?(actualSeconds-approved)/approved:null},
-    classification:operationallyComplete?'completed':batch.closed?'administrative_or_unresolved_closure':'active',
+    classification:batch.legacyAssignmentsArchived?'historical_archive':operationallyComplete?'completed':batch.closed?'administrative_or_unresolved_closure':'active',
     finalizedComplete,scopeChanges,
     evidence:{open:actual?.open??null,pending:actual?.pending??null,unlinked:actual?.unlinked??null,
       attributedDetail:attribution??null,output:output?.groups??[]},

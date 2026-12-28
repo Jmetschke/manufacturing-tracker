@@ -321,3 +321,27 @@ async function addCalendarBatch(date) {
   editScheduleDay(date);
   if(document.getElementById('scheduleEditor').classList.contains('active')&&getBatchRows('hijnx').querySelector('.batch-input')?.value) addBatchEntry('hijnx');
 }
+
+let reviewedLegacyArchive=null;
+async function previewLegacyTaskArchive(){
+  const status=document.getElementById('legacyArchiveStatus'),button=document.getElementById('legacyArchiveConfirm');
+  button.hidden=true;reviewedLegacyArchive=null;status.textContent='Preparing read-only preview…';
+  try{
+    const response=await adminFetch('/admin/legacy-task-archive/preview',{cache:'no-store'}),data=await response.json();
+    if(!response.ok)throw Error(data.message);
+    reviewedLegacyArchive=data;
+    status.textContent=data.counts.assignmentDays+' assignment dates across '+data.counts.taskRecords+' tasks and '+data.counts.batches+' batches through '+data.cutoff+'. '+data.counts.completedEvidenceDays+' have recorded completion; '+data.counts.partialTasks+' tasks have later dates that will remain active. '+data.counts.unlinked+' unlinked and '+data.counts.undated+' undated tasks were excluded.';
+    button.hidden=!data.counts.assignmentDays;
+  }catch(error){status.textContent=error.message;}
+}
+async function confirmLegacyTaskArchive(){
+  const preview=reviewedLegacyArchive,button=document.getElementById('legacyArchiveConfirm'),status=document.getElementById('legacyArchiveStatus');
+  if(!preview||!confirm('Archive '+preview.counts.assignmentDays+' legacy assignment dates through '+preview.cutoff+'? Original batches and evidence will be retained.'))return;
+  button.disabled=true;
+  try{
+    const response=await adminFetch('/admin/legacy-task-archive/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true,operationId:crypto.randomUUID(),token:preview.token})}),data=await response.json();
+    if(!response.ok)throw Error(data.message);
+    reviewedLegacyArchive=null;button.hidden=true;status.textContent='Archived '+data.counts.assignmentDays+' assignment dates. Audit receipt '+data.operationId+'.';await loadAdminCalendar();
+  }catch(error){status.textContent=error.message;button.hidden=true;reviewedLegacyArchive=null;}
+  finally{button.disabled=false;}
+}

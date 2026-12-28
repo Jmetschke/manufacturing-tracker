@@ -108,6 +108,9 @@ async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=a
           const candidate=linked.find(row=>!replacements.has(row)&&(task.batch_task_id?row.batch_task_id===task.batch_task_id:row.text===task.text&&row.sourceTaskOrder===task.sourceTaskOrder));
           const saved=candidate?{...task,...candidate,completedDates:task.completedDates||[]}:{
             ...task,batch_id:entry.batch.batch_id,sourceBatchKey:entry.key,sourceBatchLabel:`${entry.type==='hijnx'?'Hijnx':'SB'} batch ${entry.index+1}: ${entry.name}`};
+          if(task.legacyArchivedDays?.length){
+            for(const key of ['legacyArchivedDays','scheduleDate','workDates','days','assignments','totalHours'])saved[key]=task[key];
+          }
           if(candidate)replacements.set(candidate,saved);else missing.push(saved);
         }
         incoming[field]=[...current.filter(task=>!linked.includes(task)||replacements.has(task)).map(task=>replacements.get(task)||task),...missing];

@@ -60,7 +60,7 @@ module.exports=function createRescheduling({allSql,getSql,runSql,withTransaction
     for(const task of card.tasks)for(const assignment of task.generatedAssignments.filter(row=>!row.completed)){
       if(!uuid(assignment.taskId))throw fail("This legacy task needs a permanent identity before grouped rescheduling.",409);
       const scheduled=batch.scheduledTasks.find(row=>row.taskId===assignment.taskId);
-      const dates=state.scheduledDays(scheduled).map(row=>row.date);
+      const dates=state.scheduledDays(scheduled,{includeArchived:true}).map(row=>row.date);
       if(dates.includes(target))throw fail('This task already has work on the destination date. Reschedule it individually.',409);
       dates[assignment.dayIndex]=target;
       workChanges.push({taskId:assignment.taskId,scheduleDate:dates[0],...(dates.length>1?{workDates:dates}:{})});

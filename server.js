@@ -33,7 +33,7 @@ const calendarStore = createCalendarStore({ database: calendarDb,
   mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql,
   withTransaction, commitReceipt:checklistConfirmations.commit,commitTransition:(...args)=>productionProcessTransition.commit(...args),
   onCommit: async (previous,saved,actor,tx)=>{
-    if (!actor?.receipt&&!actor?.transition) await outstandingProduction.observeChecklist(previous,saved,actor,tx);
+    if (!actor?.receipt&&!actor?.transition&&!actor?.legacyArchive) await outstandingProduction.observeChecklist(previous,saved,actor,tx);
     await sharedSchedule?.enqueue(previous,saved,tx);
   },
   onSaved: (previous,saved,actor) => actor?.transition?undefined:outstandingProduction.observeChecklist(previous,saved,actor) });
@@ -1858,6 +1858,7 @@ function setScheduleTaskCompletion(rawValue, taskType, taskIndex, activeDate, co
   if (!targetTasks.length) return null;
 
   targetTasks.forEach(task => {
+    if(task.legacyArchivedDays?.some(day=>day.date===activeDate)||task.legacyArchivedDays?.length&&require('./server/legacy-task-archive').fullyArchived(task))throw productionIdentity.conflict('Archived legacy task assignments are read-only.');
     const completedDates = new Set(
       Array.isArray(task.completedDates)
         ? task.completedDates.filter(isIsoDate)
@@ -2034,7 +2035,8 @@ const outstandingProduction = require("./server/outstanding-production")({
       if(!generated||generated.text!==locator.text||(generated.batch_id&&generated.batch_id!==receipt.batchId)||
         (generated.batch_task_id&&generated.batch_task_id!==locator.taskId))throw productionIdentity.conflict('Generated task changed. Reload the checklist.');
       generated.batch_id=receipt.batchId;generated.batch_task_id=locator.taskId;
-      if(!task.identityOnly)generated.completedDates=task.completed===false?[]:[...new Set([...(generated.completedDates||[]),require("./server/production-labor").centralDay(new Date(receipt.recordedAt))])].sort();
+      if(require('./server/legacy-task-archive').fullyArchived(generated,receipt.cookDate))throw productionIdentity.conflict('Archived legacy task assignments are read-only.');
+      if(!task.identityOnly)generated.completedDates=task.completed===false?(generated.completedDates||[]).filter(date=>generated.legacyArchivedDays?.some(day=>day.date===date)):[...new Set([...(generated.completedDates||[]),require("./server/production-labor").centralDay(new Date(receipt.recordedAt))])].sort();
     }
     for(const task of receipt.tasks) if(task.checklistKey && Boolean(entry.checklist?.[task.checklistKey])!==(task.completed!==false)) {
       require("./server/batch-checklist").updateBatchChecklist(payload,{...target,key:task.checklistKey,completed:task.completed!==false,manual:true});
@@ -2062,6 +2064,10 @@ const productionProcessTransition=require('./server/production-process-transitio
   profiles:{...productionRequirements,matchesProduct:(label,name)=>label===name||productionBatchItemAliases[label]===name},allSql,runSql,getSql,calendarDatabase:calendarDb,location:db.deploymentIdentity?.code,capacity:productionCapacity,
   requireAdmin:requireAdminAccessRoute});
 productionProcessTransition.register(app);
+const legacyTaskArchive=require('./server/legacy-task-archive').create({calendarStore,calendarDb,allSql,runSql,getSql,
+  parse:parseSchedulePayloadForCleanup,requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
+legacyTaskArchive.register(app);
+
 
 const productionRateExchange = require("./server/production-rate-exchange").createProductionRateExchange({
   location:db.deploymentIdentity?.code,env:process.env,allSql,getSql,runSql,withTransaction,
@@ -2436,6 +2442,7 @@ async function initializeDatabase() {
   await productionRequirements.initialize();
   await historicalMapping.initialize();
   await productionProcessTransition.initialize();
+  await legacyTaskArchive.initialize();
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
   await facilityTasks.initialize();
@@ -3673,6 +3680,7 @@ app.put("/admin/schedule/generated-task-date", async (req,res)=>{
       productionIdentity.findBatch(payload,{batch_id});
       const matches=productionIdentity.generatedTasks(payload).filter(({task})=>task.batch_id===batch_id&&task.batch_task_id===batch_task_id);
       if(matches.length!==1)throw productionIdentity.conflict("The scheduled task changed. Refresh the calendar.");
+      if(matches[0].task.legacyArchivedDays?.length)throw productionIdentity.conflict('Use the consolidated card to move only the remaining unarchived assignment dates.');
       matches[0].task.scheduleDate=newDate;
       delete matches[0].task.workDates;
       matches[0].task.generatedTaskPlanned=true;

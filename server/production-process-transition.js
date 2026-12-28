@@ -1,3 +1,4 @@
+const legacyArchive=require('./legacy-task-archive');
 const {randomUUID}=require('node:crypto');
 const {uuid,batches,generatedTasks,resolveParent}=require('./production-identity');
 const {revision}=require('./calendar-store');
@@ -28,6 +29,7 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
   }
   async function preview(id,body){
     const {row,entry}=await locate(id),payload=parse(row.tasks);
+    if(legacyArchive.archiveInfo(payload,entry,row.schedule_date).allArchived)throw fail('Archived historical assignments retain their original representation.',409);
     if(entry.batch.processPlan&&!entry.batch.processPlan.provisional)throw fail('This batch already has a reviewed standardized process plan.',409);
     const products=(await allSql('SELECT id,name FROM items')).filter(product=>profiles.matchesProduct(entry.name,product.name));
     const product=products.length===1?products[0]:null;
@@ -92,7 +94,7 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
     for(const row of await calendarRows()){
       const payload=parse(row.tasks),owners=batches(payload);
       for(const entry of owners){
-        if(entry.batch.processPlan&&!entry.batch.processPlan.provisional)continue;
+        if(legacyArchive.archiveInfo(payload,entry,row.schedule_date).allArchived||entry.batch.processPlan&&!entry.batch.processPlan.provisional)continue;
         const tasks=generatedTasks(payload).filter(({task})=>resolveParent(task,owners)?.key===entry.key).map(({task})=>task);
         const checked=PROCESSES.filter(process=>entry.batch.checklist?.[process.key]).length;
         if(checked===PROCESSES.length&&tasks.every(task=>task.completedDates?.length))continue;

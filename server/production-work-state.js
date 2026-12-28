@@ -71,25 +71,12 @@ module.exports.exceptionLabels=exceptionLabels;
 
 
 // Calendar task dates and independent allocations are both scheduling evidence.
-function scheduledDays(task){
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(task.date||''))return [];
-  const count=Math.max(1,Math.min(366,Math.trunc(Number(task.days)||1)));
-  let day=new Date(task.date+'T00:00:00Z');
-  if(!Number.isFinite(+day))return [];
-  const result=[];
-  while(result.length<count){
-    if(task.standard&&count===1||![0,6].includes(day.getUTCDay())){
-      const assignments=(task.assignments||[]).filter(row=>row.dayIndex===result.length);
-      const hours=assignments.length?assignments.reduce((sum,row)=>sum+Math.max(0,Number(row.hours)||0),0):
-        count===1&&Number(task.hours)>0?Number(task.hours):null;
-      result.push({date:task.workDates?.[result.length]||day.toISOString().slice(0,10),hours,dayIndex:result.length});
-    }
-    day.setUTCDate(day.getUTCDate()+1);
-  }
-  return result;
+function scheduledDays(task,{includeArchived=false}={}){
+  const archive=require('./legacy-task-archive');
+  return includeArchived?archive.allDays(task):archive.activeDays(task);
 }
 function dueWork(batch,today){
-  if(batch.closed||batch.duplicate||batch.missingCalendar)return [];
+  if(batch.closed||batch.duplicate||batch.missingCalendar||batch.legacyAssignmentsArchived)return [];
   const applicable=(batch.worklist||[]).filter(row=>!['cancelled','closed','not_applicable'].includes(row.status));
   const unfinished=new Set(applicable.filter(outstanding).map(row=>row.id));
   for(const req of batch.requirements||[])if(req.review?.reworkSeconds>0)unfinished.add(req.id);
@@ -113,11 +100,11 @@ function calendarCards(batches,from,to,{includeOwner=false}={}){
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date||''))return null;
       if(!byDate.has(date))byDate.set(date,{batchId:batch.id,permanent:batch.permanent,product:batch.name,
         brand:batch.brand,number:batch.number,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,date,tasks:[],
-        transitionRequired:!batch.processPlan&&!batch.closed&&!historicalComplete,profileReviewRequired:Boolean(batch.processPlan?.provisional)});
+        transitionRequired:!batch.processPlan&&!batch.closed&&!historicalComplete&&!batch.legacyAssignmentsArchived,archivedAssignmentCount:batch.archivedAssignmentCount||0,legacyAssignmentsArchived:Boolean(batch.legacyAssignmentsArchived),profileReviewRequired:Boolean(batch.processPlan?.provisional)});
       return byDate.get(date);
     }
     const cook=card(batch.cookDate);
-    if(cook)cook.moveCook=!batch.closed&&!historicalComplete&&!batch.checklist?.steps?.cooking&&!batch.requirements.some(row=>row.processKey==='cooking'&&terminal.has(row.status))&&!batch.scheduledTasks?.some(row=>row.name==='Cooking'&&row.completed);
+    if(cook)cook.moveCook=!batch.closed&&!historicalComplete&&!batch.legacyAssignmentsArchived&&!batch.checklist?.steps?.cooking&&!batch.requirements.some(row=>row.processKey==='cooking'&&terminal.has(row.status))&&!batch.scheduledTasks?.some(row=>row.name==='Cooking'&&row.completed);
     function merge(date,id,name,completed,checklistId,generated,allocation){
       const group=card(date);if(!group)return;
       let task=group.tasks.find(row=>row.id===id);
@@ -157,7 +144,7 @@ function calendarCards(batches,from,to,{includeOwner=false}={}){
       group.kind=group.tasks.length?'assigned-work':'batch-date';
       group.isBatchDate=group.date===batch.cookDate;
       group.otherWorkDates=assignedDates.filter(work=>work.date!==group.date);
-      group.movable=!batch.closed&&!historicalComplete&&(group.moveCook||group.tasks.some(task=>task.generatedAssignments.some(row=>row.taskId&&!row.completed)||task.allocations.some(row=>!row.completed)))||false;
+      group.movable=!batch.closed&&!historicalComplete&&!batch.legacyAssignmentsArchived&&(group.moveCook||group.tasks.some(task=>task.generatedAssignments.some(row=>row.taskId&&!row.completed)||task.allocations.some(row=>!row.completed)))||false;
       group.completed=batch.closed||historicalComplete||(!group.moveCook&&group.tasks.length>0&&group.tasks.every(task=>task.completed));
       cards.push(group);
     }

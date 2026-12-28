@@ -1045,7 +1045,7 @@ async function openCalendarProductionCard(card){
 function appendCalendarCardRole(container,card){
   const role=document.createElement('small');role.className='calendar-production-card-role';
   if(!card.tasks.length){
-    role.textContent=card.otherWorkDates?.length?'Original batch date · work scheduled elsewhere':card.completed?'Historical batch · no individual task dates':'Unscheduled production work · no task dates assigned';
+    role.textContent=card.legacyAssignmentsArchived?'Legacy assignments archived · original batch retained':card.otherWorkDates?.length?'Original batch date · work scheduled elsewhere':card.completed?'Historical batch · no individual task dates':'Unscheduled production work · no task dates assigned';
     container.append(role);
     if(card.otherWorkDates?.length){
       const other=document.createElement('small');other.className='calendar-production-card-role';
@@ -1163,6 +1163,11 @@ function standardProcessProjection(task,activeDate,completed){
   return {neededHours:total,completed,completedAny:completed,processKey:task.processKey};
 }
 function shouldShowGeneratedProcessingTask(task, activeDateIso, scheduleDate, batch, completedGeneratedTaskKeys) {
+  if(task.legacyArchivedDays?.length){
+    const dates=getTaskWorkDates(task,dateOnly(new Date((task.scheduleDate||scheduleDate)+'T00:00:00')));
+    if(dates.every((day,index)=>task.legacyArchivedDays.some(record=>record.dayIndex===index&&record.date===toIsoDate(day))))return false;
+    if(task.legacyArchivedDays.some(record=>record.date===activeDateIso))return false;
+  }
   if(task.processKey&&batch?.processPlan)return isIsoDate(task.scheduleDate)&&getTaskWorkDates(task,dateOnly(new Date(task.scheduleDate+'T00:00:00'))).some(day=>toIsoDate(day)===activeDateIso);
   const completedOnDate = taskWasCompletedOn(task, activeDateIso);
   const completedForBatch = generatedTaskWasCompleted(task, completedGeneratedTaskKeys);
@@ -1510,6 +1515,9 @@ function buildAdminProjectedTasksByDate(rows, visibleStart, visibleEnd, taskSele
       const workDates = getTaskWorkDates(task,startDate);
 
       workDates.forEach((activeDate, dayIndex) => {
+        if(task.legacyArchivedDays?.some(record=>record.dayIndex===dayIndex&&record.date===toIsoDate(activeDate))) {
+          remainingHours=Math.max(0,remainingHours-(task.assignments||[]).filter(row=>row.dayIndex===dayIndex).reduce((sum,row)=>sum+row.hours,0));return;
+        }
         const dayAssignments = (task.assignments || [])
           .filter(assignment => assignment.dayIndex === dayIndex);
         const projectedTasks = [];
@@ -1654,6 +1662,9 @@ function buildAdminActiveScheduleByDate(rows, visibleStart, visibleEnd) {
         const workDates = getTaskWorkDates(task,startDate);
 
         workDates.forEach((activeDate, dayIndex) => {
+        if(task.legacyArchivedDays?.some(record=>record.dayIndex===dayIndex&&record.date===toIsoDate(activeDate))) {
+          remainingHours=Math.max(0,remainingHours-(task.assignments||[]).filter(row=>row.dayIndex===dayIndex).reduce((sum,row)=>sum+row.hours,0));return;
+        }
           const dayAssignments = (task.assignments || [])
             .filter(assignment => assignment.dayIndex === dayIndex);
           const projectedTasks = [];
@@ -2258,6 +2269,7 @@ function syncGeneratedBatchTasksFromBatches() {
           hoursOverridden: Boolean(preserveHours),
           generatedTaskPlanned,
           workDates:existingTask?.workDates,
+          legacyArchivedDays:existingTask?.legacyArchivedDays,
           completedDates: existingTask ? existingTask.completedDates : []
         };
         const taskSelect = addScheduleTask(taskValue, taskValue.days, "processingTaskRows");
@@ -5027,6 +5039,11 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       const response=await adminFetch(root+'/admin-completion'),data=await response.json();
       if(!response.ok)throw Error(data.message);
       const model=data;
+      if(data.batch.archivedTasks?.length){
+        const history=document.createElement('details'),title=document.createElement('summary');title.textContent='Archived legacy assignments ('+data.batch.archivedAssignmentCount+')';history.append(title);
+        for(const task of data.batch.archivedTasks){const line=document.createElement('p');line.textContent=task.text+' · '+task.legacyArchivedDays.map(day=>day.date+' ('+((task.completedDates||[]).includes(day.date)?'recorded complete':'completion unconfirmed')+')').join(', ');history.append(line);}panel.append(history);
+        if(data.batch.legacyAssignmentsArchived){message.textContent='Archived legacy assignments are retained as read-only history.';panel.dataset.loaded='true';return;}
+      }
       const fields=[],latest=new Map();
       for(const receipt of data.checklistConfirmations)for(const entry of receipt.laborEntries||[])latest.set(entry.id,entry);
       function input(label,type,parent=panel){
@@ -5660,6 +5677,7 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows",
   row.dataset.originalWorkDate=task.scheduleDate||"";
   row.dataset.originalWorkDays=String(task.days||1);
   row.dataset.hoursOverridden = task.hoursOverridden ? "true" : "false";
+  if(task.legacyArchivedDays?.length){row.dataset.legacyArchivedDays=JSON.stringify(task.legacyArchivedDays);if(task.legacyArchivedDays.length>=Number(task.days||1))row.hidden=true;}
   row.dataset.completedDates = JSON.stringify(Array.isArray(task.completedDates) ? task.completedDates.filter(isIsoDate) : []);
   if (task.autoGenerated) {
     row.classList.add("batch-generated-task");
@@ -5994,6 +6012,7 @@ function getScheduleTaskValues(selector) {
         sourceBatchLabel: row.dataset.sourceBatchLabel || "",
         sourceTaskOrder: row.dataset.sourceTaskOrder === "" ? null : Number.parseInt(row.dataset.sourceTaskOrder, 10),
         hoursOverridden: row.dataset.hoursOverridden === "true",
+        legacyArchivedDays:row.dataset.legacyArchivedDays?JSON.parse(row.dataset.legacyArchivedDays):undefined,
         completedDates: JSON.parse(row.dataset.completedDates || "[]").filter(isIsoDate)
       };
     })

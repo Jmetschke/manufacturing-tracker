@@ -30,7 +30,9 @@ module.exports = function moveBatch(source, target, input) {
         const updated = rekey(task, newIndex);
         updated.sourceBatchLabel = `${batchType === 'hijnx' ? 'Hijnx' : 'SB'} batch ${newIndex + 1}: ${batch.item}`;
         const planned = /^\d{4}-\d{2}-\d{2}$/.test(task.scheduleDate || '') ? task.scheduleDate : sourceDate;
-        if (input.reviewedTaskDates) {
+        if (task.legacyArchivedDays?.length) {
+          updated.scheduleDate=task.scheduleDate;
+        } else if (input.reviewedTaskDates) {
           updated.scheduleDate = input.reviewedTaskDates[task.batch_task_id] || planned;
         } else updated.scheduleDate = new Date(Date.parse(planned) + offset).toISOString().slice(0, 10);
         moved.push(updated);
