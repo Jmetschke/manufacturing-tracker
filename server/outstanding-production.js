@@ -890,14 +890,15 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
   }
 
   async function dailyWork() {
-    const today=centralDay(clock());
+    const today=facilityDay();
     const rows=(await catalog()).filter(batch=>!batch.missingCalendar&&!batch.duplicate&&!batch.historical&&
-      (batch.cookDate<=today||batch.requirements.some(req=>req.allocations.some(row=>row.work_date===today))));
+      (batch.cookDate<=today||workState.dueWork(batch,today).length||batch.requirements.some(req=>req.allocations.some(row=>row.work_date===today))));
     const summaries=await progressSummaries(rows.filter(batch=>!batch.closed));
     return {today,batches:rows.map(batch=>{
       const required=batch.requirements.filter(req=>req.designation==='required'&&
         !['not_applicable','cancelled'].includes(req.status));
-      const assigned=batch.requirements.filter(req=>workState.outstanding(req)&&req.allocations.some(row=>row.work_date===today));
+      const due=new Set(workState.dueWork(batch,today));
+      const assigned=batch.requirements.filter(req=>due.has(req.id));
       const next=required.find(workState.outstanding);
       return {id:batch.id,priority:batch.priority,reviewPriority:batch.review?.priority??null,closed:batch.closed,started:workState.started(batch,summaries.get(batch.id)),
         modern:batch.requirements.some(req=>req.measurementScope)&&batch.forecastStatus!=='stale',
