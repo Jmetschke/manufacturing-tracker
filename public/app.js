@@ -563,7 +563,7 @@ function normalizeBatchList(value) {
           const checklist = item.checklist && typeof item.checklist === "object" ? item.checklist : {};
           return {
             batch_id: item.batch_id,
-            processPlan:item.processPlan||null,
+            processPlan:item.processPlan||null,legacyProductionHistory:item.legacyProductionHistory?{historical:item.legacyProductionHistory.historical}:null,
             legacyIndex: index,
             notes: Array.isArray(item.notes) ? item.notes : [],
             priority: [1, 2, 3].includes(item.priority) ? item.priority : 2,
@@ -1306,6 +1306,7 @@ function closeDailyReportFocus() {
 }
 
 function localLegacyArchived(payload,batch,type,index,date){
+  if(batch.legacyProductionHistory?.historical)return true;
   if(batch.processPlan)return false;
   const key=getGeneratedBatchKey(type,index,batch.item);
   const tasks=[...payload.tasks,...payload.processingTasks].filter(task=>batch.batch_id?task.batch_id===batch.batch_id:getGeneratedSourceBatchBaseKey(task.sourceBatchKey)===key);

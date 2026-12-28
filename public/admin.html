@@ -2660,11 +2660,12 @@
   <p id="sharedScheduleStatus" role="status" hidden></p>
   <div id="calendarForecastRetry" role="status"></div>
   <details class="production-needs-panel" id="legacyArchivePanel">
-    <summary>Archive historical legacy task assignments</summary>
-    <p>Review legacy assignments scheduled on or before December 15, 2026. Production batches and original completion and labor records are retained.</p>
-    <button type="button" onclick="previewLegacyTaskArchive()">Preview archive</button>
+    <summary>Standardize existing production batches</summary>
+    <p>Move legacy production tasks into retained historical evidence. Active and future batches receive applicable standardized processes. Historical batches retain their original records.</p>
+    <button type="button" onclick="previewLegacyTaskArchive()">Preview standardization</button>
     <p id="legacyArchiveStatus" role="status"></p>
-    <button type="button" id="legacyArchiveConfirm" hidden onclick="confirmLegacyTaskArchive()">Confirm reviewed archive</button>
+    <ul id="legacyStandardizationConflicts"></ul>
+    <button type="button" id="legacyArchiveConfirm" hidden onclick="confirmLegacyTaskArchive()">Confirm bulk standardization</button>
   </details>
   <div class="calendar-tools">
     <button type="button" onclick="changeAdminCalendarWeeks(-1)">Previous 2 Weeks</button>
@@ -2768,7 +2769,6 @@
       <section class="schedule-editor-group processing-group">
         <div class="schedule-editor-section-header">
           <h4>Processing Tasks</h4>
-          <button type="button" onclick="addScheduleTask('', 1, 'processingTaskRows')">Add Processing Task</button>
         </div>
         <div id="batchTaskPlanner" class="batch-task-planner" hidden></div>
         <div id="processingTaskRows"></div>

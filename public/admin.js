@@ -689,7 +689,7 @@ function normalizeBatchList(value) {
           const checklist = item.checklist && typeof item.checklist === "object" ? item.checklist : {};
           return {
             batch_id: item.batch_id,
-            processPlan:item.processPlan||null,
+            processPlan:item.processPlan||null,legacyProductionHistory:item.legacyProductionHistory||null,
             legacyIndex: index,
             notes: Array.isArray(item.notes) ? item.notes : [],
             priority: [1, 2, 3].includes(item.priority) ? item.priority : 2,
@@ -1059,7 +1059,8 @@ function appendCalendarCardRole(container,card){
     role.textContent='Batch date · assigned work';container.append(role);
   }
   if(card.unscheduledTasks&&card.tasks.length){const unscheduled=document.createElement('small');unscheduled.className='calendar-production-card-role';unscheduled.textContent=card.unscheduledTasks+' additional processes need a date';container.append(unscheduled);}
-  if(card.transitionRequired||card.profileReviewRequired){const review=document.createElement('small');review.className='calendar-production-card-role';review.textContent=card.transitionRequired?'Legacy batch · transition review required':'Standard processes · product profile review required';container.append(review);}
+  if(card.schedulingConflict){const review=document.createElement('small');review.className='calendar-production-card-role';review.textContent='Review scheduling · original dates '+card.originalWorkDates.join(', ');container.append(review);}
+  if(card.profileReviewRequired){const review=document.createElement('small');review.className='calendar-production-card-role';review.textContent='Standard processes · provisional profile';container.append(review);}
 }
 
 function renderCalendarProductionCards(container,cards,{draggable=true}={}){
@@ -1358,10 +1359,12 @@ function renderCalendarBatchModal(batch) {
   appendCalendarBatchSummary(body,batch,{includeName:false});
   if(batch.calendarCard)appendCalendarCardRole(body,batch.calendarCard);
   appendCalendarBatchScheduling(body,batch);
-  if(!batch.batch_id&&batch.calendarCard?.transitionRequired){body.append(createFocusEmpty("This legacy batch needs its own permanent identity before transition. Save its unchanged details through Edit Batch, then reopen for review."));}
-  if(batch.batch_id&&(batch.calendarCard?.transitionRequired||batch.calendarCard?.profileReviewRequired)){
+  if(batch.legacyProductionHistory){
+    appendLegacyProductionHistory(body,batch.legacyProductionHistory);
+  }
+  if(batch.batch_id&&batch.calendarCard?.profileReviewRequired){
     const transition=document.createElement('details'),heading=document.createElement('summary'),workspace=document.createElement('div');
-    heading.textContent='Review Standardized Transition';transition.append(heading,workspace);
+    heading.textContent='Apply published product profile';transition.append(heading,workspace);
     transition.addEventListener('toggle',()=>{if(transition.open&&!workspace.children.length)renderStandardizedTransition(workspace,batch.batch_id,null,()=>{closeAdminCalendarDayFocus();loadAdminCalendar();});});
     body.append(transition);
   }
@@ -5027,6 +5030,12 @@ function getBatchesFromScheduleRows(rows) {
   });
 }
 
+function appendLegacyProductionHistory(container,history){
+  const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Historical legacy evidence';details.append(summary);
+  const date=document.createElement('p');date.textContent='Original batch date '+history.originalDate+' · Original work dates '+(history.originalDates?.join(', ')||'unspecified');details.append(date);
+  for(const entry of history.originalTasks||[]){const task=entry.task,line=document.createElement('p');line.textContent=(task.text||'Historical task')+' · '+(task.scheduleDate||'Unscheduled')+' · '+(task.completedDates?.length?'Recorded completion '+task.completedDates.join(', '):'Completion unconfirmed')+' · '+(task.totalHours??'Unknown')+' recorded/scheduled hours';details.append(line);}
+  container.append(details);
+}
 function appendCompletionReconciliation(card,batchId,reload,open=false,compact=false,due=[],dueLabel="Scheduled today") {
   const worklist=compact==="worklist"||compact==="calendar-modal";
   const panel=document.createElement('details'), heading=document.createElement('summary');
@@ -5039,6 +5048,8 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       const response=await adminFetch(root+'/admin-completion'),data=await response.json();
       if(!response.ok)throw Error(data.message);
       const model=data;
+      if(data.batch.legacyProductionHistory)appendLegacyProductionHistory(panel,data.batch.legacyProductionHistory);
+      if(data.batch.legacyProductionHistory?.historical){message.textContent="Historical batch · legacy evidence retained.";panel.dataset.loaded="true";return;}
       if(data.batch.archivedTasks?.length){
         const history=document.createElement('details'),title=document.createElement('summary');title.textContent='Archived legacy assignments ('+data.batch.archivedAssignmentCount+')';history.append(title);
         for(const task of data.batch.archivedTasks){const line=document.createElement('p');line.textContent=task.text+' · '+task.legacyArchivedDays.map(day=>day.date+' ('+((task.completedDates||[]).includes(day.date)?'recorded complete':'completion unconfirmed')+')').join(', ');history.append(line);}panel.append(history);

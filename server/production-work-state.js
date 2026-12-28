@@ -100,7 +100,7 @@ function calendarCards(batches,from,to,{includeOwner=false}={}){
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date||''))return null;
       if(!byDate.has(date))byDate.set(date,{batchId:batch.id,permanent:batch.permanent,product:batch.name,
         brand:batch.brand,number:batch.number,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,date,tasks:[],
-        transitionRequired:!batch.processPlan&&!batch.closed&&!historicalComplete&&!batch.legacyAssignmentsArchived,archivedAssignmentCount:batch.archivedAssignmentCount||0,legacyAssignmentsArchived:Boolean(batch.legacyAssignmentsArchived),profileReviewRequired:Boolean(batch.processPlan?.provisional)});
+        transitionRequired:false,schedulingConflict:Boolean(batch.legacyProductionHistory?.schedulingConflict),originalWorkDates:batch.legacyProductionHistory?.originalDates||[],archivedAssignmentCount:batch.archivedAssignmentCount||0,legacyAssignmentsArchived:Boolean(batch.legacyAssignmentsArchived),profileReviewRequired:Boolean(batch.processPlan?.provisional)});
       return byDate.get(date);
     }
     const cook=card(batch.cookDate);

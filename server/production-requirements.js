@@ -565,9 +565,10 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     return planningRates?{...estimate,rateResolutionRevision:planningRates.reviewRevision(estimate)}:estimate;
   }
 
-  async function standardizedProfiles(day=centralDay(clock()),tx){
+  async function standardizedProfiles(day=centralDay(clock()),tx,includeAll=false){
     date(day,false);
     const rows=(await allSql(profileQuery+` WHERE v.status='published' AND v.effective_date<=? AND NOT EXISTS (SELECT 1 FROM production_profile_events e WHERE e.version_id=v.id AND e.action='archive') ORDER BY v.effective_date DESC,v.version DESC`,[day],tx)).map(versionFrom);
+    if(includeAll)return rows.filter(processes.standard);
     const current=new Map();for(const row of rows)if(processes.standard(row)&&!current.has(row.item_id))current.set(row.item_id,row);
     return [...current.values()];
   }

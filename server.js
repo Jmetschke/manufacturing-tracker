@@ -1853,7 +1853,10 @@ function findCompletionTargetTasks(taskList, taskType, taskIndex, fallbackTask) 
 function setScheduleTaskCompletion(rawValue, taskType, taskIndex, activeDate, completed, fallbackTask = null) {
   const payload = parseSchedulePayloadForCleanup(rawValue);
   const taskList = taskType === "processingTasks" ? payload.processingTasks : payload.tasks;
-  if (fallbackTask?.batch_id) productionIdentity.findBatch(payload, fallbackTask);
+  if (fallbackTask?.batch_id) {
+    const owner=productionIdentity.findBatch(payload,fallbackTask);
+    if(owner.batch.legacyProductionHistory&&(owner.batch.legacyProductionHistory.historical||!taskList.some(task=>task.batch_task_id===fallbackTask.batch_task_id&&task.processKey)))throw productionIdentity.conflict('Legacy production assignments are historical.');
+  }
   const targetTasks = findCompletionTargetTasks(taskList, taskType, taskIndex, fallbackTask);
   if (!targetTasks.length) return null;
 
@@ -2067,6 +2070,9 @@ productionProcessTransition.register(app);
 const legacyTaskArchive=require('./server/legacy-task-archive').create({calendarStore,calendarDb,allSql,runSql,getSql,
   parse:parseSchedulePayloadForCleanup,requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
 legacyTaskArchive.register(app);
+const bulkStandardization=require('./server/production-bulk-standardization').create({calendarStore,calendarDb,allSql,getSql,runSql,
+  parse:parseSchedulePayloadForCleanup,profiles:productionRequirements,aliases:productionBatchItemAliases,location:db.deploymentIdentity?.code,requireAdmin:requireAdminAccessRoute});
+bulkStandardization.register(app);
 
 
 const productionRateExchange = require("./server/production-rate-exchange").createProductionRateExchange({
@@ -2443,6 +2449,7 @@ async function initializeDatabase() {
   await historicalMapping.initialize();
   await productionProcessTransition.initialize();
   await legacyTaskArchive.initialize();
+  await bulkStandardization.initialize();
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
   await facilityTasks.initialize();
@@ -3705,6 +3712,9 @@ app.put("/admin/schedule/:date", async (req, res) => {
   try {
     const saved = await calendarStore.save(scheduleDate, req.body.base_revision, async previous => {
       const incomingPayload = parseSchedulePayloadForCleanup(tasks);
+      const originalPayload=parseSchedulePayloadForCleanup(previous?.tasks);
+      const retainedLegacy=productionIdentity.generatedTasks(originalPayload).filter(({task})=>!task.processKey);
+      if(incomingPayload.processingTasks.some(task=>!task.processKey&&!retainedLegacy.some(({task:old})=>old.batch_task_id&&old.batch_task_id===task.batch_task_id||old.sourceBatchKey===task.sourceBatchKey&&old.text===task.text)))throw productionIdentity.conflict('New production assignments must use standardized processes.');
       let storedEvents = collectStoredEvents(previous ? [previous] : []);
       // Only unfamiliar client IDs require a cross-day ownership check.
       if (incomingPayload.events.some(event => event && isUuid(event.id) && !storedEvents.has(event.id))) {
@@ -3712,6 +3722,7 @@ app.put("/admin/schedule/:date", async (req, res) => {
       }
       incomingPayload.events = reconcileIncomingEvents(incomingPayload.events, storedEvents, scheduleDate);
       const previousPayload=parseSchedulePayloadForCleanup(previous?.tasks);
+      if(previousPayload.legacyUnlinkedTasks)incomingPayload.legacyUnlinkedTasks=previousPayload.legacyUnlinkedTasks;
       facilityTaskRules.reconcileDay(incomingPayload,previousPayload);
       const lineage=new Map();
       productionIdentity.reconcileProductionIdentity(incomingPayload,previousPayload,(entry,prior)=>lineage.set(entry.batch.batch_id,prior));

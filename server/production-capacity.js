@@ -353,16 +353,17 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       return entry?.size===1 ? [...entry][0] : null;
     };
     const effectiveCalendar = calendarProjection ? [...calendar.filter(row=>!calendarProjection.has(row.schedule_date)), ...calendarProjection.values()] : calendar;
-    const excludedBatches=new Set(),excludedAllocations=new Set();
+    const excludedBatches=new Set(),excludedAllocations=new Set(),standardizedScopes=new Map();
     for(const day of effectiveCalendar){
       const payload=parseCalendar(day.tasks);
       for(const entry of batches(payload)){
         const archive=legacyArchive.archiveInfo(payload,entry,day.schedule_date);
-        if(archive.allArchived&&entry.batch.batch_id)excludedBatches.add(entry.batch.batch_id);
+        if(entry.batch.processPlan?.transition?.bulk)standardizedScopes.set(entry.batch.batch_id,new Set(require("./standard-processes").applicable(entry.batch.processPlan).map(row=>row.id)));
+        if((archive.allArchived||entry.batch.legacyProductionHistory?.historical)&&entry.batch.batch_id)excludedBatches.add(entry.batch.batch_id);
         for(const {task} of archive.archivedTasks)if(task.batch_task_id)for(const record of task.legacyArchivedDays)excludedAllocations.add(key(task.batch_task_id,record.date,''));
       }
     }
-    for(let i=allocations.length-1;i>=0;i--)if(excludedBatches.has(allocations[i].batch_id)||excludedAllocations.has(key(allocations[i].legacy_task_id,allocations[i].work_date,'')))allocations.splice(i,1);
+    for(let i=allocations.length-1;i>=0;i--)if(excludedBatches.has(allocations[i].batch_id)||standardizedScopes.has(allocations[i].batch_id)&&(allocations[i].legacy_task_id||!standardizedScopes.get(allocations[i].batch_id).has(allocations[i].requirement_id))||excludedAllocations.has(key(allocations[i].legacy_task_id,allocations[i].work_date,'')))allocations.splice(i,1);
     const projectedCookDates = new Map();
     if(calendarProjection) {
       for(const row of calendarProjection.values()) for(const {batch} of batches(parseCalendar(row.tasks))) {

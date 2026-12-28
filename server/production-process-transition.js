@@ -76,7 +76,7 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
     const value=await preview(id,body);
     if(body.token!==value.token||value.conflicts.length)throw fail('Resolve transition conflicts and confirm a current preview.',409);
     const version=value.versionId?await profiles.find(value.versionId):null,plan=version?makePlan(version):provisionalPlan(value.itemId);
-    plan.transition={requestId:body.requestId,requestHash:hash(body),reviewer,actor:'administrator',reason,recordedAt:clock().toISOString(),
+    plan.transition={...(value.originalPlan?.transition?.bulk?{bulk:true,legacyCutoff:value.originalPlan.transition.legacyCutoff||value.originalPlan.transition.recordedAt}:{}),requestId:body.requestId,requestHash:hash(body),reviewer,actor:'administrator',reason,recordedAt:clock().toISOString(),
       originalChecklist:value.checklist,originalBatch:value.originalBatch,originalPlan:value.originalPlan,originalTasks:value.tasks,reviewedCompleted:value.rows.filter(row=>row.status==='completed').map(row=>row.key),decisions:value.rows,forecastIds:value.forecasts.map(row=>row.id),observationIds:value.observations.map(row=>row.id),reviewIds:value.reviews.map(row=>row.id)};
     const source=await locate(id);
     if(source.row.tasks!==current.row.tasks)throw fail('The calendar changed. Review again.',409);

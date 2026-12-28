@@ -71,6 +71,7 @@ async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=a
   const old=new Map(batches(previous).filter(row=>uuid(row.batch.batch_id)).map(row=>[row.batch.batch_id,row]));
   for(const entry of batches(incoming)){
     const prior=lineage?.has(entry.batch.batch_id)?lineage.get(entry.batch.batch_id):old.get(entry.batch.batch_id);
+    if(prior?.batch.legacyProductionHistory)entry.batch.legacyProductionHistory=prior.batch.legacyProductionHistory;
     if(prior?.batch.processPlan){
       if(prior.name!==entry.name)throw fail('A standardized batch cannot change its product through the calendar editor.',409);
       const plan=prior.batch.processPlan;
@@ -97,6 +98,11 @@ async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=a
       attach(incoming,entry,plan,values,date);
     }else{
       delete entry.batch.processPlan;
+      if(prior.batch.legacyProductionHistory?.historical){
+        entry.batch.checklist=prior.batch.checklist;
+        for(const field of ['tasks','processingTasks'])incoming[field]=(incoming[field]||[]).filter(task=>resolveParent(task,batches(incoming))?.key!==entry.key);
+        continue;
+      }
       // A retained legacy batch may keep its existing linked records. The editor cannot
       // create additional legacy task definitions or silently remove existing evidence.
       const oldTasks=generatedTasks(previous).filter(({task})=>resolveParent(task,batches(previous))?.key===prior.key);

@@ -327,21 +327,23 @@ async function previewLegacyTaskArchive(){
   const status=document.getElementById('legacyArchiveStatus'),button=document.getElementById('legacyArchiveConfirm');
   button.hidden=true;reviewedLegacyArchive=null;status.textContent='Preparing read-only preview…';
   try{
-    const response=await adminFetch('/admin/legacy-task-archive/preview',{cache:'no-store'}),data=await response.json();
+    const response=await adminFetch('/admin/production-bulk-standardization/preview',{cache:'no-store'}),data=await response.json();
     if(!response.ok)throw Error(data.message);
     reviewedLegacyArchive=data;
-    status.textContent=data.counts.assignmentDays+' assignment dates across '+data.counts.taskRecords+' tasks and '+data.counts.batches+' batches through '+data.cutoff+'. '+data.counts.completedEvidenceDays+' have recorded completion; '+data.counts.partialTasks+' tasks have later dates that will remain active. '+data.counts.unlinked+' unlinked and '+data.counts.undated+' undated tasks were excluded.';
-    button.hidden=!data.counts.assignmentDays;
+    status.textContent=data.counts.activeBatches+' active/future batches to standardize ('+data.counts.provisionalBatches+' provisional); '+data.counts.historicalBatches+' historical batches retained; '+data.counts.legacyTasks+' legacy tasks retained as historical evidence. '+data.counts.schedulingConflicts+' scheduling conflicts; '+data.counts.unlinkedTasks+' unlinked historical tasks; '+data.counts.newIdentities+' new permanent IDs for previously unidentified active batches.';
+    const conflicts=document.getElementById('legacyStandardizationConflicts');conflicts.replaceChildren();
+    for(const row of data.conflicts){const item=document.createElement('li');item.textContent=row.product+' · Batch '+row.number+' · Original work dates '+(row.originalDates.join(', ')||'unspecified')+' · Standard work initially scheduled '+row.plannedDate;conflicts.append(item);}
+    button.hidden=!(data.counts.activeBatches||data.counts.historicalBatches||data.counts.legacyTasks);
   }catch(error){status.textContent=error.message;}
 }
 async function confirmLegacyTaskArchive(){
   const preview=reviewedLegacyArchive,button=document.getElementById('legacyArchiveConfirm'),status=document.getElementById('legacyArchiveStatus');
-  if(!preview||!confirm('Archive '+preview.counts.assignmentDays+' legacy assignment dates through '+preview.cutoff+'? Original batches and evidence will be retained.'))return;
+  if(!preview||!confirm('Standardize '+preview.counts.activeBatches+' active/future batches and retain '+preview.counts.historicalBatches+' historical batches? No legacy completion or labor will be carried into the new processes.'))return;
   button.disabled=true;
   try{
-    const response=await adminFetch('/admin/legacy-task-archive/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true,operationId:crypto.randomUUID(),token:preview.token})}),data=await response.json();
+    const response=await adminFetch('/admin/production-bulk-standardization/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true,operationId:crypto.randomUUID(),token:preview.token})}),data=await response.json();
     if(!response.ok)throw Error(data.message);
-    reviewedLegacyArchive=null;button.hidden=true;status.textContent='Archived '+data.counts.assignmentDays+' assignment dates. Audit receipt '+data.operationId+'.';await loadAdminCalendar();
+    reviewedLegacyArchive=null;button.hidden=true;status.textContent='Standardized '+data.counts.activeBatches+' batches. Retained '+data.counts.legacyTasks+' legacy tasks. Audit receipt '+data.operationId+'.';await loadAdminCalendar();
   }catch(error){status.textContent=error.message;button.hidden=true;reviewedLegacyArchive=null;}
   finally{button.disabled=false;}
 }

@@ -123,6 +123,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
       const [{ entry, date, tasks, archive }] = matches;
       if(!includeCompleted&&archive.allArchived)continue;
       const { batch, name, index, type } = entry;
+      if(batch.legacyProductionHistory?.historical&&!includeCompleted)continue;
       const processKeys=require('./standard-processes').keysFor(batch);
       const completed = processKeys.filter(key => batch.checklist?.[key]).length;
       if (!exactBatchId && !includeCompleted && date < today && completed === processKeys.length) continue;
@@ -131,7 +132,7 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
       const matchesByName = strictProduct ? [...new Set([...exact,...aliases])] : exact.length ? exact : aliases;
       if (matchesByName.length !== 1) continue;
       linked.push({ id, item_id: matchesByName[0].id, item_name: matchesByName[0].name, label: name,
-        date, units: batch.units || '', processPlan:batch.processPlan??null, metrc: batch.metrc_number || '', number: index + 1, company: type,
+        date, units: batch.units || '', processPlan:batch.processPlan??null,legacyProductionHistory:batch.legacyProductionHistory??null, metrc: batch.metrc_number || '', number: index + 1, company: type,
         tasks: tasks.filter(({task}) => exactBatchId&&task.batch_id === id && uuid(task.batch_task_id)&&(includeCompleted||!require("./legacy-task-archive").fullyArchived(task,date))).map(({task}) => ({id: task.batch_task_id, name: task.text})),
         status: completed === processKeys.length ? 'Completed' : completed ? 'In progress' : date < today ? 'Outstanding' : 'Scheduled' });
     }
@@ -421,11 +422,12 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     route('post', '/admin/production-labor/:id/correct', req => correct(req.params.id, req.body || {}));
   }
 
-  async function batchPhaseActual(batchId) {
+  async function batchPhaseActual(batchId,batch) {
     const sessions=await allSql(`SELECT * FROM production_labor_effective_sessions WHERE batch_id=? AND
       status='finished' AND review_status<>'pending'`,[batchId]);
     const totals={};
     for(const session of sessions) {
+      if(batch?.processPlan?.transition?.bulk&&session.started_at<(batch.processPlan.transition.legacyCutoff||batch.processPlan.transition.recordedAt))continue;
       const phases=await phaseLabor(session,session.started_at,session.finished_at);
       for(const [phase,milliseconds] of Object.entries(phases))if(milliseconds>0)totals[phase]=(totals[phase]||0)+milliseconds;
     }
@@ -446,6 +448,10 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
         WHERE batch_id IN (${ids.map(()=>'?').join(',')}) GROUP BY batch_id`,[clock().toISOString(),...ids]);
       for (const row of rows) result.set(row.batch_id,row);
     }
+    for(const batch of batches.filter(batch=>batch.processPlan?.transition?.bulk)){
+      const row=await getSql(`SELECT ${batchActualColumns} FROM production_labor_effective_sessions WHERE batch_id=? AND started_at>=?`,[clock().toISOString(),batch.id,(batch.processPlan.transition.legacyCutoff||batch.processPlan.transition.recordedAt)]);
+      result.set(batch.id,row);
+    }
     const products=[...new Set(batches.map(batch=>batch.itemId).filter(id=>id!=null))];
     const unlinked=new Map();
     for(let index=0;index<products.length;index+=200) {
@@ -457,8 +463,8 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
     for(const batch of batches)result.set(batch.id,{...result.get(batch.id),unlinked:unlinked.get(batch.itemId)||0});
     return result;
   }
-  async function batchActual(batchId, itemId) {
-    const [totals,unlinked] = await Promise.all([batchActuals([batchId]),
+  async function batchActual(batchId, itemId,batch) {
+    const [totals,unlinked] = await Promise.all([batchActuals([batchId],batch?[batch]:[]),
       getSql('SELECT COUNT(*) AS count FROM production_labor_effective_sessions WHERE batch_id IS NULL AND item_id = ?',[itemId])]);
     return { finalized:null,provisional:null,open:0,pending:0,...totals.get(batchId),unlinked:unlinked.count };
   }

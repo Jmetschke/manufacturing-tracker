@@ -27,10 +27,12 @@ function create({allSql,runSql,withTransaction,labor,evidence,clock}) {
     if(!uuid(batch.id)||!batch.itemId)return null;
     const history=await allSql('SELECT * FROM production_labor_allocation_events WHERE batch_id=? ORDER BY revision DESC',[batch.id],tx);
     const saved=history[0]?JSON.parse(history[0].payload):{sources:[],allocations:[]};
-    const rows=await allSql(`SELECT s.*,a.batch_id AS assigned_batch FROM production_labor_sessions s
+    const allRows=await allSql(`SELECT s.*,a.batch_id AS assigned_batch FROM production_labor_sessions s
       LEFT JOIN production_labor_assigned_sources a ON a.session_id=s.id
       WHERE s.batch_id=? OR (s.batch_id IS NULL AND s.item_id=? AND (a.batch_id IS NULL OR a.batch_id=?)) ORDER BY s.id`,[batch.id,batch.itemId,batch.id],tx);
-    const selected=new Set(selection??saved.sources.map(row=>row.id));
+    const cutoff=batch.processPlan?.transition?.bulk?(batch.processPlan.transition.legacyCutoff||batch.processPlan.transition.recordedAt):null;
+    const rows=cutoff?allRows.filter(row=>row.started_at>=cutoff):allRows;
+    const selected=new Set(selection??saved.sources.filter(source=>rows.some(row=>row.id===source.id)).map(row=>row.id));
     const candidates=rows.filter(row=>!row.batch_id&&eligible(row));
     if(selection&&[...selected].some(id=>!candidates.some(row=>row.id===id)))throw fail('Choose available finished product labor records for this batch.',409);
     const sessions=rows.filter(row=>row.batch_id===batch.id||selected.has(row.id));

@@ -73,7 +73,7 @@ function sequence(rows, states) {
 function calculateManufacturingProgress({batch,snapshots=[],actual,output,attribution,reviewedQuantities={},schedule=[],today=batch.cookDate}) {
   const ordered=[...snapshots].sort((a,b)=>b.revision-a.revision);
   const original=ordered.at(-1);
-  const current=batch.archivedAssignmentCount&&!batch.processPlan?null:ordered.find(snapshot=>snapshot.reviewNeeded===false);
+  const current=(batch.legacyAssignmentsArchived||batch.archivedAssignmentCount)&&!batch.processPlan?null:ordered.find(snapshot=>snapshot.reviewNeeded===false&&(!batch.processPlan?.transition?.bulk||snapshot.profile_version_id===batch.processPlan.profileVersionId&&snapshot.estimate.rows.every(row=>row.processKey)));
   const states=new Map(batch.requirements.map(row=>[row.id,row]));
   const baseline=new Map((original?.estimate.rows||[]).map(line=>[line.id,line]));
   const rows=current?.estimate.rows||(batch.processPlan?batch.requirements.filter(row=>row.processKey).map(row=>({id:row.id,name:row.name,phase:row.phase,processKey:row.processKey,processScope:row.measurementScope,laborSeconds:null})):[]);

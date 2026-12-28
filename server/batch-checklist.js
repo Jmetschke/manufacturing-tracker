@@ -7,6 +7,7 @@ function updateBatchChecklist(payload, { batch_id, batchType, batchIndex, item, 
   }
   const entry = findBatch(payload, { batch_id, batchType, batchIndex, item });
   const { batch } = entry;
+  if(batch.legacyProductionHistory?.historical)throw Object.assign(new Error('Legacy production checklists are historical.'),{status:409});
   const archive=require('./legacy-task-archive');
   const linked=require('./production-identity').generatedTasks(payload).filter(({task})=>require('./production-identity').resolveParent(task,require('./production-identity').batches(payload))?.key===entry.key);
   if(!batch.processPlan&&linked.length&&linked.every(({task})=>archive.fullyArchived(task)))throw Object.assign(new Error('Archived legacy assignments are read-only.'),{status:409});
