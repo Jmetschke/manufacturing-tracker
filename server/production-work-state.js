@@ -109,7 +109,7 @@ function calendarCards(batches,from,to){
     if(batch.missingCalendar||batch.duplicate)continue;
     const byDate=new Map();
     function card(date){
-      if(date<from||date>to)return null;
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date||''))return null;
       if(!byDate.has(date))byDate.set(date,{batchId:batch.id,permanent:batch.permanent,product:batch.name,
         brand:batch.brand,number:batch.number,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,date,tasks:[]});
       return byDate.get(date);
@@ -145,7 +145,12 @@ function calendarCards(batches,from,to){
       merge(day,req.id,req.name,completed,req.id,false,
         {allocationId:allocation.allocation_id,batchId:batch.id,requirementId:req.id,date:day,hours:allocation.minutes/60,completed});
     }
+    const assignedDates=[...byDate.values()].filter(group=>group.tasks.length).map(group=>({date:group.date,taskCount:group.tasks.length})).sort((a,b)=>a.date.localeCompare(b.date));
     for(const group of byDate.values()){
+      if(group.date<from||group.date>to)continue;
+      group.kind=group.tasks.length?'assigned-work':'batch-date';
+      group.isBatchDate=group.date===batch.cookDate;
+      group.otherWorkDates=assignedDates.filter(work=>work.date!==group.date);
       group.movable=!batch.closed&&(group.moveCook||group.tasks.some(task=>task.generatedAssignments.some(row=>row.taskId&&!row.completed)||task.allocations.some(row=>!row.completed)))||false;
       group.completed=batch.closed||(!group.moveCook&&group.tasks.length>0&&group.tasks.every(task=>task.completed));
       cards.push(group);

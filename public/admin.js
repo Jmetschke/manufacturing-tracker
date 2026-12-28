@@ -1011,36 +1011,56 @@ function applyBatchTaskColor(element, task) {
 
 let adminCalendarCardsByDate=new Map(),adminCalendarCardsSequence=-1,calendarBatchOpenSequence=0;
 
-function calendarCookCards(payload,date) {
-  return [['hijnx',payload.batchHijnx],['sb',payload.batchSb]].flatMap(([brand,list])=>list.map((batch,index)=>({
-    batchId:batch.batch_id||'legacy:'+date+':'+brand+':'+(batch.legacyIndex??index),permanent:Boolean(batch.batch_id),
-    product:batch.item,brand,number:(batch.legacyIndex??index)+1,quantity:batch.units,cookDate:date,date,tasks:[],movable:batch.batch_id?false:!batch.checklist?.cooking
-  })));
-}
-
-function calendarBatchFromCard(card,sourceBatch){
-  const payload=parseSchedulePayload(adminScheduleRows.get(card.cookDate));
+function calendarBatchFromCard(card,raw){
+  const payload=parseSchedulePayload(raw);
   const list=card.brand==='sb'?payload.batchSb:payload.batchHijnx;
-  const index=card.permanent?list.findIndex(batch=>batch.batch_id===card.batchId):card.number-1;
-  const batch=list[index]||sourceBatch;
-  return {...batch,item:card.product,units:card.quantity,batch_id:card.permanent?card.batchId:undefined,
-    batchType:card.brand,batchIndex:batch?.legacyIndex??(index>=0?index:card.number-1),scheduleDate:card.cookDate,selectedDate:card.date,
+  const index=card.permanent?list.findIndex(batch=>batch.batch_id===card.batchId):list.findIndex((batch,index)=>
+    (batch.legacyIndex??index)===card.number-1&&batch.item===card.product);
+  if(index<0)throw Error("The original production batch changed. Refresh the calendar.");
+  const batch=list[index];
+  return {...batch,batchType:card.brand,batchIndex:batch.legacyIndex??index,scheduleDate:card.cookDate,selectedDate:card.date,
     scheduledTasks:card.tasks,calendarCard:card};
 }
 
-async function openCalendarProductionCard(card,sourceBatch){
+async function openCalendarProductionCard(card){
   const sequence=++calendarBatchOpenSequence;
-  let selected=card;
-  if(adminCalendarCardsSequence!==adminCalendarLoadSequence){
-    try{
-      const response=await adminFetch("/admin/outstanding-production/calendar-cards?from="+card.date+"&to="+card.date);
-      if(response.ok){const {cards}=await response.json();selected=cards.find(row=>row.batchId===card.batchId&&row.cookDate===card.cookDate&&row.number===card.number)||card;}
-    }catch(error){showMessage("Scheduled task details are temporarily unavailable.","error");}
-  }else selected=(adminCalendarCardsByDate.get(card.date)||[]).find(row=>row.batchId===card.batchId&&row.cookDate===card.cookDate&&row.number===card.number)||card;
-  if(sequence===calendarBatchOpenSequence&&getActiveAdminTabName()==="calendar")renderCalendarBatchModal(calendarBatchFromCard(selected,sourceBatch));
+  try{
+    const response=await adminFetch("/admin/outstanding-production/calendar-cards?from="+card.date+"&to="+card.date);
+    if(!response.ok)throw Error("Scheduled task details are temporarily unavailable.");
+    const {cards}=await response.json();
+    const selected=cards.find(row=>row.batchId===card.batchId&&row.date===card.date);
+    if(!selected)throw Error("This production assignment changed. Refresh the calendar.");
+    const ownerResponse=await adminFetch("/schedule?from="+selected.cookDate+"&to="+selected.cookDate);
+    if(!ownerResponse.ok)throw Error("Could not load the original batch.");
+    const [owner]=await ownerResponse.json();
+    if(!owner)throw Error("The original batch was not found.");
+    const batch=calendarBatchFromCard(selected,owner.tasks);
+    if(sequence===calendarBatchOpenSequence&&getActiveAdminTabName()==="calendar"){
+      adminScheduleRows.set(owner.schedule_date,owner.tasks);adminScheduleRevisions.set(owner.schedule_date,owner.revision);
+      renderCalendarBatchModal(batch);
+    }
+  }catch(error){if(sequence===calendarBatchOpenSequence)showMessage(error.message,"error");}
 }
 
-function renderCalendarProductionCards(container,cards){
+function appendCalendarCardRole(container,card){
+  const role=document.createElement('small');role.className='calendar-production-card-role';
+  if(!card.tasks.length){
+    role.textContent='Batch scheduled · no tasks assigned this date';
+    container.append(role);
+    if(card.otherWorkDates?.length){
+      const other=document.createElement('small');other.className='calendar-production-card-role';
+      const dates=card.otherWorkDates.map(work=>formatDisplayDate(work.date));
+      other.textContent='Work scheduled: '+dates.slice(0,3).join(', ')+(dates.length>3?' +'+(dates.length-3)+' more':'');
+      container.append(other);
+    }
+  }else if(card.date!==card.cookDate){
+    role.textContent='Assigned work · Batch date '+formatDisplayDate(card.cookDate);container.append(role);
+  }else{
+    role.textContent='Batch date · assigned work';container.append(role);
+  }
+}
+
+function renderCalendarProductionCards(container,cards,{draggable=true}={}){
   container.replaceChildren();
   for(const card of cards){
     const item=document.createElement('article');item.className='admin-batch-item consolidated-production-card';
@@ -1050,15 +1070,16 @@ function renderCalendarProductionCards(container,cards){
     const meta=document.createElement('small');meta.textContent=[card.quantity!=null?card.quantity+' '+(card.basis||'units'):null,
       card.brand==='hijnx'?'Hijnx':card.brand==='sb'?'SB':card.brand,card.number!=null?'Batch '+card.number:null].filter(Boolean).join(' · ');
     item.append(title,meta);
-    if(card.movable&&card.permanent){
+    appendCalendarCardRole(item,card);
+    if(draggable&&card.movable&&card.permanent){
       setupCalendarEventDrag(item,{kind:'production-card',grouped:true,batch_id:card.batchId,
         sourceDate:card.cookDate,date:card.date,open});
-    }else if(card.movable!==false&&card.cookDate===card.date){
+    }else if(draggable&&card.movable!==false&&card.cookDate===card.date){
       setupCalendarEventDrag(item,{kind:'batch',grouped:true,batch_id:card.permanent?card.batchId:undefined,batchType:card.brand,
         batchIndex:card.number-1,item:card.product,sourceDate:card.cookDate,date:card.date,open});
     }else{
-      item.classList.add('calendar-card-locked');
-      const status=document.createElement('small');status.textContent=card.completed?'Completed · locked':card.movable===false?'No unfinished work to move':'Scheduling unavailable';item.append(status);
+      if(draggable){item.classList.add('calendar-card-locked');
+        const status=document.createElement('small');status.className='calendar-card-lock-status';status.textContent=card.completed?'Completed · locked':card.movable===false?'No unfinished work to move':'Scheduling unavailable';item.append(status);}
       item.addEventListener('click',event=>{event.stopPropagation();open();});
     }
     if(card.tasks.length){
@@ -1082,7 +1103,7 @@ function renderCalendarProductionCards(container,cards){
 function appendBatchList(container,payload,date){
   const list=document.createElement('div');list.className='admin-batch-list';
   list.dataset.productionCardDate=date;container.append(list);
-  renderCalendarProductionCards(list,calendarCookCards(payload,date));
+  if(adminCalendarCardsSequence===adminCalendarLoadSequence)renderCalendarProductionCards(list,adminCalendarCardsByDate.get(date)||[]);
 }
 
 function getBatchProgress(batch) {
@@ -1270,6 +1291,7 @@ function renderCalendarBatchModal(batch) {
   title.textContent=batch.item||'Production batch';
   body.replaceChildren();
   appendCalendarBatchSummary(body,batch,{includeName:false});
+  if(batch.calendarCard)appendCalendarCardRole(body,batch.calendarCard);
   appendCalendarBatchScheduling(body,batch);
   appendCalendarBatchChecklist(body,batch);
   panel.hidden=false;
@@ -1280,9 +1302,7 @@ function openCalendarBatchById(date,payload,id) {
   for(const [batchType,list] of [['hijnx',payload.batchHijnx],['sb',payload.batchSb]]){
     const batchIndex=list.findIndex(batch=>batch.batch_id===id);
     if(batchIndex>=0){
-      const batch=list[batchIndex];
-      const card=calendarCookCards(payload,date).find(row=>row.batchId===id);
-      if(card)openCalendarProductionCard(card,batch);
+      openCalendarProductionCard({batchId:id,date});
       return true;
     }
   }
@@ -2667,18 +2687,13 @@ function renderAdminFocusedDay(isoDate, payload, projectedTasks, projectedProces
   }, "No events scheduled."), "focus-events");
 
   section("Production Batches", block => {
-    const cards=(adminCalendarCardsSequence===adminCalendarLoadSequence?adminCalendarCardsByDate.get(isoDate):null)||calendarCookCards(payload,isoDate);
+    if(adminCalendarCardsSequence!==adminCalendarLoadSequence){block.appendChild(createFocusEmpty("Production assignments are loading. Reopen this day once the calendar has loaded."));return;}
+    const cards=adminCalendarCardsByDate.get(isoDate)||[];
     if(!cards.length){block.appendChild(createFocusEmpty("No production batches."));return;}
-    for(const card of cards){
-      const item=document.createElement("div");item.className="calendar-batch-day-card";
-      const title=document.createElement("strong");title.textContent=card.product+" · "+(card.quantity??"Unknown")+" "+(card.basis||"units")+" · Batch "+card.number;
-      item.append(title);
-      if(card.tasks.length){const list=document.createElement("ul");for(const task of card.tasks){const row=document.createElement("li");row.textContent=task.name;list.append(row);}item.append(list);}
-      const view=document.createElement("button");view.type="button";view.textContent="View Batch";view.onclick=()=>openCalendarProductionCard(card);item.append(view);block.append(item);
-    }
+    renderCalendarProductionCards(block,cards,{draggable:false});
   }, "focus-batches");
 
-  section("Facility Tasks", block => appendTaskFocusDetails(block, projectedTasks, "No facility tasks scheduled."), "focus-kitchen");
+  section("Facility Tasks", block => appendTaskFocusDetails(block, projectedTasks.filter(task=>!task.sourceBatchKey&&!task.batch_id), "No facility tasks scheduled."), "focus-kitchen");
 
   section("Deliveries", block => appendFocusLines(block, deliveries, delivery =>
     `${delivery.calendar_delivery_status}: ${delivery.standard_item_name || delivery.item_name} - QTY ${delivery.package_qty || ""}`.trim(),
@@ -2688,7 +2703,7 @@ function renderAdminFocusedDay(isoDate, payload, projectedTasks, projectedProces
     `Test Pick Up ${pickup.time}: ${pickup.items.join(", ")}`,
   "No test pick ups."), "focus-pickups");
 
-  section("Processing Tasks", block => appendTaskFocusDetails(block, projectedProcessingTasks, "No processing tasks."), "focus-processing");
+  section("Processing Tasks", block => appendTaskFocusDetails(block, projectedProcessingTasks.filter(task=>!task.sourceBatchKey&&!task.batch_id), "No processing tasks."), "focus-processing");
 
   panel.hidden = false;
   const closeButton = panel.querySelector("button");

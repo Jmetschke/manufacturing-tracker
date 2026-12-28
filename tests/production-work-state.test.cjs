@@ -62,3 +62,21 @@ test('calendar cards group by permanent batch and date, merge generated and inde
   assert.equal(tomorrow.tasks[0].allocations.length,2);
   assert.equal(cards.filter(row=>row.date===today).length,2);
 });
+
+test('batch date cards distinguish an unassigned date from the actual work dates even outside the visible range',()=>{
+  const {calendarCards}=require('../server/production-work-state');
+  const model={id:'batch',permanent:true,name:'Legacy product',brand:'hijnx',number:1,quantity:7500,cookDate:'2027-01-04',
+    requirements:[],scheduledTasks:[{id:'task',taskId:'task',name:'Packaging',date:'2027-01-07',days:1,completed:false}]};
+  const [anchor]=calendarCards([model],'2027-01-04','2027-01-04');
+  assert.equal(anchor.kind,'batch-date');
+  assert.equal(anchor.isBatchDate,true);
+  assert.deepEqual(anchor.tasks,[]);
+  assert.deepEqual(anchor.otherWorkDates,[{date:'2027-01-07',taskCount:1}]);
+  const [work]=calendarCards([model],'2027-01-07','2027-01-07');
+  assert.equal(work.kind,'assigned-work');
+  assert.equal(work.isBatchDate,false);
+  assert.equal(work.batchId,anchor.batchId);
+  assert.equal(work.cookDate,anchor.cookDate);
+  assert.deepEqual(work.tasks.map(task=>task.name),['Packaging']);
+  assert.deepEqual(work.otherWorkDates,[]);
+});

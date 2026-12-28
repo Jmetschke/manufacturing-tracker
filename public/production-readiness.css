@@ -323,4 +323,5 @@
 .calendar-task-move-form button {justify-self:start;width:auto}
 .consolidated-production-card[draggable="true"] {cursor:grab}
 .consolidated-production-card.calendar-card-locked {cursor:default;border-style:solid}
-.consolidated-production-card.calendar-card-locked>small:nth-of-type(2) {color:#59636b;font-weight:600}
+.consolidated-production-card.calendar-card-locked>.calendar-card-lock-status {color:#59636b;font-weight:600}
+.consolidated-production-card>.calendar-production-card-role,.calendar-batch-modal .calendar-production-card-role {display:block;color:#52606b;font-size:.72rem;line-height:1.25;font-weight:500;overflow-wrap:anywhere}

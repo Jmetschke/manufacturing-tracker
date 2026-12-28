@@ -361,9 +361,7 @@ window.OutstandingProduction=(()=>{
       for(const card of cards){if(!byDate.has(card.date))byDate.set(card.date,[]);byDate.get(card.date).push(card);}
       for(const target of container.querySelectorAll('[data-production-card-date]')){
         const date=target.dataset.productionCardDate,groups=byDate.get(date)||[];
-        const payload=adminActiveScheduleByDate.get(date);
-        const fallback=payload?calendarCookCards(payload,date).filter(card=>!groups.some(row=>row.batchId===card.batchId&&row.cookDate===card.cookDate&&row.number===card.number)):[];
-        const merged=[...groups,...fallback];byDate.set(date,merged);renderCalendarProductionCards(target,merged);
+        renderCalendarProductionCards(target,groups);
       }
       adminCalendarCardsByDate=byDate;adminCalendarCardsSequence=sequence;
     }).catch(()=>{

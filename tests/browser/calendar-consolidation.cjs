@@ -8,6 +8,20 @@ const {startFixture}=require('./application-shell.cjs');
 const {makePlan,attach}=require('../../server/standard-processes');
 const {batches}=require('../../server/production-identity');
 
+async function dragCard(page,card,day){
+  await page.waitForLoadState('networkidle');
+  const title=card.locator('strong');
+  await title.scrollIntoViewIfNeeded();
+  const source=await title.boundingBox(),target=await day.boundingBox();
+  const x=source.x+Math.min(source.width/2,20),y=source.y+source.height/2;
+  const tx=target.x+target.width/2,ty=Math.max(target.y+4,Math.min(y,target.y+target.height-4));
+  const id=await card.getAttribute('data-calendar-batch-id');
+  assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.closest('[data-calendar-batch-id]')?.dataset.calendarBatchId,{x,y}),id);
+  assert.equal(await page.evaluate(({tx,ty})=>document.elementFromPoint(tx,ty)?.closest('[data-schedule-date]')?.dataset.scheduleDate,{tx,ty}),await day.getAttribute('data-schedule-date'));
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+4,y,{steps:3});
+  await page.mouse.move(tx,ty,{steps:12});await page.mouse.move(tx+1,ty,{steps:2});await page.mouse.up();
+}
+
 (async()=>{
  const engine=process.env.BROWSER_ENGINE||'chromium';
  const browser=await (engine==='webkit'?webkit.launch():chromium.launch({executablePath:process.env.CHROME_BIN}));
@@ -94,9 +108,10 @@ const {batches}=require('../../server/production-identity');
    // Drag the consolidated card itself; cooking remains confirmed on the original date.
    page.once('dialog',dialog=>dialog.accept());
    const moved=page.waitForResponse(r=>r.url().endsWith('/admin/production-rescheduling/apply'));
-   await cardA.dragTo(future);
-   assert.ok((await moved).ok());
+   await dragCard(page,cardA,future);
+   const moveResponse=await moved;assert.ok(moveResponse.ok());assert.equal((await moveResponse.json()).status,"done");assert.equal(moveResponse.request().postDataJSON().targetDate,tomorrow);assert.equal(moveResponse.request().postDataJSON().batch_id,first);
    const after=await api(detailPath);
+
    assert.equal(after.batch.cookDate,today);
    assert.equal(after.batch.requirements.find(row=>row.id===packaging.id).allocations[0].work_date,tomorrow);
    await futureA.getByText('Packaging',{exact:true}).waitFor();
@@ -121,16 +136,16 @@ const {batches}=require('../../server/production-identity');
    const laterCell=grid.locator('[data-schedule-date="'+later+'"]');
    page.once('dialog',dialog=>dialog.accept());
    const movedAgain=page.waitForResponse(r=>r.url().endsWith('/admin/production-rescheduling/apply'));
-   await futureA.dragTo(laterCell);
-   assert.ok((await movedAgain).ok());
+   await dragCard(page,futureA,laterCell);
+   {const response=await movedAgain;assert.ok(response.ok());assert.equal((await response.json()).status,"done");assert.equal(response.request().postDataJSON().batch_id,first);}
    await laterCell.locator('[data-calendar-batch-id="'+first+'"]').getByText('Packaging',{exact:true}).waitFor();
    assert.equal((await api(detailPath)).batch.cookDate,today);
    const legacyCard=current.locator('[data-calendar-batch-id="'+legacy+'"]');
    await legacyCard.getByText('Legacy finishing',{exact:true}).waitFor();
    const legacySaved=page.waitForResponse(r=>r.url().endsWith('/admin/production-rescheduling/apply'));
    page.once('dialog',dialog=>dialog.accept());
-   await legacyCard.dragTo(laterCell);
-   assert.ok((await legacySaved).ok());
+   await dragCard(page,legacyCard,laterCell);
+   {const response=await legacySaved;assert.ok(response.ok());assert.equal((await response.json()).status,"done");assert.equal(response.request().postDataJSON().batch_id,legacy);}
    await laterCell.locator('[data-calendar-batch-id="'+legacy+'"]').getByText('Legacy finishing',{exact:true}).waitFor();
    const legacyPayload=JSON.parse((await api('/schedule?from='+today+'&to='+today))[0].tasks);
    const legacyUpdated=legacyPayload.processingTasks.find(row=>row.batch_task_id===legacyTask);
@@ -139,8 +154,8 @@ const {batches}=require('../../server/production-identity');
    assert.equal(legacyUpdated.assignments.length,2);
    const cookSaved=page.waitForResponse(r=>r.url().endsWith('/admin/production-rescheduling/apply'));
    page.once('dialog',dialog=>dialog.accept());
-   await cardB.dragTo(laterCell);
-   assert.ok((await cookSaved).ok());
+   await dragCard(page,cardB,laterCell);
+   {const response=await cookSaved;assert.ok(response.ok());assert.equal((await response.json()).status,"done");assert.equal(response.request().postDataJSON().batch_id,second);}
    await laterCell.locator('[data-calendar-batch-id="'+second+'"]').getByText('Cooking',{exact:true}).waitFor();
    assert.equal((await api('/admin/outstanding-production/batches/'+second)).batch.cookDate,later);
    assert.equal(await current.locator('[data-calendar-batch-id="'+first+'"]').getAttribute('draggable'),null);
