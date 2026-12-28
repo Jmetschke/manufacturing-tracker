@@ -33,10 +33,10 @@ const calendarStore = createCalendarStore({ database: calendarDb,
   mirrorDatabase: hasSeparateCalendarDb ? db : null, getSql, runSql,
   withTransaction, commitReceipt:checklistConfirmations.commit,commitTransition:(...args)=>productionProcessTransition.commit(...args),
   onCommit: async (previous,saved,actor,tx)=>{
-    if (!actor?.receipt) await outstandingProduction.observeChecklist(previous,saved,actor,tx);
+    if (!actor?.receipt&&!actor?.transition) await outstandingProduction.observeChecklist(previous,saved,actor,tx);
     await sharedSchedule?.enqueue(previous,saved,tx);
   },
-  onSaved: (previous,saved,actor) => outstandingProduction.observeChecklist(previous,saved,actor) });
+  onSaved: (previous,saved,actor) => actor?.transition?undefined:outstandingProduction.observeChecklist(previous,saved,actor) });
 const inventory = require("./server/equipment-inventory")({ runSql, allSql, getSql, addMissingColumn, withTransaction, getStock: () => storageStock });
 const currentPackages = require("./server/current-packages")({ runSql, allSql, getSql, withTransaction,
   readWorkbook: buffer => readXlsxFile(repairWorkbookDimensions(buffer)) });
@@ -3705,11 +3705,13 @@ app.put("/admin/schedule/:date", async (req, res) => {
       incomingPayload.events = reconcileIncomingEvents(incomingPayload.events, storedEvents, scheduleDate);
       const previousPayload=parseSchedulePayloadForCleanup(previous?.tasks);
       facilityTaskRules.reconcileDay(incomingPayload,previousPayload);
-      productionIdentity.reconcileProductionIdentity(incomingPayload,previousPayload);
+      const lineage=new Map();
+      productionIdentity.reconcileProductionIdentity(incomingPayload,previousPayload,(entry,prior)=>lineage.set(entry.batch.batch_id,prior));
       if(productionIdentity.batches(incomingPayload).length){
         let profiles;
         const resolveProfile=async name=>{profiles??=await productionRequirements.standardizedProfiles(scheduleDate);const matches=profiles.filter(row=>row.product_name===name||row.product_name===productionBatchItemAliases[name]);return matches.length===1?matches[0]:null;};
-        await standardProcesses.prepareDay(incomingPayload,previousPayload,resolveProfile,scheduleDate);
+        const resolveProduct=async name=>{const found=await allSql('SELECT id,name FROM items WHERE name=? OR name=?',[name,productionBatchItemAliases[name]||name]);return found.length===1?found[0].id:null;};
+        await standardProcesses.prepareDay(incomingPayload,previousPayload,resolveProfile,scheduleDate,lineage,resolveProduct);
       }
       return JSON.stringify(incomingPayload);
     });

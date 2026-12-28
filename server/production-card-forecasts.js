@@ -58,7 +58,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     }
     for (const saved of await snapshots.latestFor([...owners.keys()])) {
       const card = owners.get(saved.batch_id);
-      card.stale = Boolean(card.conflict || card.state !== saved.batch.state);
+      card.stale = Boolean(!card.processPlan?.profileVersionId || card.conflict || card.state !== saved.batch.state);
       card.estimate = compact(saved.estimate);
       card.versionId = saved.profile_version_id;
       card.revision = saved.revision;
@@ -84,6 +84,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     const versions = [];
     for (const row of rows) {
       const stored = await requirements.find(row.id);
+      if(!stored.config.standardized)continue;
       const profile = requirements.planningProfile?await requirements.planningProfile(stored):stored;
       versions.push({ id:profile.id, version:profile.version, effectiveDate:profile.effective_date,
         basis:profile.config.batchBasis.confirmed ? profile.config.batchBasis.unit : null,
@@ -105,9 +106,9 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     const result = await snapshots.history(id);
     const latest = result.snapshots[0];
     const itemOptions = result.batch ? await options(result.batch.label) : { item:null,versions:[] };
-    if(result.batch?.processPlan)itemOptions.versions=itemOptions.versions.filter(row=>row.id===result.batch.processPlan.profileVersionId);
+    itemOptions.versions=itemOptions.versions.filter(row=>row.id===result.batch?.processPlan?.profileVersionId);
     let currentPreview = null, previewError = null;
-    if (latest?.reviewNeeded && result.batch?.itemId === latest.item_id) {
+    if (latest?.reviewNeeded && result.batch?.processPlan?.profileVersionId===latest.profile_version_id && result.batch?.itemId === latest.item_id) {
       try {
         currentPreview = await requirements.forecastPreview(latest.profile_version_id,{
           batchQuantity:result.batch.quantity, apply:latest.estimate.apply, skip:latest.estimate.skip,
@@ -130,7 +131,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     return Object.fromEntries(choices.batches.filter(batch => wanted.has(batch.id)).map(batch => {
       const input = batchInput(batch), prior = latest.get(batch.id);
       return [batch.id,{ ...input,profileAvailable:published.has(input.itemId),
-        estimate:prior ? compact(prior.estimate) : null,stale:Boolean(prior && prior.batch.state !== input.state) }];
+        estimate:prior ? compact(prior.estimate) : null,stale:Boolean(prior && (!input.processPlan?.profileVersionId||prior.batch.state !== input.state)) }];
     }));
   }
 

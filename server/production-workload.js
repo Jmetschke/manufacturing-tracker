@@ -28,18 +28,19 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
     if(!model)continue;
     if(batch.review?.status==='closed'||batch.review?.status==='cancelled')continue;
     const requirements=new Map(model.requirements.map(row=>[row.id,row]));
+    const legacyReference=!batch.processPlan&&!batch.requirements.some(row=>row.processKey);
     for(const requirement of batch.requirements){
       if(['cancelled','not_applicable','closed'].includes(requirement.status))continue;
       const state=requirements.get(requirement.id),remaining=state?.remaining;
       const completed=requirement.status==='completed'&&!(requirement.review?.reworkSeconds>0);
-      const hours=completed?0:valid(remaining?.seconds)?remaining.seconds/3600:null;
+      const hours=completed?0:!legacyReference&&valid(remaining?.seconds)?remaining.seconds/3600:null;
       const row={batchId:batch.id,product:batch.name,requirementId:requirement.id,name:requirement.name,
         processKey:requirement.processKey||null,phase:requirement.phase,priority:batch.priority||2,
         status:requirement.status,cookDate:batch.cookDate,deadline:batch.target||null,hours,
         uncertain:!completed&&(!remaining||remaining.uncertain||remaining.conflict),completed,
         completedAt:requirement.completion?.completedAt||null,forecastId:model.currentForecast?.id||null,
         dependencies:requirement.review?.dependencies||[],pending:model.schedule?.pending||false,
-        scheduled:[],unallocatedHours:hours,unscheduledUnknown:false,blocked:[]};
+        scheduled:[],unallocatedHours:hours,unscheduledUnknown:false,blocked:legacyReference?['Legacy batch requires standardized transition']:[]};
       rows.push(row);byRequirement.set(key(batch.id,requirement.id),row);
       if(completed)continue;
       const dated=new Map(),seenTasks=new Set(),allocations=requirement.allocations||[];
@@ -75,7 +76,7 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
       row.unallocatedHours=left;
       row.unscheduledUnknown=left===null&&!row.scheduled.length;
     }
-    if(!batch.requirements.length&&!batch.closed)rows.push({batchId:batch.id,product:batch.name,requirementId:null,name:'Unresolved production requirements',processKey:null,priority:batch.priority||2,status:'unresolved',cookDate:batch.cookDate,hours:null,uncertain:true,completed:false,dependencies:[],scheduled:[],unallocatedHours:null,unscheduledUnknown:true,blocked:['No applicable requirements']});
+    if(!batch.requirements.length&&!batch.closed)rows.push({batchId:batch.id,product:batch.name,requirementId:null,name:legacyReference?'Legacy batch requires standardized transition':'Unresolved production requirements',processKey:null,priority:batch.priority||2,status:'unresolved',cookDate:batch.cookDate,hours:null,uncertain:true,completed:false,dependencies:[],scheduled:[],unallocatedHours:null,unscheduledUnknown:true,blocked:[legacyReference?'Legacy batch requires standardized transition':'No applicable requirements']});
   }
 
   const dates=capacity.days.map(day=>{

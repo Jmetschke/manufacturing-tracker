@@ -1025,7 +1025,7 @@ function calendarBatchFromCard(card,raw){
 async function openCalendarProductionCard(card){
   const sequence=++calendarBatchOpenSequence;
   try{
-    const response=await adminFetch("/admin/outstanding-production/calendar-cards?from="+card.date+"&to="+card.date);
+    const response=await adminFetch("/admin/outstanding-production/calendar-cards?from="+card.date+"&to="+card.date+(card.ownerOnly?"&ownerBatchId="+encodeURIComponent(card.batchId):""));
     if(!response.ok)throw Error("Scheduled task details are temporarily unavailable.");
     const {cards}=await response.json();
     const selected=cards.find(row=>row.batchId===card.batchId&&row.date===card.date);
@@ -1045,7 +1045,7 @@ async function openCalendarProductionCard(card){
 function appendCalendarCardRole(container,card){
   const role=document.createElement('small');role.className='calendar-production-card-role';
   if(!card.tasks.length){
-    role.textContent='Batch scheduled · no tasks assigned this date';
+    role.textContent=card.otherWorkDates?.length?'Original batch date · work scheduled elsewhere':card.completed?'Historical batch · no individual task dates':'Unscheduled production work · no task dates assigned';
     container.append(role);
     if(card.otherWorkDates?.length){
       const other=document.createElement('small');other.className='calendar-production-card-role';
@@ -1058,6 +1058,8 @@ function appendCalendarCardRole(container,card){
   }else{
     role.textContent='Batch date · assigned work';container.append(role);
   }
+  if(card.unscheduledTasks&&card.tasks.length){const unscheduled=document.createElement('small');unscheduled.className='calendar-production-card-role';unscheduled.textContent=card.unscheduledTasks+' additional processes need a date';container.append(unscheduled);}
+  if(card.transitionRequired||card.profileReviewRequired){const review=document.createElement('small');review.className='calendar-production-card-role';review.textContent=card.transitionRequired?'Legacy batch · transition review required':'Standard processes · product profile review required';container.append(review);}
 }
 
 function renderCalendarProductionCards(container,cards,{draggable=true}={}){
@@ -1250,6 +1252,64 @@ function appendGeneratedTaskMove(container,batch,task,source,index){
   container.append(edit,form);
 }
 
+// A transition is an explicit administrative review. Legacy dates and recorded
+// evidence are displayed for reference; none of their hours are carried into a new plan.
+function renderStandardizedTransition(container,batchId,profileId=null,onSaved=()=>{}){
+  const request=async(path,body)=>{
+    const response=await adminFetch('/admin/production-process-transition/'+encodeURIComponent(batchId)+'/'+path,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const data=await response.json();if(!response.ok)throw Error(data.message||'Transition review unavailable.');return data;
+  };
+  const selection=document.createElement('select'),status=document.createElement('p'),review=document.createElement('div');
+  selection.setAttribute('aria-label','Standardized product profile');container.replaceChildren(selection,status,review);
+  const reason=document.createElement('input');reason.placeholder='Reason for transition';reason.setAttribute('aria-label','Transition reason');
+  const preview=document.createElement('button');preview.type='button';preview.textContent='Review transition';
+  container.append(reason,preview);
+  const choices={};let plan;
+  function draw(value){
+    plan=value;review.replaceChildren();
+    const history=document.createElement('details'),caption=document.createElement('summary');caption.textContent='Original task history ('+value.tasks.length+')';history.append(caption);
+    for(const task of value.tasks){const row=document.createElement('p');row.textContent=task.text+' · '+(task.scheduleDate||'No assigned date')+' · '+((task.completedDates||[]).length?'Completed on '+task.completedDates.join(', '):'No completed dates recorded');history.append(row);}
+    const checklist=document.createElement('p');checklist.textContent='Original checklist: '+Object.entries(value.checklist).filter(([,checked])=>checked).map(([key])=>key).join(', ');history.append(checklist);review.append(history);
+    for(const line of value.rows.filter(row=>row.applicable)){
+      const group=document.createElement('div');group.className='calendar-transition-process';
+      const label=document.createElement('strong');label.textContent=line.name;
+      const dateLabel=document.createElement('label');dateLabel.textContent='Schedule date (optional)';
+      const day=document.createElement('input');day.type='date';day.value=choices[line.key]?.date||'';dateLabel.append(day);
+      const completeLabel=document.createElement('label'),complete=document.createElement('input');complete.type='checkbox';complete.checked=choices[line.key]?.completed===true;
+      completeLabel.append(complete,document.createTextNode(' Confirm already completed'));
+      const evidence=document.createElement('input');evidence.placeholder='Describe confirmed completion evidence';evidence.value=choices[line.key]?.evidence||'';evidence.hidden=!complete.checked;
+      const change=()=>{choices[line.key]={date:day.value,completed:complete.checked,evidence:evidence.value};evidence.hidden=!complete.checked;plan=null;approve.disabled=true;};
+      day.onchange=complete.onchange=evidence.oninput=change;
+      group.append(label,dateLabel,completeLabel,evidence);review.append(group);
+    }
+    const notes=document.createElement('p');notes.textContent=value.conflicts.join(' ')||'Original tasks, dates, completion evidence and forecasts will be retained. Standardized labor starts with no inherited hours.';review.append(notes);
+    const approve=document.createElement('button');approve.type='button';approve.textContent='Approve reviewed transition';approve.disabled=!!value.conflicts.length;
+    approve.onclick=async()=>{if(!plan||!reason.value.trim()){status.textContent='Enter a transition reason and review the current decisions.';return;}
+      if(!confirm('Apply this reviewed transition to the selected batch? Original evidence will remain available.'))return;
+      approve.disabled=true;try{await request('apply',{versionId:selection.value||null,decisions:choices,token:plan.token,confirmed:true,reason:reason.value,reviewer:'Administrator',requestId:crypto.randomUUID()});status.textContent='Transition saved.';onSaved();}
+      catch(error){status.textContent=error.message;approve.disabled=false;}};
+    review.append(approve);
+  }
+  preview.onclick=async()=>{try{status.textContent='';draw(await request('preview',{versionId:selection.value||null,decisions:choices}));}catch(error){status.textContent=error.message;}};
+  selection.onchange=()=>{plan=null;Object.keys(choices).forEach(key=>delete choices[key]);review.replaceChildren();};
+  (async()=>{
+    const queueResponse=await adminFetch('/admin/production-process-transition/candidates');
+    if(!queueResponse.ok)throw Error('Could not load transition review queue.');
+    const entries=await queueResponse.json(),batch=entries.find(row=>row.id===batchId);
+    if(!batch)throw Error('This batch no longer requires transition review.');
+    const effective=[batch.date,getTodayIsoDate()].sort().at(-1);
+    const profilesResponse=await adminFetch('/admin/standard-process-profiles?date='+effective);
+    if(!profilesResponse.ok)throw Error('Could not load product profiles.');
+    const profiles=(await profilesResponse.json()).filter(profile=>profile.name===getBatchTaskItemName(batch.product)||profile.id===profileId);
+    if(!profiles.length&&!batch.provisional)selection.add(new Option('Unconfigured standard processes — profile review required',''));
+    for(const profile of profiles)selection.add(new Option(profile.name+' · Published profile',profile.id));
+    if(profileId&&profiles.some(profile=>profile.id===profileId))selection.value=profileId;
+    if(!selection.options.length){status.textContent='Publish a standardized product profile before adopting this provisional batch.';preview.disabled=true;return;}
+    preview.click();
+  })().catch(error=>{status.textContent=error.message;preview.disabled=true;});
+}
+
 function appendCalendarBatchScheduling(container,batch){
   const tasks=batch.scheduledTasks||[];
   if(tasks.length){
@@ -1293,6 +1353,13 @@ function renderCalendarBatchModal(batch) {
   appendCalendarBatchSummary(body,batch,{includeName:false});
   if(batch.calendarCard)appendCalendarCardRole(body,batch.calendarCard);
   appendCalendarBatchScheduling(body,batch);
+  if(!batch.batch_id&&batch.calendarCard?.transitionRequired){body.append(createFocusEmpty("This legacy batch needs its own permanent identity before transition. Save its unchanged details through Edit Batch, then reopen for review."));}
+  if(batch.batch_id&&(batch.calendarCard?.transitionRequired||batch.calendarCard?.profileReviewRequired)){
+    const transition=document.createElement('details'),heading=document.createElement('summary'),workspace=document.createElement('div');
+    heading.textContent='Review Standardized Transition';transition.append(heading,workspace);
+    transition.addEventListener('toggle',()=>{if(transition.open&&!workspace.children.length)renderStandardizedTransition(workspace,batch.batch_id,null,()=>{closeAdminCalendarDayFocus();loadAdminCalendar();});});
+    body.append(transition);
+  }
   appendCalendarBatchChecklist(body,batch);
   panel.hidden=false;
   panel.querySelector('button').focus();
@@ -1302,7 +1369,7 @@ function openCalendarBatchById(date,payload,id) {
   for(const [batchType,list] of [['hijnx',payload.batchHijnx],['sb',payload.batchSb]]){
     const batchIndex=list.findIndex(batch=>batch.batch_id===id);
     if(batchIndex>=0){
-      openCalendarProductionCard({batchId:id,date});
+      openCalendarProductionCard({batchId:id,date,ownerOnly:true});
       return true;
     }
   }
@@ -1481,65 +1548,9 @@ function buildAdminProjectedTasksByDate(rows, visibleStart, visibleEnd, taskSele
   return tasksByDate;
 }
 
-function getProcessingTasksWithGeneratedBatchFallback(payload, row) {
-  const processingTasks = [...payload.processingTasks];
-  const existingGeneratedKeys = new Set();
-  const addGeneratedTaskKeys = task => {
-    if (!task || !task.sourceBatchKey || !task.text) return;
-    const sourceBatchKey = task.batch_id || getGeneratedSourceBatchBaseKey(task.sourceBatchKey);
-    const sourceTaskOrder = task.sourceTaskOrder === null || task.sourceTaskOrder === undefined ? "" : String(task.sourceTaskOrder);
-    if (!sourceTaskOrder) existingGeneratedKeys.add(`${sourceBatchKey}:${task.text}`);
-    existingGeneratedKeys.add(`${sourceBatchKey}:${sourceTaskOrder}:${task.text}`);
-  };
-
-  processingTasks
-    .filter(task => task.autoGenerated && task.sourceBatchKey)
-    .forEach(addGeneratedTaskKeys);
-
-  [
-    ...payload.batchHijnx.map((batch, index) => ({ type: "hijnx", index, batch })),
-    ...payload.batchSb.map((batch, index) => ({ type: "sb", index, batch }))
-  ].forEach(({ type, index, batch }) => {
-    if(batch.processPlan)return; // The authoritative standardized tasks already exist.
-    const template = getBatchTaskTemplate(batch.item);
-    if (!template.length) return;
-
-    const sourceBatchKey = getGeneratedBatchKey(type, batch.legacyIndex ?? index, batch.item);
-    const sourceBatchLabel = `${type === "hijnx" ? "Hijnx" : "SB"} batch ${index + 1}: ${batch.item}`;
-    const itemName = getBatchTaskItemName(batch.item);
-    const units = Math.max(0, Number.parseFloat(batch.units) || 0);
-
-    template.forEach(templateTask => {
-      const parentKey = batch.batch_id || sourceBatchKey;
-      const generatedKey = `${parentKey}:${templateTask.order}:${templateTask.task}`;
-      const generatedKeyWithoutOrder = `${parentKey}:${templateTask.task}`;
-      if (existingGeneratedKeys.has(generatedKey)) return;
-      if (existingGeneratedKeys.has(generatedKeyWithoutOrder) ||
-          existingGeneratedKeys.has(`${sourceBatchKey}:${templateTask.order}:${templateTask.task}`) ||
-          existingGeneratedKeys.has(`${sourceBatchKey}:${templateTask.task}`)) return;
-
-      existingGeneratedKeys.add(generatedKey);
-      processingTasks.push({
-        item: itemName,
-        text: templateTask.task,
-        units,
-        scheduleDate: row.schedule_date,
-        totalHours: 0,
-        days: 1,
-        assignments: [],
-        autoGenerated: true,
-        batch_id: batch.batch_id,
-        sourceBatchKey,
-        sourceBatchLabel,
-        sourceTaskOrder: templateTask.order,
-        hoursOverridden: false,
-        generatedTaskPlanned: false,
-        completedDates: []
-      });
-    });
-  });
-
-  return processingTasks;
+function getProcessingTasksWithGeneratedBatchFallback(payload) {
+  // Historical definitions are reference data. Calendar work comes only from persisted assignments.
+  return [...payload.processingTasks];
 }
 
 function buildAdminActiveScheduleByDate(rows, visibleStart, visibleEnd) {
@@ -1986,7 +1997,7 @@ function refreshBatchRows(type) {
 }
 
 let batchDraftSequence = 0;
-let standardProfiles=[];
+let standardProfiles=[],calendarEditorProfiles=null;
 function addBatchEntry(type, value = "", unitsValue = "") {
   const rows = getBatchRows(type);
   const row = document.createElement("div");
@@ -2172,7 +2183,7 @@ function syncGeneratedBatchTasksFromBatches() {
 
   const existingGeneratedTasks = getProcessingTaskValues().filter(task => task.autoGenerated);
   const keptTasks = new Set();
-  const activeEditorKeys = new Set();
+  const activeEditorKeys = new Set(),newEditorKeys=new Set();
   processingRows.querySelectorAll(".schedule-task-row.batch-generated-task").forEach(row => row.remove());
 
   const batchRows = [
@@ -2188,8 +2199,20 @@ function syncGeneratedBatchTasksFromBatches() {
 
     const itemName = getBatchTaskItemName(batchItem);
     const pinned=JSON.parse(row.dataset.processPlan||'null');
-    const profile=pinned||(!row.dataset.batchId&&!row.dataset.legacyIndex?standardProfiles.find(profile=>profile.name===itemName):null);
-    const template=profile?profile.processes.filter(process=>process.applicable).map(process=>({task:process.name,order:['cooking','postCookingProcessing','packaging','sealed','counted','finalCountEnteredMetrc'].indexOf(process.key)+1,processKey:process.key,requirementId:process.id})):getBatchTaskTemplate(batchItem);
+    const isNew=!row.dataset.batchId&&!row.dataset.legacyIndex;
+    if(isNew)newEditorKeys.add(row.dataset.editorBatchKey);
+    const profile=pinned||(isNew?(calendarEditorProfiles||standardProfiles).find(profile=>profile.name===itemName):null);
+    const defaults=['Cooking','Post Cooking Processing','Packaging','Sealed','Counted','Final Count in METRC'];
+    const keys=['cooking','postCookingProcessing','packaging','sealed','counted','finalCountEnteredMetrc'];
+    if(isNew&&row.querySelectorAll)for(const checkbox of row.querySelectorAll('.batch-checklist-input')){
+      checkbox.disabled=true;const applicable=!profile||profile.processes.some(process=>process.key===checkbox.dataset.checkKey&&process.applicable);
+      checkbox.checked=!applicable;checkbox.closest('label').title=applicable?'Confirmed after saving the batch':'Not Applicable';
+    }
+    const belongs=task=>task.editorBatchKey?task.editorBatchKey===row.dataset.editorBatchKey:
+      task.batch_id?task.batch_id===row.dataset.batchId:row.dataset.originalBatchKey&&getGeneratedSourceBatchBaseKey(task.sourceBatchKey)===row.dataset.originalBatchKey;
+    const template=profile?profile.processes.filter(process=>process.applicable).map(process=>({task:process.name,order:keys.indexOf(process.key)+1,processKey:process.key,requirementId:process.id})):
+      isNew?defaults.map((task,index)=>({task,order:index+1,processKey:keys[index]})):
+      existingGeneratedTasks.filter(belongs).map(task=>({task:task.text,order:task.sourceTaskOrder,processKey:task.processKey,requirementId:task.requirementId}));
     if (!template.length) return;
 
     const sourceBatchLabel = `${type === "hijnx" ? "Hijnx" : "SB"} batch ${index + 1}: ${batchItem}`;
@@ -2203,7 +2226,7 @@ function syncGeneratedBatchTasksFromBatches() {
           const belongs = task.editorBatchKey ? task.editorBatchKey === row.dataset.editorBatchKey
             : task.batch_id ? task.batch_id === row.dataset.batchId
             : row.dataset.originalBatchKey && getGeneratedSourceBatchBaseKey(task.sourceBatchKey) === row.dataset.originalBatchKey;
-          return belongs && task.text === templateTask.task &&
+          return belongs && (!isNew||task.item===itemName) && task.text === templateTask.task &&
             (task.sourceTaskOrder === templateTask.order || (task.sourceTaskOrder == null &&
               template.filter(step => step.task === task.text).length === 1));
         });
@@ -2221,9 +2244,7 @@ function syncGeneratedBatchTasksFromBatches() {
           text: templateTask.task,
           processKey:templateTask.processKey,requirementId:templateTask.requirementId,
           units: batchUnits,
-          scheduleDate: existingTask && existingTask.scheduleDate
-            ? existingTask.scheduleDate
-            : templateTask.processKey ? "" : document.getElementById("schedule_edit_date").value || "",
+          scheduleDate: existingTask ? existingTask.scheduleDate||"" : document.getElementById("schedule_edit_date").value || "",
           totalHours: preserveHours ? existingTask.totalHours : 0,
           days: existingTask ? existingTask.days : 1,
           assignments: existingTask ? existingTask.assignments : [],
@@ -2241,14 +2262,12 @@ function syncGeneratedBatchTasksFromBatches() {
         };
         const taskSelect = addScheduleTask(taskValue, taskValue.days, "processingTaskRows");
         const taskRow = taskSelect.closest(".schedule-task-row");
-        if (taskRow && !preserveHours && !templateTask.processKey) {
-          autoFillScheduleTaskHours(taskRow, true);
-        }
+
       });
   });
 
   for (const task of existingGeneratedTasks) {
-    if (keptTasks.has(task) || (task.editorBatchKey && !activeEditorKeys.has(task.editorBatchKey))) continue;
+    if (keptTasks.has(task) || (task.editorBatchKey && (!activeEditorKeys.has(task.editorBatchKey)||newEditorKeys.has(task.editorBatchKey)))) continue;
     addScheduleTask(task, task.days, "processingTaskRows");
   }
   renderBatchTaskPlanner();
@@ -5596,7 +5615,7 @@ function loadScheduleTaskRate(item, task) {
 }
 
 async function autoFillScheduleTaskHours(row, force = false) {
-  if (row.dataset.hoursOverridden === "true") return;
+  if (row.dataset.autoGenerated === "true" || row.dataset.hoursOverridden === "true") return;
 
   const unitsInput = row.querySelector(".schedule-task-units");
   const itemSelect = row.querySelector(".schedule-task-item");
@@ -5665,6 +5684,7 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows",
   const input = document.createElement("select");
   input.className = "schedule-task-input";
   renderScheduleTaskSelect(input, itemSelect.value, task.text || "");
+  if(task.autoGenerated){itemSelect.disabled=true;input.disabled=true;}
   itemSelect.addEventListener("change", () => {
     renderScheduleTaskSelect(input, itemSelect.value);
     autoFillScheduleTaskHours(row);
@@ -5708,7 +5728,7 @@ function addScheduleTask(value = "", daysValue = 1, rowsId = "scheduleTaskRows",
   scheduleDate.className = "schedule-task-date";
   scheduleDate.value = isIsoDate(task.scheduleDate)
     ? task.scheduleDate
-    : task.processKey ? "" : document.getElementById("schedule_edit_date").value || "";
+    : task.autoGenerated ? "" : document.getElementById("schedule_edit_date").value || "";
   row.appendChild(createScheduleTaskField("Task Date", scheduleDate));
 
   input.addEventListener("change", () => {

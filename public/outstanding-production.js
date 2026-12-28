@@ -171,6 +171,10 @@ window.OutstandingProduction=(()=>{
     appendCompletionReconciliation(container,id,afterSave,true,'worklist',due);
     if(id.startsWith('legacy:'))return;
     const model=await request(root+'/batches/'+id),batch=model.batch;
+    if(!batch.closed&&(!batch.processPlan||batch.processPlan.provisional)){
+      const transition=details('Review Standardized Transition'),workspace=node('div');transition.append(workspace);
+      transition.addEventListener('toggle',()=>{if(transition.open&&!workspace.children.length)renderStandardizedTransition(workspace,batch.id,null,afterSave);});container.append(transition);
+    }
     const secondary=details('Scheduling, forecasting and diagnostics');
     container.append(secondary);
     container=secondary;

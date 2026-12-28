@@ -241,38 +241,34 @@ window.ProductionRequirements = (() => {
       const controls=node('div',null,'readiness-controls');
       controls.append(action(version?.config.standardized?'Create New Draft from This Version':'Start Standardized Process Draft',()=>create(version?.config.standardized?{mode:'copy',sourceVersionId:version.id}:{mode:'standardized'})));
       identity.append(controls);
-      const legacy=node('details');legacy.append(node('summary','Advanced profile options'),copyPanel());
-      if(!version?.config.standardized)legacy.append(action('Start Blank Draft',()=>create({mode:'blank'})),action('Import Diagnostic Suggestions',()=>create({mode:'import'})));
-      if(version&&!version.config.standardized)legacy.append(action('Create New Draft from This Version',()=>create({mode:'copy',sourceVersionId:version.id})));
-      identity.append(legacy);
+
     }
     if(version)renderVersion();
     else{
       const processes=node('section',null,'requirements-card');
       processes.append(node('h4','Standard manufacturing processes'));
       for(const name of ['Cooking','Post Cooking Processing','Packaging','Sealed','Counted','Final Count in METRC'])processes.append(node('p',name+' · Applicable by default · Estimate unavailable'));
-      workspace.append(processes);
+      workspace.append(processes,transitionPanel(item.name,null));
     }
     if(!version?.config.standardized)loadAssignments(item.id).catch(error=>message(error.message));
 
   }
-  function transitionPanel(profile){
-    const box=node('details'),content=node('div'),result=node('div');box.append(node('summary','Review Active Batch Transition'),content,result);
-    const batch=field(content,'Permanent batch ID'),reason=field(content,'Transition reason'),reviewer=field(content,'Reviewing administrator');
-    const mapping={};let inspected;
-    async function preview(){
-      const value=await api('/admin/production-process-transition/'+encodeURIComponent(batch.value.trim())+'/preview',{method:'POST',body:{versionId:profile.id,mappings:mapping}});
-      inspected=value;result.replaceChildren(node('p','Cook date '+value.date),node('h4','Historical tasks and completion'));
-      for(const task of value.tasks){const line=node('div');line.append(node('p',task.text+' · '+(task.scheduleDate||'Unscheduled')+' · '+number(task.totalHours)+' hours · Completed dates '+(task.completedDates||[]).join(', ')));
-        field(line,'Map '+task.text+' · '+task.batch_task_id.slice(0,8),{choices:[['','Defer'],['excluded','Exclude'],...profile.requirements.filter(row=>row.disposition==='included').map(row=>[row.processKey,row.name])],value:mapping[task.batch_task_id]||'',onChange:key=>{if(key)mapping[task.batch_task_id]=key;else delete mapping[task.batch_task_id];inspected=null;}});result.append(line);}
-      result.append(node('h4','Proposed processes'),list(value.rows.map(row=>row.name+' · '+row.status+' · '+(row.scheduledDate||'Unscheduled')+' · '+number(row.scheduledHours)+' hours')),
-        node('h4','Saved forecasts retained'),list(value.forecasts.map(row=>'Revision '+row.revision+' · '+number(row.estimate.totalLaborSeconds)+' seconds')),
-        node('h4','Review issues'),list(value.conflicts));
-      if(!value.conflicts.length){const confirmed=field(result,'Confirm this individual transition',{type:'checkbox'});
-        result.append(action('Approve Batch Transition',async()=>{if(!confirmed.checked||inspected!==value)throw Error('Review and confirm the current transition.');
-          await write('/admin/production-process-transition/'+encodeURIComponent(batch.value.trim())+'/apply',{versionId:profile.id,mappings:mapping,token:value.token,confirmed:true,reason:reason.value,reviewer:reviewer.value});result.replaceChildren(node('p','Standardized process transition saved. Historical forecasts retained.'));}));}
-    }
-    content.append(action('Preview Batch Transition',preview));return box;
+  function transitionPanel(productName,profileId){
+    const box=node('details'),content=node('div'),result=node('div');box.append(node('summary','Review Legacy and Provisional Batches'),content,result);
+    const select=document.createElement('select');select.setAttribute('aria-label','Batch requiring standard process review');content.append(select);
+    const notice=node('p','');content.append(notice);
+    box.addEventListener('toggle',async()=>{
+      if(!box.open||select.options.length)return;
+      try{
+        const candidates=await api('/admin/production-process-transition/candidates');
+        const matches=candidates.filter(row=>getBatchTaskItemName(row.product)===productName);
+        select.add(new Option('Select batch',''));
+        for(const row of matches){const option=new Option(row.date+' · '+row.product+' · Batch '+row.number+(row.provisional?' · Profile review':' · Legacy review')+(!row.id?' · Identity review required':''),row.id||'');option.disabled=!row.id;select.add(option);}
+        if(!matches.length)notice.textContent='No batches require review for this product.';
+      }catch(error){notice.textContent=error.message;}
+    });
+    select.onchange=()=>{result.replaceChildren();if(select.value)renderStandardizedTransition(result,select.value,profileId,()=>{message('Transition saved. Historical records retained.');load();});};
+    return box;
   }
   async function refresh(result) {
     if (!result) return;
@@ -630,15 +626,15 @@ window.ProductionRequirements = (() => {
     const quantityInput=grid.querySelector('[aria-label="Standard batch quantity"]');
     quantityInput.addEventListener('input',()=>{clearTimeout(quantityTimer);quantityTimer=setTimeout(requestRefresh,250);});
     requestRefresh();
-    if(version.status==='published')workspace.append(transitionPanel(version));
+    workspace.append(transitionPanel(item.name,version.status==='published'?version.id:null));
     const history=node('details');history.append(node('summary','Forecasts, archive and audit history'),versionActions(draft,{hidePublish:true}));workspace.append(history);
   }
   function renderVersion() {
     if(version.config.standardized){renderStandardVersion();return;}
-    const draft = version.status === 'draft';
+    const draft = false;
     const settings = node('section', null, 'requirements-card');
     const review = version.review;
-    settings.append(node('h4','Version ' + version.version + ' · ' + version.status));
+    settings.append(node('h4','Historical profile · Version ' + version.version + ' · ' + version.status),node('p','Retained for retrospective reference. Create a standardized process draft for current production. If a historical draft exists, archive it before starting the new draft.'));
     settings.append(node('p', 'Confirmed requirements · ' + number(review.confirmedCount) + ' | Approved labor · ' + number(review.approved) +
       ' | Missing rates · ' + number(review.missingRates) + ' | Missing conversions · ' + number(review.missingConversions) +
       ' | Unresolved bases · ' + number(review.missingBases) + ' | Outstanding reviews · ' + number(review.pendingReview)));
@@ -683,7 +679,7 @@ window.ProductionRequirements = (() => {
       if (!rows.length) continue;
       groups.append(node('h5',phase), ...rows.map(req => requirement(req,draft)));
     }
-    workspace.append(groups, versionActions(draft));
+    workspace.append(groups, versionActions(draft),transitionPanel(item.name,null));
   }
   function rerenderVersion(openRequirement) {
     while (workspace.children.length > 1) workspace.lastElementChild.remove();
@@ -1063,7 +1059,7 @@ window.ProductionRequirements = (() => {
   }
   function versionActions(draft,{hidePublish=false}={}) {
     const section = node('section',null,'requirements-card');
-    if (version.published_at) section.append(batchForecast());
+    if (version.published_at&&version.config.standardized) section.append(batchForecast());
     if (version.status !== 'archived') {
       const reason = field(section,'Publication or archive reason',{type:'textarea'});
       const controls = node('div',null,'readiness-controls');

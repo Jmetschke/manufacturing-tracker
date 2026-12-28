@@ -53,7 +53,7 @@ function findBatch(payload, { batch_id, batchType, batchIndex, item }) {
   return matches[0];
 }
 
-function reconcileProductionIdentity(incoming, previous) {
+function reconcileProductionIdentity(incoming, previous, onBatch) {
   const oldBatches = batches(previous);
   const oldTasks = generatedTasks(previous);
   const nextBatches = batches(incoming);
@@ -89,6 +89,7 @@ function reconcileProductionIdentity(incoming, previous) {
     delete entry.batch._newBatch;
     entry.batch.batch_id = prior?.batch.batch_id || randomUUID();
     lineage.set(entry, prior);
+    onBatch?.(entry,prior);
   }
 
   const usedTasks = new Set();

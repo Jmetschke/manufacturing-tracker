@@ -119,6 +119,7 @@ function standardizedMeasurementScope(plan,basis){
 function standardizedEligibility(detail,sessions,hasCompetingLabor=false) {
   const {batch,progress,actual,output}=detail;
   const reasons=[];
+  if(batch.processPlan?.transition)reasons.push('historical_transition_scope');
   if(!batch.processPlan||batch.duplicate||batch.missingCalendar||progress.schedule?.pending||progress.classification!=='completed'||!timestamp(progress.confirmed?.completedAt))reasons.push('unconfirmed_completion');
   const latest=new Map();
   for(const receipt of detail.checklistConfirmations||[])for(const entry of receipt.laborEntries||[])latest.set(entry.id,entry);

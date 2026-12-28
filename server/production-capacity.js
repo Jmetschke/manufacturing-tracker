@@ -56,7 +56,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
       }
       const assigned = [...dated.values()].flat().reduce((sum,a)=>sum+a.hours,0);
       const remaining = Math.max(0,planned-assigned);
-      const explicit = !productionGenerated || Boolean(task.scheduleDate && task.generatedTaskPlanned);
+      const explicit = !productionGenerated || Boolean(task.scheduleDate && (task.processKey||task.generatedTaskPlanned));
       const startDay = task.workDates?.[0]||(task.processKey&&span===1?start:dayForOffset(start,0));
       if (remaining && explicit && span === 1) {
         if (!dated.has(startDay)) dated.set(startDay,[]);
@@ -315,7 +315,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const candidate = byBatch.get(batch.id);
       const saved=batch.processPlan&&candidate?.profile_version_id!==batch.processPlan.profileVersionId?null:candidate;
       const legacyTimingRetired=Boolean(saved&&require('./production-forecast-snapshots').usesRetiredStandardLabor(saved));
-      return { id:batch.id,itemId:batch.item_id,name:batch.label,date:batch.date,snapshotId:saved?.id ?? null,legacyTimingRetired,
+      return { id:batch.id,itemId:batch.item_id,name:batch.label,date:batch.date,snapshotId:saved?.id ?? null,legacyTimingRetired,legacyReference:!batch.processPlan,
         stale:Boolean(saved && (legacyTimingRetired||Number(batch.units || 0)!==(saved.batch.quantity ?? 0) || batch.item_id!==saved.item_id)),
         estimate:saved?.estimate ?? null };
     });
@@ -464,6 +464,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       if (authoritative.some(entry=>!byBatch.has(entry.batch.batch_id))) warn('A cook has an unresolved batch identity or product mapping.');
       let generated=null, unallocated=null;
       for (const cook of cooks) {
+        if(cook.legacyReference){warn('Legacy batch requires standardized transition before forecasting. Existing allocations remain booked.');continue;}
         if (!cook.estimate) { warn('A scheduled cook has no saved forecast.'); continue; }
         if (cook.stale) { warn('A scheduled cook has a stale saved forecast.'); continue; }
         if (cook.estimate.knownLaborSeconds!=null) generated=(generated??0)+cook.estimate.knownLaborSeconds/3600;
@@ -556,13 +557,25 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       const result=await dashboard(req.query.from,req.query.to);
       return {days:result.days.map(({date,scheduled,available,capacity,facility,warnings})=>({date,scheduled,available,capacity,facility,warnings}))};
     });
-    route('post','/preview',req=>dashboard(req.body?.from,req.body?.to,req.body?.scenario || {}));
+    route('post','/preview',async req=>{
+      const scenario=req.body?.scenario||{};
+      if(scenario.cook?.versionId&&!(await requirements.find(scenario.cook.versionId)).config.standardized)
+        throw fail('Choose a standardized profile for prospective production forecasting.',409);
+      return dashboard(req.body?.from,req.body?.to,scenario);
+    });
     route('get','/forecasts',demandCatalog);
     route('get','/allocations/:id/history',req=>{
       if (!uuid(req.params.id)) throw fail('Choose an allocation.');
       return allSql('SELECT * FROM production_capacity_allocations WHERE allocation_id=? ORDER BY revision DESC',[req.params.id]);
     });
-    route('post','/allocations',req=>allocation(req.body || {}));
+    route('post','/allocations',async req=>{
+      const body=req.body||{};
+      if(!body.allocationId&&!body.cancelled){
+        const batch=(await labor.choices(undefined,undefined,{includeCompleted:true,strictProduct:true})).batches.find(row=>row.id===body.batchId);
+        if(!batch?.processPlan?.profileVersionId)throw fail('Review a standardized batch profile before creating new forecast allocations.',409);
+      }
+      return allocation(body);
+    });
   }
   async function cancelReviewed(rows,reason,now,tx) {
     for (const row of rows) {

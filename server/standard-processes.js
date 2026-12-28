@@ -1,5 +1,5 @@
 const {randomUUID,createHash}=require('node:crypto');
-const {batches,generatedTasks,uuid}=require('./production-identity');
+const {batches,generatedTasks,resolveParent,uuid}=require('./production-identity');
 const PROCESSES=Object.freeze([
   {key:'cooking',name:'Cooking',phase:'Cooking'},
   {key:'postCookingProcessing',name:'Post Cooking Processing',phase:'Processing'},
@@ -44,6 +44,11 @@ function makePlan(version){
       schedulingNote:req.schedulingNote||'',batchTaskId:req.disposition==='included'?randomUUID():null};
   })};
 }
+function provisionalPlan(itemId=null){
+  return {profileVersionId:null,itemId,provisional:true,processes:PROCESSES.map(def=>({
+    ...def,id:randomUUID(),applicable:true,dependencies:[],schedulingNote:'Applicability and labor require product profile review.',batchTaskId:randomUUID()
+  }))};
+}
 function canonicalTask(entry,process,prior){
   return {...prior,item:entry.name,text:process.name,units:Number(entry.batch.units)||0,days:prior?.days||1,
     scheduleDate:prior?.scheduleDate||'',totalHours:prior?.totalHours||0,assignments:prior?.assignments||[],completedDates:prior?.completedDates||[],
@@ -51,21 +56,21 @@ function canonicalTask(entry,process,prior){
     processKey:process.key,requirementId:process.id,sourceBatchKey:entry.key,sourceBatchLabel:`${entry.type==='hijnx'?'Hijnx':'SB'} batch ${entry.index+1}: ${entry.name}`,
     sourceTaskOrder:PROCESSES.findIndex(row=>row.key===process.key)+1};
 }
-function replaceTasks(payload,entry,plan,values=[]){
+function replaceTasks(payload,entry,plan,values=[],defaultDate=""){
   for(const field of ['tasks','processingTasks'])payload[field]=(payload[field]||[]).filter(task=>task?.batch_id!==entry.batch.batch_id);
-  for(const process of applicable(plan))payload.processingTasks.push(canonicalTask(entry,process,values.find(task=>task.processKey===process.key)));
+  for(const process of applicable(plan))payload.processingTasks.push(canonicalTask(entry,process,values.find(task=>task.processKey===process.key)||{scheduleDate:defaultDate}));
 }
-function attach(payload,entry,plan,values=[]){
+function attach(payload,entry,plan,values=[],defaultDate=""){
   entry.batch.processPlan=plan;
   // Compatibility checklist consumers see satisfied N/A milestones. The plan
   // remains authoritative for distinguishing actual completion from applicability.
   entry.batch.checklist=Object.fromEntries(plan.processes.map(row=>[row.key,!row.applicable]));
-  replaceTasks(payload,entry,plan,values);
+  replaceTasks(payload,entry,plan,values,defaultDate);
 }
-async function prepareDay(incoming,previous,profileFor,date){
+async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=async()=>null){
   const old=new Map(batches(previous).filter(row=>uuid(row.batch.batch_id)).map(row=>[row.batch.batch_id,row]));
   for(const entry of batches(incoming)){
-    const prior=old.get(entry.batch.batch_id);
+    const prior=lineage?.has(entry.batch.batch_id)?lineage.get(entry.batch.batch_id):old.get(entry.batch.batch_id);
     if(prior?.batch.processPlan){
       if(prior.name!==entry.name)throw fail('A standardized batch cannot change its product through the calendar editor.',409);
       const plan=prior.batch.processPlan;
@@ -77,18 +82,38 @@ async function prepareDay(incoming,previous,profileFor,date){
       });
       entry.batch.processPlan=plan;entry.batch.checklist=prior.batch.checklist;
       replaceTasks(incoming,entry,plan,values);
-    }else if(!prior&&!batches(previous).some(old=>!uuid(old.batch.batch_id)&&old.type===entry.type&&old.name===entry.name)){
+    }else if(!prior){
       const version=await profileFor(entry.name,date);
-      delete entry.batch.processPlan;
-      if(!version)continue;
-      const plan=makePlan(version),proposed=generatedTasks(incoming).filter(row=>row.task.batch_id===entry.batch.batch_id).map(row=>row.task);
+      const plan=version?makePlan(version):provisionalPlan(await productFor(entry.name));
+      const proposed=generatedTasks(incoming).filter(row=>row.task.batch_id===entry.batch.batch_id).map(row=>row.task);
       const values=applicable(plan).flatMap(process=>{
-        const row=proposed.find(task=>task.processKey===process.key&&task.requirementId===process.id&&task.text===process.name);
-        return row?[{...row,completedDates:[]}]:[];
+        // A newly created batch accepts explicit scheduling details only for its standard process.
+        // No copied legacy task, completion, or labor estimate can become a new task.
+        const row=proposed.find(task=>task.processKey===process.key&&task.text===process.name&&
+          (!version||task.requirementId===process.id));
+        return row?[{scheduleDate:row.scheduleDate||date,days:row.days||1,assignments:row.assignments||[],
+          totalHours:row.totalHours||0,generatedTaskPlanned:row.generatedTaskPlanned===true,processKey:process.key,completedDates:[]}]:[];
       });
-      attach(incoming,entry,plan,values);
-    }else delete entry.batch.processPlan;
+      attach(incoming,entry,plan,values,date);
+    }else{
+      delete entry.batch.processPlan;
+      // A retained legacy batch may keep its existing linked records. The editor cannot
+      // create additional legacy task definitions or silently remove existing evidence.
+      const oldTasks=generatedTasks(previous).filter(({task})=>resolveParent(task,batches(previous))?.key===prior.key);
+      for(const field of ['tasks','processingTasks']){
+        const current=incoming[field]||[];
+        const linked=current.filter(task=>task&&(task.batch_id===entry.batch.batch_id||resolveParent(task,batches(incoming))?.key===entry.key));
+        const replacements=new Map(),missing=[];
+        for(const {task} of oldTasks.filter(row=>row.field===field)){
+          const candidate=linked.find(row=>!replacements.has(row)&&(task.batch_task_id?row.batch_task_id===task.batch_task_id:row.text===task.text&&row.sourceTaskOrder===task.sourceTaskOrder));
+          const saved=candidate?{...task,...candidate,completedDates:task.completedDates||[]}:{
+            ...task,batch_id:entry.batch.batch_id,sourceBatchKey:entry.key,sourceBatchLabel:`${entry.type==='hijnx'?'Hijnx':'SB'} batch ${entry.index+1}: ${entry.name}`};
+          if(candidate)replacements.set(candidate,saved);else missing.push(saved);
+        }
+        incoming[field]=[...current.filter(task=>!linked.includes(task)||replacements.has(task)).map(task=>replacements.get(task)||task),...missing];
+      }
+    }
   }
   return incoming;
 }
-module.exports={PROCESSES,standard,applicable,keysFor,processScope,validate,makePlan,attach,prepareDay,hash};
+module.exports={PROCESSES,standard,applicable,keysFor,processScope,validate,makePlan,provisionalPlan,attach,prepareDay,hash};

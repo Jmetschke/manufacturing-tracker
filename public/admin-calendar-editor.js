@@ -44,6 +44,7 @@ function setScheduleSaveStatus(text, type = "") {
 function editScheduleDay(isoDate) {
   if (scheduleDaySavePending || calendarEventMovePending) return;
   setScheduleSaveStatus("");
+  calendarEditorProfiles=null;
   document.getElementById("scheduleReloadButton").hidden = true;
   scheduleEditorBaseRevision = adminScheduleRevisions.get(isoDate) || "missing";
   const payload = parseSchedulePayload(adminScheduleRows.get(isoDate));
@@ -68,6 +69,12 @@ function editScheduleDay(isoDate) {
   document.getElementById("scheduleEditor").classList.add("active");
   showMessage("");
   getBatchRows("hijnx").querySelector(".batch-input").focus();
+  readAdminJson("/admin/standard-process-profiles?date="+isoDate,"Could not load standardized profiles.").then(profiles=>{
+    if(document.getElementById("schedule_edit_date").value!==isoDate||scheduleDaySavePending)return;
+    calendarEditorProfiles=profiles;
+    if(!isWeekendDay)syncGeneratedBatchTasksFromBatches();
+  }).catch(()=>{});
+
 }
 
 function cancelScheduleEdit() {

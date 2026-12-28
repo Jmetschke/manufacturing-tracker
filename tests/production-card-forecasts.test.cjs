@@ -14,12 +14,12 @@ function fixture() {
     phaseTotals:[{phase:'Packaging',knownLaborSeconds:amount,totalLaborSeconds:total,unresolved:total == null ? 1 : 0}]
   });
   const record = (id,quantity,value,item=1) => ({id:randomUUID(),batch_id:id,item_id:item, profile_version_id:'published',
-    batch:batchInput({id,date,item_id:item,label:'Alpha',units:quantity}),estimate:value});
+    batch:batchInput({id,date,item_id:item,label:'Alpha',units:quantity,...(id===second||id===stale?{processPlan:{profileVersionId:'published'}}:{})}),estimate:value});
   const saved = [record(first,'5000',estimate(20000)),record(second,'5000',estimate(4000,null)),record(stale,'4000',estimate(16000))];
   const choices = [
     {id:first,label:'Alpha',date,item_id:1,units:'5000'},
-    {id:second,label:'Alpha',date,item_id:1,units:'5000'},
-    {id:stale,label:'Alpha',date,item_id:1,units:'5000'},
+    {id:second,label:'Alpha',date,item_id:1,units:'5000',processPlan:{profileVersionId:'published'}},
+    {id:stale,label:'Alpha',date,item_id:1,units:'5000',processPlan:{profileVersionId:'published'}},
     {id:missing,label:'Beta',date,item_id:2,units:''}
   ];
   const items = [{id:1,name:'Alpha'},{id:2,name:'Beta'}];
@@ -29,7 +29,7 @@ function fixture() {
     calendarRange:async () => {
       if (failRange) throw new Error('calendar read failed');
       return [
-        { schedule_date:date,tasks:{batchHijnx:choices.map(row => ({batch_id:row.id,item:row.label,units:row.units})),
+        { schedule_date:date,tasks:{batchHijnx:choices.map(row => ({batch_id:row.id,item:row.label,units:row.units,processPlan:row.processPlan})),
           processingTasks:[{batch_id:first,text:'Downstream processing'}]} },
         { schedule_date:'2026-12-08',tasks:{batchHijnx:[{batch_id:first,item:'Alpha',units:'5000'}]} }
       ];
@@ -45,7 +45,7 @@ function fixture() {
     },
     requirements:{
       versions:async item => item === 1 ? [{id:'published',status:'published'}] : [],
-      find:async id=>({id,version:2,config:{batchBasis:{confirmed:true,unit:'piece'}},requirements:[
+      find:async id=>({id,version:2,config:{standardized:true,batchBasis:{confirmed:true,unit:'piece'}},requirements:[
         {id:randomUUID(),name:'Counting',disposition:'included',designation:'conditional',alternative:'Method',labor:{method:'quantity'},
           taskBasis:{confirmed:false}, timingBasis:{confirmed:false}, mappingIssues:['Unresolved requirement mapping']}
       ]}),
@@ -78,7 +78,8 @@ test('visible date and weekly summaries count each cook once and exclude stale a
 });
 
 test('batch details show prior history, current preview and independent actual labor, and distinguish errors',async () => {
-  const {service,stale,missing,fail} = fixture();
+  const {service,first,stale,missing,fail} = fixture();
+  const legacy=await service.detail(first);assert.equal(legacy.currentPreview,null);assert.equal(legacy.versions.length,0);assert.equal(legacy.snapshots.length,1);
   const detail = await service.detail(stale);
   assert.equal(detail.snapshots[0].estimate.totalLaborSeconds,16000);
   assert.equal(detail.currentPreview.batchQuantity,5000);

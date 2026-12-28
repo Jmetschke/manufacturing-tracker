@@ -103,19 +103,21 @@ module.exports.scheduledDays=scheduledDays;
 
 
 // Calendar presentation uses permanent identity and work date, never product text.
-function calendarCards(batches,from,to){
+function calendarCards(batches,from,to,{includeOwner=false}={}){
   const cards=[];
   for(const batch of batches){
     if(batch.missingCalendar||batch.duplicate)continue;
     const byDate=new Map();
+    const historicalComplete=!batch.processPlan&&batch.checklist?.total>0&&batch.checklist.checked===batch.checklist.total&&(batch.scheduledTasks||[]).every(task=>task.completed);
     function card(date){
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date||''))return null;
       if(!byDate.has(date))byDate.set(date,{batchId:batch.id,permanent:batch.permanent,product:batch.name,
-        brand:batch.brand,number:batch.number,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,date,tasks:[]});
+        brand:batch.brand,number:batch.number,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,date,tasks:[],
+        transitionRequired:!batch.processPlan&&!batch.closed&&!historicalComplete,profileReviewRequired:Boolean(batch.processPlan?.provisional)});
       return byDate.get(date);
     }
     const cook=card(batch.cookDate);
-    if(cook)cook.moveCook=!batch.closed&&!batch.checklist?.steps?.cooking&&!batch.requirements.some(row=>row.processKey==='cooking'&&terminal.has(row.status))&&!batch.scheduledTasks?.some(row=>row.name==='Cooking'&&row.completed);
+    if(cook)cook.moveCook=!batch.closed&&!historicalComplete&&!batch.checklist?.steps?.cooking&&!batch.requirements.some(row=>row.processKey==='cooking'&&terminal.has(row.status))&&!batch.scheduledTasks?.some(row=>row.name==='Cooking'&&row.completed);
     function merge(date,id,name,completed,checklistId,generated,allocation){
       const group=card(date);if(!group)return;
       let task=group.tasks.find(row=>row.id===id);
@@ -146,13 +148,17 @@ function calendarCards(batches,from,to){
         {allocationId:allocation.allocation_id,batchId:batch.id,requirementId:req.id,date:day,hours:allocation.minutes/60,completed});
     }
     const assignedDates=[...byDate.values()].filter(group=>group.tasks.length).map(group=>({date:group.date,taskCount:group.tasks.length})).sort((a,b)=>a.date.localeCompare(b.date));
+    const assignedIds=new Set([...byDate.values()].flatMap(group=>group.tasks.map(task=>task.id)));
+    const unscheduled=(batch.processPlan?batch.requirements:batch.scheduledTasks||[]).filter(task=>
+      !assignedIds.has(task.id)&&!terminal.has(task.status)&&!task.completed).length;
     for(const group of byDate.values()){
-      if(group.date<from||group.date>to)continue;
+      if(group.date<from||group.date>to||!includeOwner&&!group.tasks.length&&assignedDates.length)continue;
+      group.unscheduledTasks=unscheduled;
       group.kind=group.tasks.length?'assigned-work':'batch-date';
       group.isBatchDate=group.date===batch.cookDate;
       group.otherWorkDates=assignedDates.filter(work=>work.date!==group.date);
-      group.movable=!batch.closed&&(group.moveCook||group.tasks.some(task=>task.generatedAssignments.some(row=>row.taskId&&!row.completed)||task.allocations.some(row=>!row.completed)))||false;
-      group.completed=batch.closed||(!group.moveCook&&group.tasks.length>0&&group.tasks.every(task=>task.completed));
+      group.movable=!batch.closed&&!historicalComplete&&(group.moveCook||group.tasks.some(task=>task.generatedAssignments.some(row=>row.taskId&&!row.completed)||task.allocations.some(row=>!row.completed)))||false;
+      group.completed=batch.closed||historicalComplete||(!group.moveCook&&group.tasks.length>0&&group.tasks.every(task=>task.completed));
       cards.push(group);
     }
   }

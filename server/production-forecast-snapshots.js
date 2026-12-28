@@ -153,7 +153,11 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
     });
     route('get','/items/:item/batches',req => batches(Number(req.params.item)));
     route('get','/batches/:batch',req => history(req.params.batch));
-    route('post','/batches/:batch',req => save(req.params.batch,req.body || {}));
+    route('post','/batches/:batch',async req => {
+      const batch=await batchById(req.params.batch);
+      if(!batch?.processPlan?.profileVersionId)throw fail('Publish and review a standardized product profile for this batch before saving a new forecast.',409);
+      return save(req.params.batch,req.body || {});
+    });
   }
 
   return { initialize, register, batchById, batches, history, progressHistory, latestFor, save };

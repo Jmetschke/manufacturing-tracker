@@ -1,8 +1,8 @@
 const {randomUUID}=require('node:crypto');
 const {uuid,batches,generatedTasks,resolveParent}=require('./production-identity');
 const {revision}=require('./calendar-store');
-const {makePlan,attach,hash,PROCESSES}=require('./standard-processes');
-const {fail,text}=require('./production-requirement-config');
+const {makePlan,provisionalPlan,attach,hash,PROCESSES}=require('./standard-processes');
+const {fail,text,date}=require('./production-requirement-config');
 
 module.exports=function transitions({calendarStore,calendarRows,parse,profiles,allSql,runSql,getSql,calendarDatabase,location,capacity,requireAdmin,clock=()=>new Date()}){
   const site=location||'local';
@@ -28,14 +28,17 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
   }
   async function preview(id,body){
     const {row,entry}=await locate(id),payload=parse(row.tasks);
-    if(entry.batch.processPlan)throw fail('This batch already has a standardized process plan.',409);
-    const active=await profiles.standardizedProfiles();
-    const version=active.find(profile=>profile.id===body.versionId);
-    if(!version)throw fail('Choose an effective published standardized profile for this batch.');
-    const product=await allSql('SELECT id,name FROM items WHERE id=?',[version.item_id]);
-    if(product.length!==1||!profiles.matchesProduct(entry.name,product[0].name))throw fail('The selected profile belongs to another product.');
-    if(PROCESSES.every(process=>entry.batch.checklist?.[process.key]))throw fail('Completed historical batches retain their original representation.',409);
-    const tasks=generatedTasks(payload).filter(({task})=>resolveParent(task,batches(payload))?.batch.batch_id===id).map(({task})=>task);
+    if(entry.batch.processPlan&&!entry.batch.processPlan.provisional)throw fail('This batch already has a reviewed standardized process plan.',409);
+    const products=(await allSql('SELECT id,name FROM items')).filter(product=>profiles.matchesProduct(entry.name,product.name));
+    const product=products.length===1?products[0]:null;
+    const today=new Intl.DateTimeFormat('en-CA',{timeZone:site==='NY'?'America/New_York':'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(clock());
+    const active=await profiles.standardizedProfiles([row.schedule_date,today].sort().at(-1));
+    const available=active.filter(profile=>product&&profile.item_id===product.id);
+    const version=available.find(profile=>profile.id===body.versionId);
+    if(body.versionId&&!version)throw fail('Choose an effective published standardized profile for this batch.');
+    if(!version&&(available.length||entry.batch.processPlan?.provisional))throw fail('Select the published standardized product profile.');
+    const tasks=generatedTasks(payload).filter(({task})=>resolveParent(task,batches(payload))?.key===entry.key).map(({task})=>task);
+    if(PROCESSES.every(process=>entry.batch.checklist?.[process.key])&&tasks.every(task=>task.completedDates?.length))throw fail('Completed historical batches retain their original representation.',409);
     if(tasks.some(task=>!uuid(task.batch_task_id)))throw fail('Review unresolved historical task identities first.',409);
     const [forecasts,allocations,observations,reviews]=await Promise.all([
       allSql('SELECT id,revision,profile_version_id,snapshot_json FROM production_forecast_snapshots WHERE batch_id=? ORDER BY revision DESC',[id]),
@@ -44,27 +47,24 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
     const existingAllocations=allocations.filter(row=>row.batch_id===id);
     const finalReview=reviews.filter(row=>row.requirement_id==='batch').at(-1);
     if(finalReview&&['completed','closed','cancelled'].includes(JSON.parse(finalReview.payload).status))throw fail('Closed historical batches retain their original representation.',409);
-    const mappings=body.mappings||{},valid=new Set(version.requirements.filter(req=>req.disposition==='included').map(req=>req.processKey));
-    if(Object.keys(mappings).some(key=>!tasks.some(task=>task.batch_task_id===key))||Object.values(mappings).some(value=>value!=='excluded'&&!valid.has(value)))throw fail('Choose applicable processes or explicitly exclude historical tasks.');
+    const decisions=body.decisions||{},valid=new Set(version?version.requirements.filter(req=>req.disposition==='included').map(req=>req.processKey):PROCESSES.map(req=>req.key));
+    if(typeof decisions!=='object'||Array.isArray(decisions)||Object.keys(decisions).some(key=>!valid.has(key)))throw fail('Review applicable standardized processes.');
     const conflicts=[];
     if(existingAllocations.length)conflicts.push('Existing forecast allocations require explicit reconciliation before transition.');
-    if(tasks.some(task=>!mappings[task.batch_task_id]))conflicts.push('Review each historical task before transitioning.');
-    const completeTask=task=>new Set(task.completedDates||[]).size>=Math.max(1,Number(task.days)||1);
     const rows=PROCESSES.map(def=>{
-      const applicable=valid.has(def.key),mapped=tasks.filter(task=>mappings[task.batch_task_id]===def.key);
-      const checklistComplete=Boolean(entry.batch.checklist?.[def.key]);
-      const done=applicable&&checklistComplete&&mapped.every(completeTask);
-      const scheduled=mapped.filter(task=>Number(task.totalHours)>0||task.assignments?.length);
-      const dates=[...new Set(scheduled.map(task=>task.scheduleDate||row.schedule_date))];
-      if(scheduled.some(task=>Number(task.days)>1)||dates.length>1)conflicts.push(def.name+' has multi-date scheduled work. Reconcile its dates before transition.');
-      const evidenceWarning=applicable&&checklistComplete&&!done?'Existing checklist is complete but contributing historical tasks remain incomplete.':null;
-      if(evidenceWarning)conflicts.push(def.name+' · '+evidenceWarning);
-      return {...def,applicable,status:!applicable?'not_applicable':done?'completed':'open',mapped:mapped.map(task=>task.batch_task_id),
-        scheduledDate:dates.length===1?dates[0]:null,scheduledHours:scheduled.reduce((sum,task)=>sum+(Number(task.totalHours)||0),0),
-        assignments:scheduled.flatMap(task=>task.assignments||[]),evidenceWarning};
+      const applicable=valid.has(def.key),decision=decisions[def.key]||{};
+      if(decision.completed!==undefined&&typeof decision.completed!=='boolean')throw fail('Choose a valid completion decision.');
+      const done=applicable&&decision.completed===true;
+      const evidence=text(decision.evidence,1000);
+      if(done&&!evidence)conflicts.push(def.name+' · Explain the completed work being confirmed.');
+      const scheduledDate=applicable&&decision.date?date(decision.date,false):null;
+      return {...def,applicable,status:!applicable?'not_applicable':done?'completed':'open',scheduledDate,
+        evidence,scheduledHours:0,assignments:[]};
     });
-    const token=hash([id,row.tasks,version.id,mappings,forecasts,existingAllocations,observations,reviews]);
-    return {id,date:row.schedule_date,versionId:version.id,token,checklist:entry.batch.checklist||{},tasks,rows,conflicts,forecasts:forecasts.map(saved=>({id:saved.id,revision:saved.revision,estimate:JSON.parse(saved.snapshot_json).estimate})),existingAllocations,observations,reviews};
+    const token=hash([id,row.tasks,version?.id??null,rows,forecasts,existingAllocations,observations,reviews]);
+    return {id,date:row.schedule_date,versionId:version?.id??null,itemId:product?.id??null,token,checklist:entry.batch.checklist||{},
+      originalPlan:entry.batch.processPlan||null,originalBatch:entry.batch,tasks,rows,conflicts,
+      forecasts:forecasts.map(saved=>({id:saved.id,revision:saved.revision,estimate:JSON.parse(saved.snapshot_json).estimate})),existingAllocations,observations,reviews};
   }
   async function apply(id,body){
     const reason=text(body.reason,1000),reviewer=text(body.reviewer,120);
@@ -73,22 +73,41 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
     if(prior?.requestId===body.requestId){if(prior.requestHash!==hash(body))throw fail('Request ID already used.',409);return current.entry.batch.processPlan;}
     const value=await preview(id,body);
     if(body.token!==value.token||value.conflicts.length)throw fail('Resolve transition conflicts and confirm a current preview.',409);
-    const version=await profiles.find(value.versionId),plan=makePlan(version);
+    const version=value.versionId?await profiles.find(value.versionId):null,plan=version?makePlan(version):provisionalPlan(value.itemId);
     plan.transition={requestId:body.requestId,requestHash:hash(body),reviewer,actor:'administrator',reason,recordedAt:clock().toISOString(),
-      originalChecklist:value.checklist,originalTasks:value.tasks,mappings:body.mappings||{},forecastIds:value.forecasts.map(row=>row.id),observationIds:value.observations.map(row=>row.id),reviewIds:value.reviews.map(row=>row.id)};
+      originalChecklist:value.checklist,originalBatch:value.originalBatch,originalPlan:value.originalPlan,originalTasks:value.tasks,reviewedCompleted:value.rows.filter(row=>row.status==='completed').map(row=>row.key),decisions:value.rows,forecastIds:value.forecasts.map(row=>row.id),observationIds:value.observations.map(row=>row.id),reviewIds:value.reviews.map(row=>row.id)};
     const source=await locate(id);
     if(source.row.tasks!==current.row.tasks)throw fail('The calendar changed. Review again.',409);
     await calendarStore.save(value.date,revision(source.row),previous=>{
       const payload=parse(previous.tasks),entry=batches(payload).find(row=>row.batch.batch_id===id);
-      const scheduled=value.rows.filter(row=>row.applicable).map(row=>({processKey:row.key,scheduleDate:row.scheduledDate||'',totalHours:row.scheduledHours,
-        assignments:row.assignments,generatedTaskPlanned:row.scheduledHours>0||row.assignments.length>0,hoursOverridden:row.scheduledHours>0}));
+      const scheduled=value.rows.filter(row=>row.applicable).map(row=>({processKey:row.key,scheduleDate:row.scheduledDate||'',totalHours:0,assignments:[],generatedTaskPlanned:false}));
       attach(payload,entry,plan,scheduled);
       for(const row of value.rows)if(row.status==='completed')entry.batch.checklist[row.key]=true;
       return JSON.stringify(payload);
     },{transition:{...plan.transition,batchId:id,profileVersionId:plan.profileVersionId,processes:plan.processes}});
     return plan;
   }
+  async function candidates(){
+    const result=[];
+    for(const row of await calendarRows()){
+      const payload=parse(row.tasks),owners=batches(payload);
+      for(const entry of owners){
+        if(entry.batch.processPlan&&!entry.batch.processPlan.provisional)continue;
+        const tasks=generatedTasks(payload).filter(({task})=>resolveParent(task,owners)?.key===entry.key).map(({task})=>task);
+        const checked=PROCESSES.filter(process=>entry.batch.checklist?.[process.key]).length;
+        if(checked===PROCESSES.length&&tasks.every(task=>task.completedDates?.length))continue;
+        result.push({id:entry.batch.batch_id||null,date:row.schedule_date,product:entry.name,brand:entry.type,number:entry.index+1,
+          quantity:entry.batch.units,provisional:Boolean(entry.batch.processPlan?.provisional),completedLegacyTasks:tasks.filter(task=>task.completedDates?.length).length,
+          legacyTasks:tasks.length,checked});
+      }
+    }
+    return result.sort((a,b)=>b.date.localeCompare(a.date)||a.product.localeCompare(b.product));
+  }
   function register(app){
+    app.get('/admin/production-process-transition/candidates',async(req,res)=>{
+      if(!requireAdmin(req,res))return;
+      try{res.json(await candidates());}catch{res.status(500).json({message:'Transition review queue is unavailable.'});}
+    });
     app.get('/admin/production-process-transition/:id/history',async(req,res)=>{if(!requireAdmin(req,res))return;try{res.json(await history(req.params.id));}catch(error){res.status(error.status||500).json({message:error.status?error.message:'Transition history unavailable.'});}});
     for(const [action,handler] of [['preview',preview],['apply',apply]])app.post('/admin/production-process-transition/:id/'+action,async(req,res)=>{
       if(!requireAdmin(req,res))return;

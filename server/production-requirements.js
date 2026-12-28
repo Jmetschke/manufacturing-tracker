@@ -568,8 +568,8 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
   async function standardizedProfiles(day=centralDay(clock()),tx){
     date(day,false);
     const rows=(await allSql(profileQuery+` WHERE v.status='published' AND v.effective_date<=? AND NOT EXISTS (SELECT 1 FROM production_profile_events e WHERE e.version_id=v.id AND e.action='archive') ORDER BY v.effective_date DESC,v.version DESC`,[day],tx)).map(versionFrom);
-    const current=new Map();for(const row of rows)if(!current.has(row.item_id))current.set(row.item_id,row);
-    return [...current.values()].filter(processes.standard);
+    const current=new Map();for(const row of rows)if(processes.standard(row)&&!current.has(row.item_id))current.set(row.item_id,row);
+    return [...current.values()];
   }
   async function planningProfile(version,quantity=version.config.batchQuantity){
     return planningRates?.resolveVersion(version,await planningRates.context(),quantity)||version;
@@ -599,7 +599,11 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
     route('get', '/items/:item/assignments', req => assignments(Number(req.params.item)));
     route('post', '/items/:item/assignments', req => saveAssignments(Number(req.params.item),req.body || {}));
     route('get', '/items/:item/versions', req => versions(Number(req.params.item)));
-    route('post', '/items/:item/versions', req => create(Number(req.params.item), req.body || {}));
+    route('post', '/items/:item/versions', async req => {
+      const body=req.body||{};
+      if(body.mode!=='standardized'&&(body.mode!=='copy'||!processes.standard(await find(body.sourceVersionId))))throw fail('Create a standardized production profile. Historical profiles remain available for reference.',409);
+      return create(Number(req.params.item),body);
+    });
     route('get', '/versions/:version', async req => response(await find(req.params.version), await groupingIssue()));
     route('get', '/versions/:version/audit', req => audit(req.params.version));
     route('get','/versions/:version/configuration-preview',async req=>{
@@ -609,12 +613,12 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       const resolved=planningRates?.resolveVersion(version,await planningRates.context(),quantity)||version;
       return forecast.estimateBatch(resolved,quantity,[],{},issue,[]);
     });
-    route('put', '/versions/:version', req => save(req.params.version, req.body || {}));
-    route('post', '/versions/:version/approve', req => approve(req.params.version, req.body || {}));
-    route('post', '/versions/:version/publish', req => publish(req.params.version, req.body || {}));
+    route('put', '/versions/:version', async req => {if(!processes.standard(await find(req.params.version)))throw fail('Historical profiles are retained for reference.',409);return save(req.params.version,req.body||{});});
+    route('post', '/versions/:version/approve', async req => {if(!processes.standard(await find(req.params.version)))throw fail('Historical profiles are retained for reference.',409);return approve(req.params.version,req.body||{});});
+    route('post', '/versions/:version/publish', async req => {if(!processes.standard(await find(req.params.version)))throw fail('Publish a standardized production profile.',409);return publish(req.params.version,req.body||{});});
     route('post', '/versions/:version/archive', req => archive(req.params.version, req.body || {}));
     route('post', '/versions/:version/preview', req => preview(req.params.version, req.body || {}));
-    route('post', '/versions/:version/forecast-preview', req => forecastPreview(req.params.version, req.body || {}));
+    route('post', '/versions/:version/forecast-preview', async req => {if(!processes.standard(await find(req.params.version)))throw fail('Legacy timing is available in the Historical Labor Calculator. Use standardized requirements for forecasting.',409);return forecastPreview(req.params.version,req.body||{});});
     route('get', '/items/:item/rates/:task', req => candidates(Number(req.params.item), Number(req.params.task), req.query));
   }
   return { initialize, register, summaries, catalog, versions, audit, find, create, save, candidates, approve, publish, archive, preview,

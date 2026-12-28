@@ -73,7 +73,7 @@ test('A, B, D, E, F, G: explicit downstream demand, movement, older work and rev
   assert.equal(moved.id,first.id);
   let report=await capacity.dashboard(monday,thursday);
   assert.deepEqual(report.days.map(row=>row.scheduledForecast),[5,15,6,8]);
-  assert.equal(report.days[0].generated,40);
+  assert.equal(report.days[0].generated,null);
   await allocate(2,thursday,12,2);
   await capacity.allocation(req({allocationId:first.id,revision:2,cancelled:true,notes:'Fixture cancellation'}));
   const final=await allocate(2,thursday,8,1);
@@ -81,7 +81,7 @@ test('A, B, D, E, F, G: explicit downstream demand, movement, older work and rev
   await capacity.allocation(req({allocationId:wed.allocation_id,revision:wed.revision,cancelled:true,notes:'Thursday replaces Wednesday'}));
   report=await capacity.dashboard(monday,thursday);
   assert.deepEqual(report.days.map(row=>row.scheduledForecast),[5,15,0,20]);
-  assert.equal(report.days[0].unallocated,0);
+  assert.equal(report.days[0].unallocated,null);
   const board=await work.board();
   assert.ok(board.rows.some(row=>row.id===old));
   assert.ok((await work.board({scope:'historical'})).rows.some(row=>row.id===ambiguous));
@@ -89,7 +89,7 @@ test('A, B, D, E, F, G: explicit downstream demand, movement, older work and rev
   assert.equal(original.actual.finalized,14400000);
   assert.equal(original.batch.requirements[0].forecast,10);
   assert.equal(original.batch.requirements[0].status,'ready');
-  assert.equal((await work.overview(monday,thursday)).olderUnallocated,10);
+  assert.equal((await work.overview(monday,thursday)).olderUnallocated,null);
   await allocate(2,thursday,6,1,{allocationId:final.id,revision:1});
   const revision=revise();
   details=await work.details(batch);
@@ -200,7 +200,7 @@ test('hypothetical downstream dates change only the preview and workboard edits 
   const scenario=await capacity.dashboard(monday,thursday,{date:monday,cook:{versionId:'example'},downstream:[
     {date:thursday,requirementId:keys[2],hours:4}
   ]});
-  assert.equal(scenario.days[0].generated,80);
+  assert.equal(scenario.days[0].generated,40);
   assert.equal(scenario.days[3].scheduled,4);
   assert.equal(scenario.days[1].scheduled,8);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM production_capacity_allocations').get().n,1);
@@ -231,12 +231,12 @@ test('operations summary separates earlier open work from uncertain history and 
   const overview = await work.operationsSummary(monday);
   assert.equal(overview.scheduledCount, 1);
   assert.equal(overview.cooks[0].id, batch);
-  assert.equal(overview.cooks[0].forecast, 'complete');
+  assert.equal(overview.cooks[0].forecast, 'transition required');
   assert.equal(overview.cooks[0].confirmed.count, 1);
-  assert.equal(overview.cooks[0].expectedFraction, .1);
+  assert.equal(overview.cooks[0].expectedFraction, null);
   assert.equal(overview.outstanding.confirmedBatches, 1);
   assert.equal(overview.outstanding.historicalUncertain, 1);
-  assert.equal(overview.outstanding.withUnscheduledWork, 1);
+  assert.equal(overview.outstanding.withUnscheduledWork, 0);
   assert.equal((await work.operationsSummary(tuesday)).scheduledCount, 0);
   assert.equal(db.prepare('SELECT total_changes() AS n').get().n, before);
 });

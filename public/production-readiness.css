@@ -325,3 +325,7 @@
 .consolidated-production-card.calendar-card-locked {cursor:default;border-style:solid}
 .consolidated-production-card.calendar-card-locked>.calendar-card-lock-status {color:#59636b;font-weight:600}
 .consolidated-production-card>.calendar-production-card-role,.calendar-batch-modal .calendar-production-card-role {display:block;color:#52606b;font-size:.72rem;line-height:1.25;font-weight:500;overflow-wrap:anywhere}
+.calendar-transition-process {display:grid;grid-template-columns:minmax(120px,1fr) minmax(140px,1fr);gap:6px;padding:8px;border-bottom:1px solid #d8e0e5}
+.calendar-transition-process label {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.calendar-transition-process input[type=date],.calendar-transition-process input:not([type=checkbox]) {max-width:100%;min-width:0}
+@media(max-width:600px){.calendar-transition-process{grid-template-columns:1fr}}

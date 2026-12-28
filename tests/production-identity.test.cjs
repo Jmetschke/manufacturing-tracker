@@ -180,7 +180,7 @@ test('admin regeneration follows its editor row after reordering and changing qu
   vm.runInContext(source.slice(source.indexOf('function syncGeneratedBatchTasksFromBatches'), source.indexOf('function refreshEventRows')), context);
   context.syncGeneratedBatchTasksFromBatches();
   assert.deepEqual(generated.map(t => [t.batch_task_id, t.units, t.totalHours, t.scheduleDate]), [
-    ['task-b', 100, 3, '2026-12-10'], ['task-a', 101, 2, '2026-12-08']
+    ['task-b', 100, 3, '2026-12-10'], ['task-a', 101, 2, '']
   ]);
   assert.equal(generated[1].assignments[0].employee, 'A');
   assert.equal(generated[1].completedDates[0], '2026-12-08');

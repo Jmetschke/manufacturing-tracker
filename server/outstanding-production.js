@@ -53,6 +53,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       const id=entry.batch.batch_id;
       if(!uuid(id)) continue;
       for(const step of KEYS) {
+        if(entry.batch.processPlan&&!entry.batch.processPlan.processes.some(process=>process.key===step&&process.applicable))continue;
         const checked=Boolean(entry.batch.checklist?.[step]);
         if(checked!==Boolean(before.get(id)?.[step])) changed.push([id,step,Number(checked),saved.revision]);
       }
@@ -156,10 +157,11 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         const receiptApplies=prior && scope===prior.task.scope &&
           (!storedReview || storedReview.recordedAt<=prior.receipt.recordedAt) &&
           (!prior.task.checklistKey || Boolean(entry.batch.checklist?.[prior.task.checklistKey])===(prior.task.completed!==false));
+        const transitionCompleted=process&&plan.transition?.reviewedCompleted?.includes(process.key)&&entry.batch.checklist?.[process.key]===true;
         const confirmed=receiptApplies?{status:prior.task.completed===false?'ready':'completed',
           source:prior.task.checklistKey?'reviewed checklist link':'sequence confirmation',
           completedAt:prior.task.completed===false?null:prior.receipt.recordedAt,employeeId:prior.receipt.employeeId,reviewer:prior.receipt.reviewer||null,
-          confirmation:prior.task.direct?'direct':'preceding'}:completion(audited,entry.batch.checklist,observations,id);
+          confirmation:prior.task.direct?'direct':'preceding'}:transitionCompleted?{status:'completed',source:'reviewed transition',completedAt:null,employeeId:null}:completion(audited,entry.batch.checklist,observations,id);
         const assigned=active.filter(row=>row.requirement_id===line.id);
         const measurement=measures(line,assigned,dateNow);
         const needsReconciliation=assigned.some(row=>row.snapshot_id!==forecast?.snapshotId);
@@ -199,13 +201,13 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? profileBases.get(plan?.profileVersionId) ?? null,
         snapshotId:forecast?.snapshotId ?? null,version:forecast?.estimate?.version ?? null,profileVersionId:plan?.profileVersionId??snapshot?.profile_version_id ?? null,
         knownForecast:forecast?.legacyTimingRetired||forecast?.estimate?.knownLaborSeconds==null?null:forecast.estimate.knownLaborSeconds/3600,
-        approvedForecast:forecast?.stale||forecast?.estimate?.totalLaborSeconds==null?null:forecast.estimate.totalLaborSeconds/3600,
+        approvedForecast:forecast?.legacyTimingRetired||forecast?.stale||forecast?.estimate?.totalLaborSeconds==null?null:forecast.estimate.totalLaborSeconds/3600,
         status:record?.status || (historical?'unresolved':closed?'completed':'ready'),
         forecastStatus:!forecast?.estimate?'missing':forecast.stale?'stale':forecast.estimate.totalLaborSeconds==null?'incomplete':'complete',
         pending:forecast?.estimate?.pending || [],historical,closed,legacyDone,legacyManaged,priority,target:record?.target || null,review:record,
         generatedTaskIds:generatedTasks(parseCalendar(row.tasks)||{}).filter(({task})=>task.batch_id===id).map(({task})=>task.batch_task_id),
         checklist:{checked,total:applicableKeys.length,steps:entry.batch.checklist || {}},requirements,worklist,scheduledTasks,missingCalendar:Boolean(missingCalendar),
-        warnings:[...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
+        warnings:[...(!plan&&!closed?['Legacy production batch: review transition to standard processes before new forecasting.']:[]),...(plan?.provisional?['Standard processes are assigned. Publish and review a product profile before forecasting or measured average eligibility.']:[]),...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
           ...(!permanent?['This legacy batch needs a permanent calendar identity before it can be scheduled or reviewed here.']:[]),
           ...(missingCalendar?['This batch is retained from forecast or review history. Its current calendar entry is unavailable.']:[]),
           ...(forecast?.legacyTimingRetired?['Legacy historical timing retired; review a revised standardized forecast.']:!forecast?.estimate?['No usable saved forecast or unresolved product mapping.']:[])]});
@@ -301,11 +303,18 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const rows=(await catalog()).filter(row=>!row.historical&&(!row.closed||row.requirements.some(req=>req.review?.reworkSeconds>0||
       req.allocations.some(entry=>entry.work_date>=from&&entry.work_date<=to)))&&
       (row.cookDate<=to||row.requirements.some(req=>req.allocations.some(entry=>entry.work_date>=from&&entry.work_date<=to))));
-    return [...(await progressSummaries(rows)).values()].map(model=>({batchId:model.batchId,product:model.product,
-      cookDate:model.schedule.cookDate,pending:model.schedule.pending,originalSeconds:model.originalForecast?.seconds??null,
-      forecastSeconds:model.currentForecast?.seconds??null,remaining:model.remaining,
-      requirements:model.requirements.map(({id,name,futureSeconds,coveredSeconds,gapSeconds,excessAllocationSeconds,remaining})=>
-        ({id,name,futureSeconds,coveredSeconds,gapSeconds,excessAllocationSeconds,remaining}))}));
+    const legacy=new Set(rows.filter(row=>!row.processPlan).map(row=>row.id));
+    return [...(await progressSummaries(rows)).values()].map(model=>{
+      const reference=legacy.has(model.batchId);
+      return {batchId:model.batchId,product:model.product,cookDate:model.schedule.cookDate,pending:model.schedule.pending,
+        legacyReference:reference,originalSeconds:model.originalForecast?.seconds??null,
+        forecastSeconds:reference?null:model.currentForecast?.seconds??null,
+        remaining:reference?{...model.remaining,seconds:null,complete:false,uncertain:true}:model.remaining,
+        requirements:model.requirements.map(({id,name,futureSeconds,coveredSeconds,gapSeconds,excessAllocationSeconds,remaining})=>
+          ({id,name,futureSeconds,coveredSeconds:reference?null:coveredSeconds,gapSeconds:reference?null:gapSeconds,
+            excessAllocationSeconds:reference?null:excessAllocationSeconds,remaining:reference?{...remaining,seconds:null,uncertain:true}:remaining}))};
+    });
+
   }
 
   async function board(query={}) {
@@ -379,7 +388,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const batch=await findBatch(id);
     const history=await snapshots.history(id);
     let currentPreview=null;
-    if(!skipPreview && history.batch && history.snapshots[0]?.reviewNeeded && history.batch.itemId===history.snapshots[0].item_id) {
+    if(!skipPreview && history.batch?.processPlan?.profileVersionId===history.snapshots[0]?.profile_version_id && history.snapshots[0]?.reviewNeeded && history.batch.itemId===history.snapshots[0].item_id) {
       const latest=history.snapshots[0];
       currentPreview=await profiles.forecastPreview(latest.profile_version_id,{batchQuantity:history.batch.quantity,
         apply:latest.estimate.apply,skip:latest.estimate.skip,occurrences:latest.estimate.occurrences}).catch(()=>null);
@@ -597,7 +606,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
 
   async function employeeProgress(id,admin=false) {
     const batch=await findBatch(id);
-    if(batch.duplicate||batch.missingCalendar||batch.forecastStatus==='stale')throw fail('This batch needs administrative review.',409);
+    if(batch.duplicate||batch.missingCalendar||batch.processPlan&&batch.forecastStatus==='stale')throw fail('This batch needs administrative review.',409);
     const model=employeeChecklist(batch,await readChecklistRevision?.(batch.cookDate));
     if(!admin)return model;
     const detail=await details(id);
@@ -636,8 +645,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const eligible=model.rows.filter(line=>line.editable&&!terminal.has(line.status)&&
       line.designation==='required'&&line.checklistKey!=='finalCountEnteredMetrc');
     const row=bulk?eligible.at(-1):model.rows.find(line=>line.id===body.requirementId);
-    if(batch.duplicate||batch.missingCalendar||batch.closed||batch.forecastStatus==='stale'||
-        !batch.profileVersionId||!row?.editable||row.id!==body.requirementId||terminal.has(row.status)||row.revision!==body.revision||
+    if(batch.duplicate||batch.missingCalendar||batch.closed||batch.processPlan&&batch.forecastStatus==='stale'||
+        (!batch.profileVersionId&&!batch.processPlan)||!row?.editable||row.id!==body.requirementId||terminal.has(row.status)||row.revision!==body.revision||
         body.sequenceRevision!==model.sequenceRevision||body.calendarRevision!==calendarRevision) {
       throw fail('The checklist changed. Refresh it before confirming.',409);
     }
@@ -955,7 +964,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
   }
   async function operationsSummary(today) {
     const rows = await catalog();
-    const cooks = rows.filter(row => row.cookDate === today && !row.missingCalendar);
+    const scheduledIds=new Set(workState.calendarCards(rows,today,today).map(card=>card.batchId));
+    const cooks=rows.filter(row=>scheduledIds.has(row.id));
     const todayPreview = cooks.slice(0, 8);
     const progress = await progressSummaries(todayPreview);
     const earlier = rows.filter(row => row.cookDate < today && !row.closed);
@@ -968,8 +978,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         const model = progress.get(row.id);
         return { id: row.permanent && !row.duplicate ? row.id : null, name: row.name, brand: row.brand,
           number: row.number, quantity: row.quantity, basis: row.basis, status: model?.classification ?? row.status,
-          forecast: row.forecastStatus, confirmed: model?.confirmed ?? null,
-          expectedFraction: model?.expected.laborFraction ?? null,
+          forecast:row.processPlan?row.forecastStatus:'transition required', confirmed: model?.confirmed ?? null,
+          expectedFraction:row.processPlan?model?.expected.laborFraction??null:null,
           warning: row.duplicate ? row.warnings.at(-1) : !row.permanent ? 'Permanent batch identity unavailable.' : null };
       }),
       outstanding: {
@@ -979,8 +989,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         historicalUncertain: earlier.filter(row => row.historical).length,
         unresolvedBatches: outstanding.filter(row => !row.requirements.some(req => !terminal.has(req.status))).length,
         overdue: openRequirements.filter(req => req.overdue).length,
-        withUnscheduledWork: openRequirements.filter(req => req.unallocated > 0).length,
-        forecastIssues: outstanding.filter(row => row.forecastStatus !== 'complete').length
+        withUnscheduledWork:outstanding.filter(row=>row.processPlan).flatMap(row=>row.requirements).filter(req=>!terminal.has(req.status)&&req.unallocated>0).length,
+        forecastIssues:outstanding.filter(row=>!row.processPlan||row.forecastStatus!=='complete').length
       }
     };
   }
@@ -993,7 +1003,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const active=rows.filter(row=>!row.closed && !row.historical);
     const older=active.filter(row=>row.cookDate<from);
     const requirements=active.flatMap(row=>row.requirements.filter(req=>!terminal.has(req.status)));
-    const known=older.flatMap(row=>row.requirements.filter(req=>!terminal.has(req.status))).map(req=>req.unallocated).filter(value=>value!=null);
+    const known=older.filter(row=>row.processPlan).flatMap(row=>row.requirements.filter(req=>!terminal.has(req.status))).map(req=>req.unallocated).filter(value=>value!=null);
     const days={};
     for(const batch of rows) for(const req of batch.requirements) for(const allocation of req.allocations) {
       if(allocation.work_date<from||allocation.work_date>to) continue;
@@ -1005,7 +1015,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     }
     return {olderBatches:older.length,olderUnallocated:known.length?known.reduce((a,b)=>a+b,0):null,
       overdue:requirements.filter(req=>req.overdue).length,partial:requirements.filter(req=>req.status==='partial').length,
-      unknown:active.filter(row=>row.forecastStatus!=='complete').length,days};
+      unknown:active.filter(row=>!row.processPlan||row.forecastStatus!=='complete').length,days};
   }
 
   async function incompleteDataBatches(){
@@ -1060,7 +1070,9 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     app.get(root+'/calendar-cards',wrap(true,async req=>{
       const from=date(req.query.from,false),to=date(req.query.to,false);
       if(to<from||Date.parse(to)-Date.parse(from)>42*86400000)throw fail('Choose up to six weeks.');
-      return {cards:workState.calendarCards(await catalog(),from,to)};
+      const models=await catalog();
+      const owner=req.query.ownerBatchId;
+      return {cards:workState.calendarCards(owner?models.filter(batch=>batch.id===owner):models,from,to,{includeOwner:Boolean(owner)})};
     }));
     app.get(root+'/schedule',wrap(true,req=>schedule(req.query.date)));
     app.get(root+'/today',wrap(true,todayWorklist));
@@ -1078,8 +1090,12 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     app.post(root+'/batches/:id/labor-allocation',wrap(true,async req=>{const detail=await administrativeCompletion(req.params.id);await rescheduleGuard(req.params.id);await laborAllocation.save(detail,req.body||{});return administrativeCompletion(req.params.id);}));
     app.post(root+'/batches/:id/reconcile-completion',wrap(true,req=>reconcileCompletion(req.params.id,req.body||{})));
     app.post(root+'/batches/:id/review',wrap(true,req=>saveReview(req.params.id,req.body || {})));
-    app.post(root+'/allocations/preview',wrap(true,req=>allocationPreview(req.body || {})));
-    app.post(root+'/allocations',wrap(true,req=>saveAllocation(req.body || {})));
+    async function newStandardAllocation(body){
+      if(!body.allocationId&&!body.cancelled&&!(await findBatch(body.batchId)).processPlan?.profileVersionId)
+        throw fail('Review a standardized batch profile before creating new forecast allocations.',409);
+    }
+    app.post(root+'/allocations/preview',wrap(true,async req=>{const body=req.body||{};await newStandardAllocation(body);return allocationPreview(body);}));
+    app.post(root+'/allocations',wrap(true,async req=>{const body=req.body||{};await newStandardAllocation(body);return saveAllocation(body); }));
     if(confirmations) app.get('/admin/checklist-audit-status',wrap(true,()=>confirmations.status()));
     app.get('/admin/production-progress/:id',wrap(true,req=>employeeProgress(req.params.id,true)));
     app.post('/admin/production-progress/:id',wrap(true,req=>saveEmployeeProgress(req.params.id,req.body||{},true)));

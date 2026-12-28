@@ -58,9 +58,9 @@ async function fixture(t) {
     CREATE TABLE time_logs(id INTEGER,quantity INTEGER); INSERT INTO time_logs VALUES(1,5000);`);
   const batch=randomUUID(), requirement=randomUUID(), snapshot=randomUUID(), task=randomUUID();
   const estimate={knownLaborSeconds:144000,totalLaborSeconds:144000,rows:[{id:requirement,name:'Cook',phase:'Cooking',laborSeconds:144000}]};
-  const saved={id:snapshot,batch_id:batch,item_id:1,batch:{state:'same',quantity:5000},estimate};
+  const saved={id:snapshot,batch_id:batch,item_id:1,profile_version_id:'fixture',batch:{state:'same',quantity:5000},estimate};
   db.prepare('INSERT INTO production_forecast_snapshots VALUES(?,?,?,?)').run(snapshot,batch,1,JSON.stringify(saved));
-  const scheduled={id:batch,item_id:1,label:'Pilot',date:monday,units:'5000'};
+  const scheduled={id:batch,item_id:1,label:'Pilot',date:monday,units:'5000',processPlan:{profileVersionId:'fixture'}};
   const calendar=[{schedule_date:monday,tasks:{batchHijnx:[{batch_id:batch,item:'Pilot'}],tasks:[],processingTasks:[]}}];
   let pending=Promise.resolve();
   const service=create({
@@ -363,4 +363,17 @@ test('facility task demand is added once alongside production and never deducted
   assert.equal(day.available,40);assert.equal(day.scheduledProduction,32);assert.equal(day.scheduledFacility,5);assert.equal(day.scheduled,37);assert.equal(day.capacity.balance,3);
   assert.equal(day.workers.find(person=>person.id===1).assigned,5);
   assert.equal(day.phases.Cooking,32);assert.equal(day.phases['Other or Unclassified'],0);
+});
+
+test('legacy scheduled batch retains booked labor but does not generate a prospective forecast',async t=>{
+  const {service,batch,requirement,snapshot,scheduled}=await fixture(t);
+  await set(service,{employeeIds:[1,2],kind:'weekly',date:monday,payload:pattern(shift())});
+  await service.allocation(request({batchId:batch,snapshotId:snapshot,requirementId:requirement,workDate:monday,hours:5}));
+  delete scheduled.processPlan;
+  const [day]=(await service.dashboard(monday,monday)).days;
+  assert.equal(day.scheduled,5);
+  assert.equal(day.generated,null);
+  assert.equal(day.unallocated,null);
+  assert.equal(day.demandComplete,false);
+  assert.match(day.warnings.join(' '),/standardized transition/);
 });

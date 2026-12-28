@@ -253,7 +253,7 @@ window.ProductionCardForecasts = (() => {
     const data=await request(root+'/batches/'+batch.batch_id);
     const latest=data.snapshots[0];
     const profile=data.versions.find(row=>row.id===batch.processPlan?.profileVersionId);
-    let estimate=latest&&!latest.reviewNeeded?latest.estimate:data.currentPreview;
+    let estimate=batch.processPlan?.profileVersionId?(latest&&!latest.reviewNeeded&&latest.profile_version_id===batch.processPlan.profileVersionId?latest.estimate:data.currentPreview):null;
     // A standardized calendar batch has an explicit published profile. Its
     // unsaved preview uses the same estimation engine as the batch editor.
     if(!estimate&&profile?.basis&&data.batch?.quantity>0){
@@ -321,6 +321,7 @@ window.ProductionCardForecasts = (() => {
       });
       body.append(records);
       navigation(body,current.itemId,current,message);
+      if(!current.processPlan?.profileVersionId){body.append(node('p','Review the batch’s standardized product profile before creating a forecast. Saved historical forecasts remain available above.'));return;}
       const editor = disclosure(latest ? 'Revise Forecast' : 'Create Original Forecast');
       const draft = controls(editor,data,latest,() => current.quantity,() => {},current,message);
       if (draft) {

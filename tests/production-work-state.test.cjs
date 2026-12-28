@@ -67,7 +67,8 @@ test('batch date cards distinguish an unassigned date from the actual work dates
   const {calendarCards}=require('../server/production-work-state');
   const model={id:'batch',permanent:true,name:'Legacy product',brand:'hijnx',number:1,quantity:7500,cookDate:'2027-01-04',
     requirements:[],scheduledTasks:[{id:'task',taskId:'task',name:'Packaging',date:'2027-01-07',days:1,completed:false}]};
-  const [anchor]=calendarCards([model],'2027-01-04','2027-01-04');
+  assert.deepEqual(calendarCards([model],'2027-01-04','2027-01-04'),[]);
+  const [anchor]=calendarCards([model],'2027-01-04','2027-01-04',{includeOwner:true});
   assert.equal(anchor.kind,'batch-date');
   assert.equal(anchor.isBatchDate,true);
   assert.deepEqual(anchor.tasks,[]);
