@@ -46,11 +46,13 @@ function create({allSql,getSql,runSql,withTransaction,requireAdmin,location,cloc
   const settings=tx=>getSql('SELECT * FROM production_labor_history_settings WHERE id=1',[],tx);
   async function record({id,itemId,product,batchId=null,kind,reason,before,after,evidence=null,recordedAt=clock().toISOString(),historical=false,previousContext=null,updatedContext=null},tx){
     const {threshold}=await settings(tx),change=calculation(before,after,kind,threshold);
+    if(kind==='overall_measurement'&&Object.keys(evidence?.processSeconds||{}).some(key=>after.rows.some(row=>row.key===key&&row.source==='Measured'))&&!change.categories.includes('measured_process'))change.categories.push('measured_process');
     const payload={id,itemId,product,batchId,location,recordedAt,actor:historical?'Recorded administrator event':'Administrator',kind,reason,historical,quantity:after.quantity,unit:after.unit,scope:after.scope,profileId:after.profileId,before,after,evidence,...change,notify:!historical&&change.notify,impactContext:!historical&&previousContext&&updatedContext?{before:compactContext(previousContext,itemId),after:compactContext(updatedContext,itemId)}:null};
     await runSql('INSERT OR IGNORE INTO production_labor_calculations VALUES (?,?,?,?)',[id,itemId,recordedAt,JSON.stringify(payload)],tx);return id;
   }
   async function captureImpact(id){
     if(active.size)return;active.add(id);
+    let completed=false;
     try{const row=await getSql('SELECT payload FROM production_labor_calculations WHERE id=?',[id]);if(!row||await getSql('SELECT 1 FROM production_labor_calculation_impacts WHERE calculation_id=?',[id]))return;
       const event=JSON.parse(row.payload);if(!event.impactContext)return;
       const now=clock(),from=new Intl.DateTimeFormat('en-CA',{timeZone:location==='NY'?'America/New_York':'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(now),to=new Date(Date.parse(from)+41*86400000).toISOString().slice(0,10),data=await context();
@@ -60,8 +62,10 @@ function create({allSql,getSql,runSql,withTransaction,requireAdmin,location,cloc
       async function project(value){const result={days:[],weekly:{scheduled:0,unallocated:null}};for(const [start,end] of ranges){const view=await capacity(start,end,value);result.days.push(...view.days);result.weekly.scheduled+=view.weekly.scheduled;if(view.weekly.unallocated!=null)result.weekly.unallocated=(result.weekly.unallocated||0)+view.weekly.unallocated;}return result;}
       const before=await project(beforeData),after=await project(afterData);
       await runSql('INSERT OR IGNORE INTO production_labor_calculation_impacts VALUES (?,?)',[id,JSON.stringify({from,to:ranges.at(-1)[1],ranges,capturedAt:now.toISOString(),...capacityImpact(before,after)})]);
-    }catch(error){console.error('Labor calculation capacity comparison pending:',error.message);}finally{active.delete(id);}
+      completed=true;
+    }catch(error){console.error('Labor calculation capacity comparison pending:',error.message);}finally{active.delete(id);if(completed){const timer=setTimeout(()=>{void nextImpact();},250);timer.unref?.();}}
   }
+  async function nextImpact(){if(active.size)return;try{const row=await getSql(`SELECT id FROM production_labor_calculations c WHERE json_type(payload,'$.impactContext')='object' AND NOT EXISTS(SELECT 1 FROM production_labor_calculation_impacts i WHERE i.calculation_id=c.id) ORDER BY recorded_at DESC,rowid DESC LIMIT 1`);if(row)await captureImpact(row.id);}catch(error){console.error('Labor calculation capacity queue pending:',error.message);}}
   async function list({itemId,batchId}={}){
     const rows=await allSql(`SELECT c.payload,a.acknowledged_at,a.actor AS acknowledged_by,i.payload AS impact FROM production_labor_calculations c LEFT JOIN production_labor_calculation_acknowledgments a ON a.calculation_id=c.id LEFT JOIN production_labor_calculation_impacts i ON i.calculation_id=c.id ${itemId?'WHERE c.item_id=?':''} ORDER BY c.recorded_at DESC,c.rowid DESC`,itemId?[itemId]:[]);
     return rows.map(row=>{const {impactContext,...value}=JSON.parse(row.payload);return {...value,acknowledgedAt:row.acknowledged_at,acknowledgedBy:row.acknowledged_by,impact:row.impact?JSON.parse(row.impact):null,impactPending:Boolean(impactContext&&!row.impact)};}).filter(row=>!batchId||!row.batchId||row.batchId===batchId);

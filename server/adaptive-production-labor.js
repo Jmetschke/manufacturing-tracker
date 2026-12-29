@@ -366,7 +366,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     if(observing)return observing;
     observing=(async()=>{
       const ledger=history(),data=await context(),settings=await ledger.settings(),existing=await ledger.list(),ids=new Set(existing.map(row=>row.id));
-      const items=new Set([...data.events.map(row=>row.item_id),...data.fullHistory.map(row=>row.itemId)]);
+      const products=new Set((await allSql('SELECT id FROM items')).map(row=>row.id)),items=new Set([...data.events.map(row=>row.item_id),...data.fullHistory.map(row=>row.itemId)].filter(id=>products.has(id)));
       if(!seeded&&!settings.bootstrap_done){
         for(const itemId of items){
           const timeline=[...data.events.filter(row=>row.item_id===itemId&&row.recorded_at<settings.bootstrap_at).map(event=>({event,time:event.recorded_at,group:event.requestHash||event.id})),...data.fullHistory.filter(row=>row.itemId===itemId&&row.recordedAt<settings.bootstrap_at).map(record=>({record,time:record.recordedAt,group:record.id}))].sort((a,b)=>a.time.localeCompare(b.time));
