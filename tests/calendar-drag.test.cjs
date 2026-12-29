@@ -3,14 +3,16 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const code = fs.readFileSync('public/admin-calendar-view.js', 'utf8').split('let calendarDraggedEvent = null;')[1];
+class FakeNode {}
+class FakeElement extends FakeNode {}
 function element() {
   const listeners = {}, classes = new Set();
-  return { listeners, setAttribute() {}, classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) }, addEventListener: (name, fn) => { listeners[name] = fn; }, contains: () => false };
+  return Object.assign(new FakeElement(),{ listeners, setAttribute() {}, closest() {return this.draggable?this:null;}, classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) }, addEventListener: (name, fn) => { listeners[name] = fn; }, contains: () => false });
 }
 test('drag targets submit the event identity and both revisions, then apply saved rows', async () => {
   const item = element(), cell = element(), editor = element();
   let request, message, renders = 0;
-  const ctx = { document: { getElementById: () => editor, querySelectorAll: () => [] }, scheduleDaySavePending: false,
+  const ctx = { Element:FakeElement,Node:FakeNode,window:{addEventListener(){}},requestAnimationFrame:fn=>fn(),document: { getElementById: () => editor, querySelectorAll: () => [],addEventListener(){} }, scheduleDaySavePending: false,
     adminCalendarLoadSequence: 0, adminScheduleRows: new Map(), adminScheduleRevisions: new Map([['2026-11-09', 'source'], ['2026-11-10', 'target']]),
     adminCalendarStartDate: '2026-11-09', showMessage: text => { message = text; }, dateOnly: value => value,
     addDays: value => value, buildAdminActiveScheduleByDate: rows => rows, closeAdminCalendarDayFocus() {},

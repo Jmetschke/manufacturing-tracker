@@ -356,18 +356,20 @@ window.OutstandingProduction=(()=>{
     document.body.append(dialog);dialog.showModal();
   }
   function calendar(container,from,sequence) {
+    if(adminCalendarCardsSequence===sequence)return;
     const key=from+':'+sequence;
     if(calendarLoad?.key!==key)calendarLoad={key,promise:request(root+'/calendar-cards?'+new URLSearchParams({from,to:shift(from,41)}))};
     const pending=calendarLoad;
     pending.promise.then(({cards})=>{
-      if(calendarLoad!==pending||sequence!==adminCalendarLoadSequence)return;
+      if(calendarLoad!==pending||sequence!==adminCalendarLoadSequence||adminCalendarCardsSequence===sequence)return;
       const byDate=new Map();
       for(const card of cards){if(!byDate.has(card.date))byDate.set(card.date,[]);byDate.get(card.date).push(card);}
+      adminCalendarCardsByDate=byDate;adminCalendarCardsSequence=sequence;
+      if(calendarGestureActive()){renderAdminCalendar(dateOnly(adminCalendarStartDate));return;}
       for(const target of container.querySelectorAll('[data-production-card-date]')){
         const date=target.dataset.productionCardDate,groups=byDate.get(date)||[];
         renderCalendarProductionCards(target,groups);
       }
-      adminCalendarCardsByDate=byDate;adminCalendarCardsSequence=sequence;
     }).catch(()=>{
       if(calendarLoad===pending&&sequence===adminCalendarLoadSequence)showMessage('Scheduled manufacturing cards unavailable. Refresh the calendar to retry.','error');
     });

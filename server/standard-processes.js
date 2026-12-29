@@ -79,7 +79,14 @@ async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=a
       const proposed=generatedTasks(incoming).filter(row=>row.task.batch_id===entry.batch.batch_id).map(row=>row.task);
       const values=applicable(plan).map(process=>{
         const before=existing.find(task=>task.batch_task_id===process.batchTaskId),after=proposed.find(task=>task.batch_task_id===process.batchTaskId);
-        return {...before,...after,processKey:process.key,completedDates:before?.completedDates||[]};
+        const value={...before,...after,processKey:process.key,completedDates:before?.completedDates||[]};
+        if(before&&prior.batch.checklist?.[process.key]===true){
+          if(after&&(after.scheduleDate||'')!==(before.scheduleDate||'')||after&&Number(after.days||1)!==Number(before.days||1)||
+            after&&Object.hasOwn(after,'workDates')&&after.workDates!=null&&JSON.stringify(after.workDates)!==JSON.stringify(before.workDates))
+            throw fail('Completed process dates are locked. Reopen the process before changing its schedule.',409);
+          for(const key of ['scheduleDate','workDates','days'])if(Object.hasOwn(before,key))value[key]=before[key];else delete value[key];
+        }
+        return value;
       });
       entry.batch.processPlan=plan;entry.batch.checklist=prior.batch.checklist;
       replaceTasks(incoming,entry,plan,values);

@@ -24,10 +24,19 @@ module.exports = async function moveCalendarEvent(input, { database, mirrorDatab
     const sourcePayload = parse(source);
     const targetPayload = sourceDate === targetDate ? sourcePayload : parse(target);
     if(input.kind==="production-card"){
-      for(const {task} of require("./production-identity").generatedTasks(sourcePayload)){
-        const change=input.workChanges.find(row=>row.taskId===task.batch_task_id&&task.batch_id===input.batch_id);
-        if(change){task.scheduleDate=change.scheduleDate;task.generatedTaskPlanned=true;if(change.workDates)task.workDates=change.workDates;else delete task.workDates;}
+      const identity=require("./production-identity"),owner=identity.findBatch(sourcePayload,{batch_id:input.batch_id});
+      if(!Array.isArray(input.workChanges))throw fail('Choose valid production work dates.');
+      const expected=new Map(input.workChanges.map(change=>[change.taskId,change]));
+      if(expected.size!==input.workChanges.length)throw fail('Conflicting production task dates. Refresh and review the move.',409);
+      for(const {task} of identity.generatedTasks(sourcePayload)){
+        if(task.batch_id!==input.batch_id)continue;
+        const change=expected.get(task.batch_task_id);if(!change)continue;
+        if(task.processKey&&owner.batch.checklist?.[task.processKey]||!task.processKey&&task.completedDates?.length)throw fail('Completed work keeps its recorded schedule. Refresh and review unfinished work.',409);
+        task.scheduleDate=change.scheduleDate;task.generatedTaskPlanned=true;
+        if(change.workDates)task.workDates=change.workDates;else delete task.workDates;
+        expected.delete(task.batch_task_id);
       }
+      if(expected.size)throw fail('A scheduled production task changed. Refresh the calendar and review the move.',409);
       if(input.moveCook)require("./move-calendar-batch")(sourcePayload,targetPayload,{...input,reviewedTaskDates:{}});
     } else if (input.kind === "batch") {
       require("./move-calendar-batch")(sourcePayload, targetPayload, input);

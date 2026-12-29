@@ -57,9 +57,9 @@ async function loadAdminCalendar() {
 
   try {
     // Delivery information must not delay or fail the editable calendar.
-    const deliveriesPromise = adminFetch("/ordered-items")
+    const deliveriesPromise = adminFetch("/ordered-items", {cache:"no-store"})
       .then(async response => response.ok ? await response.json() : []).catch(() => []);
-    const scheduleRes = await adminFetch(`/schedule?from=${from}&to=${to}`);
+    const scheduleRes = await adminFetch(`/schedule?from=${from}&to=${to}`, {cache:"no-store"});
 
 
     if (!scheduleRes.ok) {
@@ -88,6 +88,12 @@ async function loadAdminCalendar() {
 
 
 function renderAdminCalendar(gridStart, options = {}) {
+  // Delayed delivery and manufacturing responses must not replace the native
+  // drag source (or its drop targets) while a pointer gesture is in progress.
+  if (calendarGestureActive()) {
+    deferredCalendarRender = {gridStart,options,sequence:adminCalendarLoadSequence};
+    return;
+  }
   const calendar = document.getElementById("adminCalendar");
   calendar.innerHTML = "";
 
@@ -174,7 +180,27 @@ function renderAdminCalendar(gridStart, options = {}) {
 }
 
 let calendarDraggedEvent = null;
+let calendarPointerCard = null;
+let deferredCalendarRender = null;
 let calendarEventMovePending = false;
+
+function calendarGestureActive(){
+  return Boolean(calendarDraggedEvent||calendarPointerCard);
+}
+function flushDeferredCalendarRender(){
+  if(calendarGestureActive()||!deferredCalendarRender)return;
+  const pending=deferredCalendarRender;
+  deferredCalendarRender=null;
+  if(pending.sequence===adminCalendarLoadSequence)renderAdminCalendar(pending.gridStart,pending.options);
+}
+function endCalendarPointer(){
+  if(!calendarPointerCard)return;
+  calendarPointerCard=null;
+  requestAnimationFrame(flushDeferredCalendarRender);
+}
+document.addEventListener("pointerup",endCalendarPointer,true);
+document.addEventListener("pointercancel",endCalendarPointer,true);
+window.addEventListener("blur",endCalendarPointer);
 
 function setupCalendarEventDrag(item, event) {
   item.draggable = true;
@@ -187,7 +213,15 @@ function setupCalendarEventDrag(item, event) {
     item.classList.add("calendar-card-selected");
     if(!event.grouped)item.setAttribute("aria-pressed", "true");
   };
-  item.addEventListener("click", click => { click.stopPropagation(); select(); event.open?.(); });
+  let lastDragEnded=0;
+  item.addEventListener("pointerdown", pointer=>{
+    if(pointer.button===0&&pointer.target instanceof Element&&!pointer.target.closest("button,a,input,select"))calendarPointerCard=item;
+  });
+  item.addEventListener("click", click => {
+    click.stopPropagation();
+    if(Date.now()-lastDragEnded<300)return;
+    select();event.open?.();
+  });
   if(!event.grouped)item.addEventListener("keydown", key => {
     key.stopPropagation();
     if (key.key === "Enter" || key.key === " ") { key.preventDefault(); select(); event.open?.(); }
@@ -197,20 +231,24 @@ function setupCalendarEventDrag(item, event) {
     event.kind === "allocation" ? (event.grouped?"Open batch details or drag to propose a new task date.":"Open the allocation or drag to propose a new work date.") :
       "Select and drag this event to another day. The drop date becomes the new start date.";
   item.addEventListener("dragstart", drag => {
-    if(drag.target!==item)return;
+    if(drag.target instanceof Element&&drag.target.closest('[draggable="true"]')!==item)return;
     drag.stopPropagation();
-    if (calendarEventMovePending || scheduleDaySavePending) { drag.preventDefault(); return; }
+    if (calendarEventMovePending || scheduleDaySavePending||!drag.dataTransfer) { drag.preventDefault();endCalendarPointer();return; }
     select();
+    calendarPointerCard=null;
     calendarDraggedEvent = { ...event };
     drag.dataTransfer.effectAllowed = "move";
-    drag.dataTransfer.setData("text/plain", event.id || `${event.batchType}:${event.batchIndex}`);
+    drag.dataTransfer.setData("text/plain", event.batch_id||event.id || `${event.batchType}:${event.batchIndex}`);
     item.classList.add("calendar-event-dragging");
   });
   item.addEventListener("dragend", event => {
-    if(event.target!==item)return;event.stopPropagation();
-    calendarDraggedEvent = null;
+    if(event.target instanceof Element&&event.target.closest('[draggable="true"]')!==item)return;
+    event.stopPropagation();
+    lastDragEnded=Date.now();
+    calendarDraggedEvent = null;calendarPointerCard=null;
     item.classList.remove("calendar-event-dragging");
     document.querySelectorAll(".calendar-drop-target").forEach(cell => cell.classList.remove("calendar-drop-target"));
+    requestAnimationFrame(flushDeferredCalendarRender);
   });
 }
 
@@ -222,7 +260,7 @@ function setupCalendarDropTarget(cell, date) {
     cell.classList.add("calendar-drop-target");
   });
   cell.addEventListener("dragleave", event => {
-    if (!cell.contains(event.relatedTarget)) cell.classList.remove("calendar-drop-target");
+    if (!(event.relatedTarget instanceof Node)||!cell.contains(event.relatedTarget)) cell.classList.remove("calendar-drop-target");
   });
   cell.addEventListener("drop", event => {
     if (!calendarDraggedEvent || calendarEventMovePending) return;
@@ -230,8 +268,9 @@ function setupCalendarDropTarget(cell, date) {
     event.stopPropagation();
     cell.classList.remove("calendar-drop-target");
     const moved = calendarDraggedEvent;
-    calendarDraggedEvent = null;
+    calendarDraggedEvent = null;calendarPointerCard=null;
     moveAdminCalendarEvent(moved, date);
+    requestAnimationFrame(flushDeferredCalendarRender);
   });
 }
 
@@ -246,10 +285,6 @@ async function moveAdminCalendarEvent(event, targetDate) {
   if(event.kind==="production-card"){
     calendarEventMovePending=true;
     try{
-      const request=async(path,body)=>{
-        const response=await adminFetch("/admin/production-rescheduling/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-        const data=await response.json();if(!response.ok)throw new Error(data.message);return data;
-      };
       const input={kind:event.kind,batch_id:event.batch_id,sourceDate:event.sourceDate,workDate:event.date,targetDate,
         sourceRevision:adminScheduleRevisions.get(event.sourceDate)||"missing",targetRevision:adminScheduleRevisions.get(targetDate)||"missing"};
       // The parent cook may be outside the visible calendar window.
@@ -258,13 +293,10 @@ async function moveAdminCalendarEvent(event, targetDate) {
         if(!response.ok)throw new Error("Could not load the original cook date.");
         const rows=await response.json();input.sourceRevision=rows[0]?.revision||"missing";
       }
-      const plan=await request("preview",input);
+      const plan=await calendarMoveRequest("preview",input);
       if(!confirm("Move unfinished work to "+formatDisplayDate(targetDate)+"? Completed work stays on its recorded dates. Review the destination labor capacity after moving."))return;
-      const result=await request("apply",{...input,token:plan.token,confirmed:true,requestId:crypto.randomUUID()});
-      if(result.status!=="done")throw new Error(result.message||"Reschedule pending; review the batch rescheduling history.");
-      await loadAdminCalendar();
-      showMessage("Production work moved to "+formatDisplayDate(targetDate)+".", "success");
-    }catch(error){showMessage(error.message,"error");}
+      await submitCalendarCardMove({...input,token:plan.token,confirmed:true,requestId:crypto.randomUUID()});
+    }catch(error){calendarMoveFeedback(error.message+" Refresh the calendar before trying again.","error",null);}
     finally{calendarEventMovePending=false;}
     return;
   }
@@ -308,6 +340,44 @@ async function moveAdminCalendarEvent(event, targetDate) {
   } catch (err) {
     showMessage(`Could not confirm the move: ${err.message} Refresh the calendar before retrying.`, "error");
   } finally { calendarEventMovePending = false; }
+}
+
+async function calendarMoveRequest(path,body){
+  const response=await adminFetch("/admin/production-rescheduling/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const data=await response.json().catch(()=>null);
+  if(!response.ok||!data)throw Object.assign(new Error(data?.message||"Unable to confirm the calendar move."),{status:response.status});
+  return data;
+}
+function calendarMoveFeedback(message,type,retry){
+  showMessage(message,type);
+  const host=document.getElementById("calendarForecastRetry");
+  if(!host)return;
+  host.replaceChildren();
+  if(type!=="error")return;
+  const notice=document.createElement("p");notice.textContent=message;notice.className="message error";host.append(notice);
+  const button=document.createElement("button");button.type="button";button.textContent=retry?"Retry same move":"Refresh calendar";
+  button.onclick=async()=>{
+    if(calendarEventMovePending)return;
+    if(!retry){host.replaceChildren();await loadAdminCalendar();return;}
+    calendarEventMovePending=true;button.disabled=true;
+    try{await submitCalendarCardMove(retry);}finally{calendarEventMovePending=false;button.disabled=false;}
+  };
+  host.append(button);
+  host.scrollIntoView({block:"nearest"});
+}
+async function submitCalendarCardMove(payload){
+  try{
+    const result=await calendarMoveRequest("apply",payload);
+    if(result.status!=="done"){
+      calendarMoveFeedback(result.message||"Could not confirm the move. Retry the same request.","error",payload);
+      return;
+    }
+    await loadAdminCalendar();
+    calendarMoveFeedback(result.mirrorPending?"Work moved. The calendar mirror is awaiting reconciliation.":"Production work moved to "+formatDisplayDate(payload.targetDate)+".",result.mirrorPending?"error":"success",null);
+  }catch(error){
+    const confirmedRejection=error.status===400||error.status===409||error.status===428;
+    calendarMoveFeedback(error.message+(confirmedRejection?" Refresh the calendar before trying again.":" Retry the same move to confirm whether it was saved."),"error",confirmedRejection?null:payload);
+  }
 }
 
 

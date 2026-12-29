@@ -3684,9 +3684,11 @@ app.put("/admin/schedule/generated-task-date", async (req,res)=>{
     const saved=await calendarStore.save(sourceDate,base_revision,previous=>{
       if(!previous)throw productionIdentity.conflict("The original cook day no longer exists.");
       const payload=parseSchedulePayloadForCleanup(previous.tasks);
-      productionIdentity.findBatch(payload,{batch_id});
+      const owner=productionIdentity.findBatch(payload,{batch_id});
       const matches=productionIdentity.generatedTasks(payload).filter(({task})=>task.batch_id===batch_id&&task.batch_task_id===batch_task_id);
       if(matches.length!==1)throw productionIdentity.conflict("The scheduled task changed. Refresh the calendar.");
+      const task=matches[0].task;
+      if(task.processKey&&owner.batch.checklist?.[task.processKey]||!task.processKey&&task.completedDates?.length)throw productionIdentity.conflict('Completed work keeps its recorded schedule. Reopen the task before rescheduling.');
       if(matches[0].task.legacyArchivedDays?.length)throw productionIdentity.conflict('Use the consolidated card to move only the remaining unarchived assignment dates.');
       matches[0].task.scheduleDate=newDate;
       delete matches[0].task.workDates;

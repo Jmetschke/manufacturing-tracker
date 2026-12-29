@@ -73,3 +73,17 @@ test('a separately created new batch cannot inherit a same-product unidentified 
   assert.equal(incoming.processingTasks.filter(task=>task.batch_id===incoming.batchHijnx[1].batch_id).length,6);
   assert.equal(incoming.processingTasks.filter(task=>task.text==='Historical task').length,1);
 });
+
+test('ordinary editing cannot change a confirmed process date or overwrite its evidence',async()=>{
+  const previous={...blank(),batchHijnx:[{item:'Product',units:'100',_newBatch:true}]};
+  reconcileProductionIdentity(previous,blank());await prepareDay(previous,blank(),async()=>model(),'2026-12-21');
+  const batch=previous.batchHijnx[0];batch.checklist.cooking=true;
+  const cooking=previous.processingTasks.find(task=>task.processKey==='cooking');cooking.completedDates=['2026-12-21'];
+  const invalid=structuredClone(previous);invalid.processingTasks.find(task=>task.processKey==='cooking').scheduleDate='2026-12-22';
+  reconcileProductionIdentity(invalid,previous);
+  await assert.rejects(prepareDay(invalid,previous,async()=>null,'2026-12-21'),/Completed process dates are locked/);
+  const valid=structuredClone(previous);valid.processingTasks.find(task=>task.processKey==='packaging').scheduleDate='2026-12-22';
+  reconcileProductionIdentity(valid,previous);await prepareDay(valid,previous,async()=>null,'2026-12-21');
+  assert.deepEqual(valid.processingTasks.find(task=>task.processKey==='cooking'),cooking);
+  assert.equal(valid.processingTasks.find(task=>task.processKey==='packaging').scheduleDate,'2026-12-22');
+});

@@ -1336,11 +1336,13 @@ function appendCalendarBatchScheduling(container,batch){
     if(task.generated){
       const assignments=task.generatedAssignments||[];
       for(const [index,source] of assignments.entries()){
+        if(source.completed)continue;
         if(batch.batch_id&&source.taskId)appendGeneratedTaskMove(scheduling,batch,task,source,index);
         else {const edit=document.createElement("button");edit.type="button";edit.textContent="Edit task date · "+task.name;edit.onclick=()=>editCalendarSourceDay(batch.scheduleDate,task,batch.batch_id);scheduling.append(edit);}
       }
     }
     for(const [index,allocation] of task.allocations.entries()){
+      if(allocation.completed)continue;
       const moveTask=document.createElement('button');moveTask.type='button';moveTask.textContent='Move Task · '+task.name+(task.allocations.length>1?' ('+(index+1)+')':'');
       moveTask.onclick=async()=>{closeAdminCalendarDayFocus();try{await globalThis.OutstandingProduction.moveAllocation(allocation);}catch(error){showMessage(error.message,'error');}};
       scheduling.append(moveTask);
