@@ -357,3 +357,59 @@
 .calendar-transition-process label {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .calendar-transition-process input[type=date],.calendar-transition-process input:not([type=checkbox]) {max-width:100%;min-width:0}
 @media(max-width:600px){.calendar-transition-process{grid-template-columns:1fr}}
+
+/* Product labor dashboard: routine estimates stay in one six-row table. */
+#productionRequirementsPanel .labor-product-picker {display:grid;grid-template-columns:minmax(9rem,1fr) minmax(12rem,1.6fr) auto;gap:.5rem;align-items:end;margin:.35rem 0 .65rem;}
+#productionRequirementsPanel .labor-product-select select {min-height:36px;}
+#productionRequirementsPanel .labor-product-filters {position:relative;margin:0;padding:.4rem .55rem;}
+#productionRequirementsPanel .labor-product-filters[open] {grid-column:1/-1;}
+#productionRequirementsPanel > [role=status]:empty {display:none;}
+.labor-product-dashboard {min-width:0;color:var(--text,#26374c);}
+.labor-dashboard-heading {display:flex;align-items:baseline;flex-wrap:wrap;gap:.55rem;margin:.3rem 0;}
+.labor-dashboard-heading h2 {font-size:1.25rem;margin:0;line-height:1.25;}
+.labor-dashboard-heading small {font-size:.75rem;color:#607083;}
+.labor-dashboard-toolbar {display:grid;grid-template-columns:minmax(9rem,12rem) minmax(9rem,12rem) auto;align-items:end;justify-content:start;gap:.65rem;margin:.4rem 0;}
+.labor-dashboard-toolbar label {font-size:.8rem;font-weight:600;}
+.labor-dashboard-toolbar input,.labor-dashboard-toolbar select {padding:.35rem .5rem;min-height:34px;}
+#productionRequirementsPanel .labor-save-estimates {min-height:35px;padding:.45rem .9rem;margin:0;background:var(--shell-accent,#25658c);color:#fff;border:1px solid transparent;border-radius:.3rem;font-weight:600;white-space:nowrap;}
+#productionRequirementsPanel .labor-save-estimates:disabled {opacity:.55;}
+.labor-dashboard-feedback {margin:.2rem 0;color:#34465b;font-size:.82rem;}
+.labor-dashboard-feedback:empty {display:none;}
+.labor-dashboard-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45rem;margin:.6rem 0;}
+.labor-dashboard-metric {display:grid;align-content:start;gap:.12rem;min-width:0;padding:.5rem .65rem;border:1px solid #cbd5e1;border-left:3px solid #8d9dab;border-radius:.35rem;background:#fff;text-align:left;color:#26374c;margin:0;}
+.labor-dashboard-metric strong {font-size:1.3rem;line-height:1.2;font-variant-numeric:tabular-nums;}
+.labor-metric-label {font-size:.76rem;font-weight:600;color:#42546a;}
+.labor-dashboard-metric small {font-size:.72rem;color:#586a7e;line-height:1.2;overflow-wrap:anywhere;}
+.labor-dashboard-metric[data-status=ready],.labor-dashboard-metric[data-status=decrease] {border-left-color:#3b8b55;background:#f3faf5;}
+.labor-dashboard-metric[data-status=pending] {border-left-color:#bc852b;background:#fff9ec;}
+.labor-dashboard-metric[data-status=measured] {border-left-color:#497ba9;background:#f2f7fc;}
+.labor-dashboard-metric[data-status=increase] {border-left-color:#bb4545;background:#fff3f3;}
+.labor-process-table,.labor-queue-table {width:100%;border-collapse:collapse;table-layout:fixed;font-size:.85rem;margin:.55rem 0;}
+.labor-process-table thead,.labor-queue-table thead {background:#edf2f6;color:#33475c;}
+.labor-process-table th,.labor-process-table td,.labor-queue-table th,.labor-queue-table td {text-align:left;padding:.35rem .45rem;border-bottom:1px solid #d7dfe7;vertical-align:middle;overflow-wrap:anywhere;}
+.labor-process-table th {font-size:.74rem;line-height:1.1;font-weight:600;}
+.labor-process-table th:nth-child(1) {width:24%;}.labor-process-table th:nth-child(2) {width:18%;}.labor-process-table th:nth-child(3) {width:17%;}.labor-process-table th:nth-child(4) {width:14%;}.labor-process-table th:nth-child(5) {width:13%;}.labor-process-table th:nth-child(6) {width:14%;}
+.labor-process-table .labor-effective {font-size:1.06rem;font-weight:700;font-variant-numeric:tabular-nums;}
+.labor-process-table .labor-number {font-variant-numeric:tabular-nums;}
+#productionRequirementsPanel .labor-process-table input {max-width:100%;width:100%;min-height:29px;padding:.25rem .4rem;font-size:.85rem;}
+#productionRequirementsPanel .labor-estimate-advanced {margin:.15rem 0;font-size:.73rem;}
+.labor-estimate-advanced summary {cursor:pointer;color:#536c83;font-weight:400!important;}
+.labor-estimate-advanced label {font-size:.72rem;}
+.labor-estimate-advanced[open] > div {display:grid;gap:.35rem;margin:.35rem 0;}
+.labor-dashboard-badge {display:inline-block;border-radius:.25rem;padding:.2rem .35rem;font-size:.71rem;line-height:1.1;color:#3f4e60;background:#e9edf2;font-weight:600;max-width:100%;overflow-wrap:anywhere;}
+.labor-dashboard-badge[data-status=ready],.labor-dashboard-badge[data-status=decrease] {color:#215b32;background:#e1f3e6;}
+.labor-dashboard-badge[data-status=missing],.labor-dashboard-badge[data-status=increase] {color:#8b2929;background:#fce4e4;}
+.labor-dashboard-badge[data-status=pending] {color:#74520e;background:#fff0ce;}
+.labor-dashboard-badge[data-status=reconciled] {color:#503579;background:#ece5f8;}
+.labor-dashboard-badge[data-status=measured] {color:#254e75;background:#e0edf9;}
+.labor-dashboard-badge[data-status=manual] {color:#405061;background:#eaf0f4;}
+#productionRequirementsPanel .labor-dashboard-queue,#productionRequirementsPanel .labor-dashboard-issues {margin:.6rem 0;border:1px solid #cbd5e1;border-radius:.35rem;padding:.5rem;}
+.labor-dashboard-queue summary {font-size:.9rem;}
+.labor-queue-table th {font-size:.74rem;}.labor-queue-table td small {display:block;font-size:.72rem;margin-top:.2rem;color:#735127;}
+.labor-queue-table button,.labor-review-heading button {font-size:.78rem;padding:.35rem .5rem;margin:0;min-height:32px;white-space:normal;}
+.labor-inline-review {background:#f8fafc;}
+.labor-review-heading {display:flex;justify-content:space-between;align-items:center;gap:.5rem;}
+.labor-review-notice {font-size:.85rem;color:#74520e;}
+#productionRequirementsPanel .labor-profile-options {margin-top:1rem;}
+@media(max-width:760px){.labor-dashboard-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}.labor-dashboard-toolbar{grid-template-columns:repeat(2,minmax(0,1fr));}.labor-dashboard-toolbar .labor-save-estimates{grid-column:1/-1;justify-self:start;}.labor-process-table th,.labor-process-table td,.labor-queue-table td,.labor-queue-table th{padding:.3rem .25rem;}}
+@media(max-width:580px){#productionRequirementsPanel .labor-product-picker{grid-template-columns:1fr 1fr;}.labor-product-filters{grid-column:1/-1;}.labor-dashboard-heading h2{font-size:1.1rem;}.labor-dashboard-metric strong{font-size:1.05rem;}.labor-process-table,.labor-queue-table{display:block;font-size:.82rem;}.labor-process-table thead,.labor-queue-table thead{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden;}.labor-process-table tbody,.labor-queue-table tbody{display:block;}.labor-process-table tr,.labor-queue-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.2rem .45rem;border-bottom:1px solid #cbd5e1;padding:.4rem 0;}.labor-process-table td,.labor-queue-table td{display:block;border:0;padding:.12rem .15rem;min-width:0;}.labor-process-table td:first-child,.labor-queue-table td:first-child{grid-column:1/-1;}.labor-process-table td:not(:first-child)::before{display:block;content:attr(data-label);font-size:.68rem;color:#586a7e;}.labor-queue-table td.labor-inline-review{grid-column:1/-1;}.labor-queue-table tr[hidden]{display:none!important;}}

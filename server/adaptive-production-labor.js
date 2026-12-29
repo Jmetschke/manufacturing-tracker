@@ -78,13 +78,15 @@ function validateSessions(sessions,batch){
   }
   return seconds;
 }
-function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,findProfile,findBatch,detail,requireAdmin,location,receiptHistory=async()=>[],clock=()=>new Date()}){
+function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,findProfile,findBatch,detail,requireAdmin,location,receiptHistory=async()=>[],batchChoices=async()=>[],planningProfile,clock=()=>new Date()}){
   async function initialize(){
     await runSql(`CREATE TABLE IF NOT EXISTS production_adaptive_estimate_events(id TEXT PRIMARY KEY,item_id INTEGER NOT NULL,process_key TEXT NOT NULL,scope TEXT NOT NULL,batch_id TEXT NOT NULL,recorded_at TEXT NOT NULL,payload TEXT NOT NULL)`);
     await runSql(`CREATE INDEX IF NOT EXISTS production_adaptive_estimate_scope ON production_adaptive_estimate_events(item_id,scope,batch_id,process_key,recorded_at)`);
     await runSql(`CREATE TABLE IF NOT EXISTS production_full_labor_events(id TEXT PRIMARY KEY,batch_id TEXT NOT NULL,item_id INTEGER NOT NULL,recorded_at TEXT NOT NULL,payload TEXT NOT NULL)`);
     await runSql(`CREATE INDEX IF NOT EXISTS production_full_labor_batch ON production_full_labor_events(batch_id,recorded_at)`);
-    for(const table of ['production_adaptive_estimate_events','production_full_labor_events'])for(const action of ['UPDATE','DELETE'])await runSql(`CREATE TRIGGER IF NOT EXISTS ${table}_no_${action.toLowerCase()} BEFORE ${action} ON ${table} BEGIN SELECT RAISE(ABORT,'Labor evidence history is immutable'); END`);
+    await runSql(`CREATE TABLE IF NOT EXISTS production_adaptive_product_settings(id TEXT PRIMARY KEY,item_id INTEGER NOT NULL,recorded_at TEXT NOT NULL,payload TEXT NOT NULL)`);
+    await runSql(`CREATE INDEX IF NOT EXISTS production_adaptive_product_settings_item ON production_adaptive_product_settings(item_id,recorded_at)`);
+    for(const table of ['production_adaptive_estimate_events','production_full_labor_events','production_adaptive_product_settings'])for(const action of ['UPDATE','DELETE'])await runSql(`CREATE TRIGGER IF NOT EXISTS ${table}_no_${action.toLowerCase()} BEFORE ${action} ON ${table} BEGIN SELECT RAISE(ABORT,'Labor evidence history is immutable'); END`);
   }
   const sessionsFor=(id,tx)=>allSql('SELECT * FROM production_labor_effective_sessions WHERE batch_id=? ORDER BY id',[id],tx);
   async function attributionFingerprint(id,tx){
@@ -94,7 +96,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     return hash([receipts.flatMap(row=>row.laborEntries||[]),allocations,links,outputs]);
   }
   async function context(tx){
-    const [events,records]=await Promise.all([allSql('SELECT * FROM production_adaptive_estimate_events ORDER BY recorded_at,rowid',[],tx),allSql('SELECT * FROM production_full_labor_events ORDER BY recorded_at,rowid',[],tx)]);
+    const [events,records,settings]=await Promise.all([allSql('SELECT * FROM production_adaptive_estimate_events ORDER BY recorded_at,rowid',[],tx),allSql('SELECT * FROM production_full_labor_events ORDER BY recorded_at,rowid',[],tx),allSql('SELECT * FROM production_adaptive_product_settings ORDER BY recorded_at,rowid',[],tx)]);
     const calendar=records.length?await calendarRows():[];
     const owners=new Map();for(const row of calendar)for(const entry of batches(parseCalendar(row.tasks))){const id=entry.batch.batch_id;owners.set(id,owners.has(id)?null:entry.batch);}
     const latest=new Map();for(const row of records)latest.set(row.batch_id,{...JSON.parse(row.payload),id:row.id,batchId:row.batch_id,itemId:row.item_id,recordedAt:row.recorded_at});
@@ -105,7 +107,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
       const valid=!record.revoked&&plan&&(!plan.profileVersionId||profile)&&plan.profileVersionId===record.profileVersionId&&Number(owner.units)===record.scheduledQuantity&&owner.processPlan.itemId===record.itemId&&productionScope(record.unit,applicable(plan).map(row=>row.key),profile)===record.scope&&sessionFingerprint(await sessionsFor(record.batchId,tx))===record.sessionFingerprint&&await attributionFingerprint(record.batchId,tx)===record.attributionFingerprint;
       full.set(record.batchId,{...record,valid:Boolean(valid),warning:valid?null:'Batch scope or employee labor changed; reconfirm the full record.'});
     }
-    return {events:events.map(row=>({...row,...JSON.parse(row.payload)})),full};
+    return {events:events.map(row=>({...row,...JSON.parse(row.payload)})),full,settings:new Map(settings.map(row=>[row.item_id,{id:row.id,...JSON.parse(row.payload)}]))};
   }
   function resolve({version,plan,itemId,unit,quantity,batchId},data){
     const keys=plan?applicable(plan).map(row=>row.key):version?.requirements.filter(row=>row.disposition==='included').map(row=>row.processKey);
@@ -120,7 +122,9 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     if([...(data?.full?.values()||[])].some(row=>row.itemId===itemId&&row.scope===scope&&!row.valid&&!row.revoked))result.issues.push('A previously confirmed full labor record changed and needs review.');
     if([...(data?.full?.values()||[])].some(row=>row.itemId===itemId&&row.valid&&row.scope!==scope))result.issues.push('Full labor records with different production scopes or units are excluded.');
     for(const event of data?.events||[])if(batchId&&event.batch_id===batchId&&event.item_id===itemId&&event.scope===scope){if(event.cleared){const restored=reconcile(manual,samples,keys).rates[event.process_key];if(restored)result.rates[event.process_key]=restored;else delete result.rates[event.process_key];}else result.rates[event.process_key]=event;}
-    return {...result,manual,cleared:[...cleared],scope,unit,quantity,keys,full:batchId?data?.full?.get(batchId)||null:null};
+    const record=batchId?data?.full?.get(batchId)||null:null;
+    const full=record&&record.scope!==scope?{...record,valid:false,warning:'The confirmed labor record has a different quantity basis or production scope.'}:record;
+    return {...result,manual,cleared:[...cleared],scope,unit,quantity,keys,full};
   }
   function resolveVersion(version,data,quantity,batchId){
     if(!version?.config?.standardized||!version.config.batchBasis?.confirmed)return version;
@@ -134,7 +138,9 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     const version=batch.processPlan.profileVersionId?await findProfile(batch.processPlan.profileVersionId).catch(()=>null):null;
     const quantity=Number(batch.units),keys=applicable(batch.processPlan).map(row=>row.key);
     const units=[...new Set([...data.events.filter(row=>row.item_id===batch.item_id&&!row.cleared&&JSON.parse(row.scope)[1].join()===keys.slice().sort().join()).map(row=>JSON.parse(row.scope)[0]),...[...data.full.values()].filter(row=>row.valid&&row.itemId===batch.item_id&&JSON.parse(row.scope)[1].join()===keys.slice().sort().join()).map(row=>row.unit)])];
-    const unit=version?.config.batchBasis?.confirmed?version.config.batchBasis.unit:units.length===1?units[0]:null;
+    const setting=data.settings?.get(batch.item_id);
+    const recorded=data.full.get(batch.id);
+    const unit=version?.config.batchBasis?.confirmed?version.config.batchBasis.unit:recorded?.valid?recorded.unit:setting?.unit||(units.length===1?units[0]:null);
     const value=resolve({version,plan:batch.processPlan,itemId:batch.item_id,unit,quantity,batchId:batch.id},data);
     if(!value)return null;
     let rows=applicable(batch.processPlan).map(process=>{const rate=value.rates[process.key],seconds=rate?totalAt(rate,quantity):null,requirement=version?.requirements.find(row=>row.id===process.id),output=requirement?quantities(version.config,requirement,quantity):{};return {...output,id:process.id,name:process.name,phase:process.phase,processKey:process.key,processScope:require('./standard-processes').processScope(batch.processPlan.profileVersionId,process,quantity),laborSeconds:seconds,personHours:seconds==null?null:seconds/3600,fixedLaborSeconds:rate?.fixedSeconds??null,variableLaborSeconds:rate?rate.secondsPerUnit*quantity:null,laborBasis:unit,laborQuantity:quantity,adaptiveMissing:!rate&&value.cleared.includes(process.key),rateProvenance:rate?provenance(rate,value):null,issues:seconds==null?['Missing usable labor estimate.',...value.issues]:value.issues};});
@@ -158,13 +164,13 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     const payload={referenceQuantity,fixedSeconds,secondsPerUnit:variableSeconds/referenceQuantity,source:'local_manual',cleared:body.clear===true,actor:'administrator',requestHash:hash(body)};
     return withTransaction(async tx=>{const previous=await getSql('SELECT payload FROM production_adaptive_estimate_events WHERE id=?',[body.requestId],tx);if(previous){if(JSON.parse(previous.payload).requestHash!==payload.requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[body.requestId,itemId,body.processKey,productionScope(unit,keys,version),batchId,clock().toISOString(),JSON.stringify(payload)],tx);return {id:body.requestId};});
   }
-  async function reviewBatch(id,requestedUnit){
+  async function reviewBatch(id,requestedUnit,suppliedContext){
     const model=await detail(id),batch=model.batch;
     if(!batch.processPlan||batch.historical||batch.duplicate||batch.missingCalendar||!batch.itemId)throw fail('Choose an operational standardized batch.');
     const profile=model.measurementProfile,explicitUnit=requestedUnit?basis({unit:requestedUnit,confirmed:true}).unit:null;
     const knownUnit=profile?.config?.batchBasis?.confirmed?profile.config.batchBasis.unit:batch.basis||model.output?.basis||null;
     const unit=knownUnit||explicitUnit;
-    const sessions=await sessionsFor(id),data=await context();
+    const sessions=await sessionsFor(id),data=suppliedContext||await context();
     const outputRows=(model.output?.history||[]),superseded=new Set(outputRows.map(row=>row.supersedes_id).filter(Boolean));
     const output=outputRows.filter(row=>!superseded.has(row.id)&&!row.batch_task_id&&!row.phase&&row.kind==='accepted');
     const outputQuantity=output.length?sum(output,row=>row.quantity):null;
@@ -200,11 +206,98 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
   async function estimateHistory(query){
     if(!PROCESSES.some(row=>row.key===query.processKey))throw fail('Choose a standardized process.');
     const batch=query.batchId?await findBatch(query.batchId):null,version=query.versionId?await findProfile(query.versionId):null;
-    const itemId=batch?.itemId??version?.item_id;if(!itemId)throw fail('Choose a product.');
+    const itemId=batch?.itemId??version?.item_id??Number(query.itemId);if(!Number.isSafeInteger(itemId)||itemId<1)throw fail('Choose a product.');
     const rows=await allSql('SELECT * FROM production_adaptive_estimate_events WHERE item_id=? AND process_key=? AND (batch_id=\'\' OR batch_id=?) ORDER BY recorded_at DESC,rowid DESC',[itemId,query.processKey,batch?.id||'']);
     return rows.map(row=>({id:row.id,recordedAt:row.recorded_at,batchOnly:Boolean(row.batch_id),scope:JSON.parse(row.scope),...JSON.parse(row.payload)}));
   }
-  function register(app){const route=(method,path,fn)=>app[method]('/admin/adaptive-labor'+path,async(req,res)=>{if(!requireAdmin(req,res))return;res.set('Cache-Control','no-store');try{res.json(await fn(req));}catch(error){if(!error.status)console.error('Adaptive labor:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Adaptive labor is temporarily unavailable.'});}});route('post','/estimate',req=>saveEstimate(req.body||{}));route('get','/estimate-history',req=>estimateHistory(req.query));route('get','/batches/:id',req=>reviewBatch(req.params.id,req.query.unit));route('post','/batches/:id/confirm',req=>confirm(req.params.id,req.body||{}));}
+  async function productConfiguration(itemId,tx,data){
+    if(!Number.isSafeInteger(itemId)||itemId<1)throw fail('Choose a production product.');
+    const product=await getSql('SELECT id,name FROM items WHERE id=?',[itemId],tx);
+    if(!product)throw fail('Production product not found.',404);
+    const today=new Intl.DateTimeFormat('en-CA',{timeZone:location==='NY'?'America/New_York':'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(clock());
+    const profile=await getSql(`SELECT id FROM production_profile_versions v WHERE item_id=? AND json_extract(config_json,'$.standardized')=1 AND
+      ((status='published' AND effective_date<=? AND NOT EXISTS(SELECT 1 FROM production_profile_events e WHERE e.version_id=v.id AND e.action='archive')) OR status='draft')
+      ORDER BY CASE WHEN status='published' THEN 0 ELSE 1 END,effective_date DESC,version DESC LIMIT 1`,[itemId,today],tx);
+    const selected=profile?await findProfile(profile.id,tx):null;
+    const version=selected?.config?.batchBasis?.confirmed&&selected.config.processConfirmed?selected:null;
+    const keys=version?version.requirements.filter(row=>row.disposition==='included').map(row=>row.processKey):PROCESSES.map(row=>row.key);
+    const plan={processes:PROCESSES.map(row=>({...row,applicable:keys.includes(row.key)}))};
+    const events=data?data.events.filter(row=>row.item_id===itemId&&!row.batch_id):(await allSql('SELECT * FROM production_adaptive_estimate_events WHERE item_id=? AND batch_id=\'\' ORDER BY recorded_at,rowid',[itemId],tx)).map(row=>({...row,...JSON.parse(row.payload)}));
+    const rawSetting=data?null:await getSql('SELECT * FROM production_adaptive_product_settings WHERE item_id=? ORDER BY recorded_at DESC,rowid DESC LIMIT 1',[itemId],tx);
+    const setting=data?data.settings.get(itemId):rawSetting?{id:rawSetting.id,...JSON.parse(rawSetting.payload)}:null;
+    const matchingKeys=keys.slice().sort().join();
+    const units=[...new Set([
+      ...events.filter(row=>!row.cleared&&JSON.parse(row.scope)[1].join()===matchingKeys).map(row=>JSON.parse(row.scope)[0]),
+      ...[...(data?.full?.values()||[])].filter(row=>row.itemId===itemId&&row.valid&&JSON.parse(row.scope)[1].join()===matchingKeys).map(row=>row.unit)
+    ])];
+    const confirmedUnit=version?.config.batchBasis.unit||null,unit=confirmedUnit||setting?.unit||(units.length===1?units[0]:null);
+    const scope=unit?productionScope(unit,keys,version):null;
+    const latest=events.filter(row=>row.scope===scope&&!row.cleared).at(-1);
+    const quantity=setting?.unit===unit?setting.quantity:version?.config.batchQuantity||latest?.referenceQuantity||null;
+    return {product,version,selected,keys,plan,unit,confirmedUnit,quantity,events,setting,token:hash([selected?.id,selected?.revision,setting?.id,events.map(row=>row.id)])};
+  }
+
+  async function productDashboard(itemId){
+    const data=await context(),config=await productConfiguration(itemId,undefined,data);
+    const {product,version,selected,plan,unit,quantity,confirmedUnit,token}=config;
+    const value=resolve({version,plan,itemId,unit,quantity:positive(quantity)?quantity:1},data);
+    const fallback=version&&planningProfile&&positive(quantity)?await planningProfile(version,quantity):null;
+    const rows=PROCESSES.map(process=>{
+      const applicable= config.keys.includes(process.key),manual=value?.manual[process.key]||null,rate=value?.rates[process.key];
+      let effective=rate?{fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit,source:rate.source,label:provenance(rate,value).label}:null;
+      if(applicable&&!value?.cleared.includes(process.key)&&fallback){
+        const req=fallback.requirements.find(row=>row.processKey===process.key),estimate=req?estimateRequirement(fallback.config,req,quantity):null;
+        if(positive(estimate?.laborSeconds))effective={fixedSeconds:estimate.fixedLaborSeconds,secondsPerUnit:estimate.variableLaborSeconds/quantity,source:estimate.rateProvenance?.source||'local_manual',label:estimate.rateProvenance?.label||'Manual'};
+      }
+      return {...process,applicable,manual:manual?{fixedSeconds:manual.fixedSeconds,secondsPerUnit:manual.secondsPerUnit,referenceQuantity:manual.referenceQuantity}:null,effective};
+    });
+    const [choices,sessions,receipts]=await Promise.all([batchChoices(),allSql(`SELECT batch_id,employee_id,status,review_status,active_ms FROM production_labor_effective_sessions WHERE item_id=?`,[itemId]),receiptHistory()]);
+    const linked=choices.filter(batch=>batch.item_id===itemId&&batch.processPlan&&!batch.legacyProductionHistory?.historical);
+    const withManual=new Set(receipts.filter(row=>row.laborEntries?.some(entry=>entry.seconds!=null)).map(row=>row.batchId));
+    const sessionsByBatch=new Map();for(const session of sessions){if(!sessionsByBatch.has(session.batch_id))sessionsByBatch.set(session.batch_id,[]);sessionsByBatch.get(session.batch_id).push(session);}
+    const recorded=rows=>sum(rows.filter(row=>row.status==='finished'&&row.review_status!=='pending'&&positive(row.active_ms)),row=>row.active_ms/1000);
+    const unlinked=sessionsByBatch.get(null)||[],candidates=[];
+    for(const batch of linked){
+      const records=sessionsByBatch.get(batch.id)||[],current=data.full.get(batch.id);
+      if(!records.length&&!withManual.has(batch.id)&&!current&&!unlinked.length)continue;
+      const entry={id:batch.id,date:batch.date,number:batch.number,company:batch.company,quantity:Number(batch.units),unit:unit||null,recordedSeconds:recorded(records),sessionCount:records.length,attributedSeconds:null,confirmed:Boolean(current?.valid),actualQuantity:current?.valid?current.quantity:null,warning:null};
+      if(current?.valid){entry.unit=current.unit;entry.recordedSeconds=current.seconds;entry.attributedSeconds=sum(Object.values(current.processSeconds||{}),x=>x);entry.confirmedAt=current.recordedAt;entry.additionalWork=Object.values(current.remaining||{}).some(hours=>hours>0);}
+      else if(records.length||withManual.has(batch.id)||current){
+        try{const review=await reviewBatch(batch.id,unit,data);entry.unit=review.unit;entry.warning=review.warning;entry.actualQuantity=review.outputQuantity;entry.eligible=positive(review.seconds)&&!review.warning;entry.recordedSeconds=review.seconds??entry.recordedSeconds;entry.attributedSeconds=sum(review.processes,row=>row.seconds);}
+        catch(error){entry.warning=error.status?error.message:'Labor evidence could not be retrieved.';}
+      }else entry.warning='Product-only labor must be associated with the correct batch.';
+      candidates.push(entry);
+    }
+    candidates.sort((a,b)=>Number(a.confirmed)-Number(b.confirmed)||b.date.localeCompare(a.date)||a.number-b.number);
+    const waiting=candidates.filter(row=>!row.confirmed&&(row.recordedSeconds>0||row.sessionCount>0||data.full.has(row.id)));
+    return {product,profile:selected?{id:selected.id,status:selected.status}:null,quantity,unit,unitLocked:Boolean(confirmedUnit),token,rows,issues:value?.issues||[],sample:value?.sample||null,
+      recordedSeconds:sum(candidates,row=>row.recordedSeconds),unlinkedSeconds:recorded(unlinked),waitingCount:waiting.length,eligibleCount:waiting.filter(row=>row.eligible).length,batches:candidates};
+  }
+
+  async function saveProduct(itemId,body){
+    if(!uuid(body.requestId)||!Number.isFinite(body.quantity)||body.quantity<=0||body.quantity>1e12||!Array.isArray(body.edits)||body.edits.length>6)throw fail('Enter a valid standard batch quantity and labor estimates.');
+    const unit=basis({unit:body.unit,confirmed:true}).unit;
+    if(!unit)throw fail('Choose the measurement unit.');
+    const requestHash=hash([itemId,body]);
+    return withTransaction(async tx=>{
+      const replay=await getSql('SELECT payload FROM production_adaptive_product_settings WHERE id=?',[body.requestId],tx);
+      if(replay){if(JSON.parse(replay.payload).requestHash!==requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}
+      const config=await productConfiguration(itemId,tx);
+      if(body.token!==config.token)throw fail('Product estimates or configuration changed. Refresh and review your edits.',409);
+      if(config.confirmedUnit&&config.confirmedUnit!==unit)throw fail('Use the confirmed product measurement unit.');
+      const seen=new Set(),scope=productionScope(unit,config.keys,config.version),now=clock().toISOString();
+      for(const edit of body.edits){
+        if(!edit||!config.keys.includes(edit.processKey)||seen.has(edit.processKey))throw fail('Choose distinct applicable processes.');seen.add(edit.processKey);
+        const fixedSeconds=Number(edit.fixedHours)*3600,variableSeconds=Number(edit.variableHours)*3600;
+        if(edit.clear!==true&&(!nonnegative(fixedSeconds)||!nonnegative(variableSeconds)||!positive(fixedSeconds+variableSeconds)||fixedSeconds+variableSeconds>360000000))throw fail('Enter positive manual hours or clear the estimate.');
+        const payload={referenceQuantity:body.quantity,fixedSeconds:edit.clear===true?0:fixedSeconds,secondsPerUnit:edit.clear===true?0:variableSeconds/body.quantity,source:'local_manual',cleared:edit.clear===true,actor:'administrator',requestHash};
+        await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[randomUUID(),itemId,edit.processKey,scope,'',now,JSON.stringify(payload)],tx);
+      }
+      await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[body.requestId,itemId,now,JSON.stringify({unit,quantity:body.quantity,requestHash})],tx);
+      return {id:body.requestId};
+    });
+  }
+  function register(app){const route=(method,path,fn)=>app[method]('/admin/adaptive-labor'+path,async(req,res)=>{if(!requireAdmin(req,res))return;res.set('Cache-Control','no-store');try{res.json(await fn(req));}catch(error){if(!error.status)console.error('Adaptive labor:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Adaptive labor is temporarily unavailable.'});}});route('post','/estimate',req=>saveEstimate(req.body||{}));route('get','/estimate-history',req=>estimateHistory(req.query));route('get','/products/:id',req=>productDashboard(Number(req.params.id)));route('post','/products/:id/estimates',req=>saveProduct(Number(req.params.id),req.body||{}));route('get','/batches/:id',req=>reviewBatch(req.params.id,req.query.unit));route('post','/batches/:id/confirm',req=>confirm(req.params.id,req.body||{}));}
   return {initialize,context,resolve,resolveVersion,batchEstimates,saveEstimate,reviewBatch,confirm,register};
 }
 module.exports={create,reconcile,scopeKey,totalAt,sessionFingerprint,validateSessions};

@@ -20,8 +20,8 @@ window.AdaptiveLabor=(()=>{
     const history=el('details');history.append(el('summary','Manual estimate versions'));box.append(history);
     history.addEventListener('toggle',async()=>{if(!history.open||history.dataset.loaded)return;try{const query=new URLSearchParams({processKey,...(batchId?{batchId}:{versionId})}),versions=await api('/estimate-history?'+query);for(const version of versions)history.append(el('p',new Date(version.recordedAt).toLocaleString()+' · '+(version.batchOnly?'Batch override':'Product estimate')+' · '+(version.cleared?'Cleared':hours(version.fixedSeconds)+' fixed + '+hours(version.secondsPerUnit*version.referenceQuantity)+' variable / '+version.referenceQuantity+' '+version.scope[0])));if(!versions.length)history.append(el('p','No separately saved planning estimate versions.'));history.dataset.loaded='true';}catch(error){message.textContent=error.message;}});
   }
-  function fullRecord(parent,batchId,reload){
-    const box=el('details'),title=el('summary','Confirm Full Batch Labor Record'),content=el('div'),message=el('p');message.setAttribute('role','status');box.className='adaptive-full-record';box.append(title,message,content);parent.append(box);
+  function fullRecord(parent,batchId,reload,options={}){
+    const box=el('details'),title=el('summary',options.heading||'Confirm Full Batch Labor Record'),content=el('div'),message=el('p');message.setAttribute('role','status');box.className='adaptive-full-record';box.append(title,message,content);parent.append(box);
     async function load(unit){message.textContent='Loading employee labor evidence…';try{
       const model=await api('/batches/'+batchId+(unit?'?'+new URLSearchParams({unit}):'')),current=model.current;content.replaceChildren();
       if(!model.unit){const choice=field(content,'Confirm production measurement unit','text','');choice.placeholder='piece, package, g, lb…';button(content,'Use measurement unit',()=>load(choice.value.trim()),message);}
@@ -33,15 +33,17 @@ window.AdaptiveLabor=(()=>{
       for(const session of model.sessions)evidence.append(el('p',`${session.employeeName||'Employee '+session.employeeId} · ${new Date(session.startedAt).toLocaleString()} · ${hours(session.seconds)} · ${session.status}`));content.append(evidence);
       const quantity=field(content,'Confirmed actual production quantity ('+(model.unit||'unit unconfirmed')+')','number',model.outputQuantity??current?.quantity??model.scheduledQuantity);
       const confirmScope=field(content,'I confirm this quantity and that all labor for the intended standardized production scope is recorded','checkbox',Boolean(current?.valid));
-      content.append(el('p','Only confirm an attributed process when its entire labor is independently verified. General batch labor is reconciled proportionally. Additional outstanding work excludes this measurement from the overall average until reconciled.'));
+      const advanced=el('details');advanced.append(el('summary','Optional process attribution / additional work'));
+      advanced.append(el('p','Verify a process only when its entire labor is recorded. Additional outstanding work excludes the batch from the overall average until reconciled.'));
       const chosen=[],remaining=[];
-      for(const process of model.processes){const row=el('div');row.className='capacity-grid';row.append(el('strong',process.name+' · '+(process.completed?'Completed':'Completion unconfirmed')));const check=field(row,'Verify complete measured labor for '+process.name+' ('+hours(process.seconds||null)+')','checkbox',current?.processSeconds?.[process.key]!=null);check.disabled=!(process.seconds>0);chosen.push([process.key,check]);if(!process.completed){const value=field(row,'Additional remaining person-hours for '+process.name,'number',current?.remaining?.[process.key]||'');remaining.push([process.key,value]);}content.append(row);}
+      for(const process of model.processes){const row=el('div');row.className='capacity-grid';row.append(el('strong',process.name+' · '+(process.completed?'Completed':'Completion unconfirmed')));const check=field(row,'Verify complete measured labor for '+process.name+' ('+hours(process.seconds||null)+')','checkbox',current?.processSeconds?.[process.key]!=null);check.disabled=!(process.seconds>0);chosen.push([process.key,check]);if(!process.completed){const value=field(row,'Additional remaining person-hours for '+process.name,'number',current?.remaining?.[process.key]||'');remaining.push([process.key,value]);}advanced.append(row);}
       let pending;
       async function submit(revoke=false){const body={token:model.token,unit:model.unit,confirmed:confirmScope.checked,quantity:Number(quantity.value),measuredProcesses:chosen.filter(([,control])=>control.checked&&!control.disabled).map(([key])=>key),remaining:Object.fromEntries(remaining.filter(([,control])=>control.value!=='').map(([key,control])=>[key,Number(control.value)])),revoke};if(!revoke&&!confirmScope.checked)throw Error('Confirm the actual quantity and complete labor scope.');const key=JSON.stringify(body);if(pending?.key!==key)pending={key,id:crypto.randomUUID()};await api('/batches/'+batchId+'/confirm',{...body,requestId:pending.id});message.textContent=revoke?'Full labor confirmation withdrawn.':'Full batch labor recorded. Checklist completion is unchanged.';await reload(batchId);}
       const save=button(content,'Confirm full batch labor',()=>submit(),message);save.disabled=Boolean(model.warning);if(current&&!current.revoked)button(content,'Withdraw full labor confirmation',()=>{if(confirm('Withdraw this labor confirmation while preserving its history?'))return submit(true);},message);
+      content.append(advanced);
       if(model.warning)message.textContent='Review the missing or conflicting evidence.';else message.textContent='';box.dataset.loaded='true';
     }catch(error){message.textContent=error.message;}}
-    box.addEventListener('toggle',()=>{if(box.open&&!box.dataset.loaded)load();});
+    box.addEventListener('toggle',()=>{if(box.open&&!box.dataset.loaded)load(options.unit);});if(options.open)box.open=true;
   }
   return {editor,fullRecord};
 })();

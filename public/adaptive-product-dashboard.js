@@ -1,0 +1,96 @@
+window.AdaptiveProductDashboard=(()=>{
+  const root='/admin/adaptive-labor',el=(tag,text,className)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(className)node.className=className;return node;};
+  const num=value=>value==null?'—':Number(value).toLocaleString(undefined,{maximumFractionDigits:3});
+  const hours=seconds=>seconds==null?'—':num(seconds/3600)+' h';
+  const amount=(rate,quantity)=>rate&&quantity>0?rate.fixedSeconds+rate.secondsPerUnit*quantity:null;
+  const positive=value=>Number.isFinite(value)&&value>0;
+  async function api(path,body){const r=await adminFetch(root+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});const value=await r.json().catch(()=>null);if(!r.ok||!value)throw Error(value?.message||'Product labor estimates are unavailable.');return value;}
+  function control(type,label,value){const input=el('input');input.type=type;input.setAttribute('aria-label',label);input.value=value??'';if(type==='number'){input.min='0';input.step='any';input.inputMode='decimal';}return input;}
+  function label(parent,text,input){const wrap=el('label',text);wrap.append(input);parent.append(wrap);return input;}
+  function button(text,handler){const b=el('button',text);b.type='button';b.onclick=handler;return b;}
+  function badge(text,kind){const b=el('span',text,'labor-dashboard-badge');b.dataset.status=kind;return b;}
+  function mount(host,{itemId,units,onSaved=async()=>{}}){
+    let model,reference,unit,saveButton,feedback,queue,queueBody,metrics,fields=new Map(),drafts=new Map(),pending,token,activeReview,loading=false;
+    const dirty=()=>Boolean(model&&(drafts.size||Number(reference?.value||0)!==Number(model.quantity||0)||(unit?.value||'')!==(model.unit||'')));
+    const endpoint='/products/'+itemId;
+    function currentQuantity(){return Number(reference.value);}
+    function sameUnit(){return unit.value===(model.unit||'');}
+    function draftValue(row){const edit=drafts.get(row.key);if(!edit||edit.clear)return edit||null;return {...edit,variableHours:edit.variableHours*currentQuantity()/edit.referenceQuantity};}
+    function refreshDisplay(){
+      if(!model)return;
+      const q=currentQuantity(),valid=positive(q)&&Boolean(unit.value),compatible=sameUnit();
+      let known=0,knownCount=0,baseline=0,baselineCount=0,applicable=0;
+      for(const row of model.rows){
+        const view=fields.get(row.key),edit=draftValue(row);if(!view)continue;
+        view.manual.disabled=view.fixed.disabled=view.variable.disabled=!row.applicable||!valid;
+        view.manual.placeholder=valid?'Missing':'Set quantity and unit';
+        if(row.applicable)applicable++;
+        const original=compatible&&valid?amount(row.manual,q):null,active=compatible&&valid?amount(row.effective,q):null;
+        if(row.applicable&&active!=null){known+=active;knownCount++;}
+        if(row.applicable&&original!=null){baseline+=original;baselineCount++;}
+        const assign=(input,value)=>{if(document.activeElement!==input)input.value=value;};
+        if(!edit){assign(view.manual,original==null?'':String(Number((original/3600).toFixed(6))));assign(view.fixed,original==null?'':String(Number((row.manual.fixedSeconds/3600).toFixed(6))));assign(view.variable,original==null?'':String(Number((row.manual.secondsPerUnit*q/3600).toFixed(6))));}
+        else if(edit.clear){assign(view.manual,'');assign(view.fixed,'');assign(view.variable,'');}
+        else{assign(view.manual,String(Number((edit.fixedHours+edit.variableHours).toFixed(6))));assign(view.fixed,String(Number(edit.fixedHours.toFixed(6))));assign(view.variable,String(Number(edit.variableHours.toFixed(6))));}
+        view.effective.textContent=row.applicable?hours(active):'—';view.seconds.textContent=row.applicable&&active!=null&&valid?num(active/q):'—';
+        const source=row.effective?.source;
+        view.source.replaceChildren(badge(!row.applicable?'Not applicable':active==null?'Missing':source==='local_reconciled'?'Reconciled':source==='local_completed_batch'?'Measured':row.effective.label||'Manual',!row.applicable?'na':active==null?'missing':source==='local_reconciled'?'reconciled':source==='local_completed_batch'?'measured':'manual'));
+        const delta=active!=null&&original!=null?active-original:null;
+        view.change.replaceChildren(edit?badge('Unsaved','pending'):!row.applicable?el('span','—'):active==null?badge('Estimate needed','missing'):delta!=null&&Math.abs(delta)>1?badge((delta>0?'+':'−')+hours(Math.abs(delta)),delta>0?'increase':'decrease'):badge('Ready','ready'));
+      }
+      const complete=applicable>0&&knownCount===applicable,total=complete?known:null;
+      const change=complete&&baselineCount===applicable&&model.sample&&compatible?known-baseline:null;
+      const definitions=[['Estimated batch labor',knownCount?hours(known):'—',complete?'Complete estimate':knownCount?'Known subtotal · estimates missing':'Estimates missing',complete?'ready':'pending'],['Estimated seconds / '+(unit.value||'unit'),total!=null&&valid?num(total/q):'—',complete?'At standard batch quantity':'Complete estimate required','neutral'],['Recorded production labor',hours(model.recordedSeconds+model.unlinkedSeconds),model.unlinkedSeconds?hours(model.unlinkedSeconds)+' unassigned':'Recorded batch labor','neutral'],['Measured overall average',model.sample&&compatible?num(model.sample.secondsPerUnit)+' sec':'—',model.sample&&compatible?model.sample.batchCount+' verified batches · '+num(model.sample.quantity)+' '+model.unit:'Awaiting verified labor','measured'],['Labor awaiting confirmation',String(model.waitingCount),model.eligibleCount+' ready to confirm',model.waitingCount?'pending':'neutral'],['Labor adjustment',change==null?'—':(change>1?'+':change< -1?'−':'')+hours(Math.abs(change)),change==null?'Awaiting complete estimates':Math.abs(change)>1?num(Math.abs(change)/baseline*100)+'% '+(change>0?'increase':'decrease'):'No adjustment',change>1?'increase':change< -1?'decrease':'neutral']];
+      metrics.replaceChildren(...definitions.map(([name,value,sub,status],index)=>{const card=el(index===4?'button':'div',null,'labor-dashboard-metric');if(index===4){card.type='button';card.onclick=()=>{queue.open=true;queue.scrollIntoView({block:'nearest'});};}card.dataset.status=status;card.append(el('span',name,'labor-metric-label'),el('strong',value),el('small',sub));return card;}));
+      saveButton.disabled=!dirty()||!valid||loading||[...fields.values()].some(row=>![row.manual,row.fixed,row.variable].every(input=>input.checkValidity()));
+    }
+    function recordEdit(row,kind){
+      const entry=fields.get(row.key),q=currentQuantity();if(!positive(q))return;
+      if(kind==='manual'){
+        if(entry.manual.value===''){drafts.set(row.key,{clear:true});entry.fixed.value='';entry.variable.value='';}
+        else{const total=entry.manual.valueAsNumber;if(!positive(total)){entry.manual.setCustomValidity('Enter positive hours or leave blank.');saveButton.disabled=true;return;}entry.manual.setCustomValidity('');const edited=draftValue(row),original=sameUnit()?row.manual:null,base=amount(original,q),ratio=edited&&!edited.clear&&edited.fixedHours+edited.variableHours>0?edited.fixedHours/(edited.fixedHours+edited.variableHours):positive(base)?original.fixedSeconds/base:0;drafts.set(row.key,{fixedHours:total*ratio,variableHours:total*(1-ratio),referenceQuantity:q});}
+      }else{const fixed=entry.fixed.value===''?0:entry.fixed.valueAsNumber,variable=entry.variable.value===''?0:entry.variable.valueAsNumber;if(!Number.isFinite(fixed)||!Number.isFinite(variable)||fixed<0||variable<0){feedback.textContent='Enter valid nonnegative labor hours.';saveButton.disabled=true;return;}entry.manual.setCustomValidity('');if(fixed+variable===0)drafts.set(row.key,{clear:true});else drafts.set(row.key,{fixedHours:fixed,variableHours:variable,referenceQuantity:q});}
+      refreshDisplay();
+    }
+    async function save(){
+      if(loading||!dirty())return;const quantity=currentQuantity();if(!positive(quantity)||!unit.value){feedback.textContent='Enter the standard batch quantity and measurement unit.';return;}
+      if([...fields.values()].some(row=>!row.manual.checkValidity())){feedback.textContent='Enter positive manual hours or leave blank.';return;}
+      const edits=[...drafts].map(([processKey,edit])=>({processKey,...(edit.clear?{clear:true}:{fixedHours:edit.fixedHours,variableHours:edit.variableHours*quantity/edit.referenceQuantity})}));const body={quantity,unit:unit.value,token,edits};const key=JSON.stringify(body);if(pending?.key!==key)pending={key,id:crypto.randomUUID()};
+      loading=true;saveButton.disabled=true;feedback.textContent='Saving…';try{await api(endpoint+'/estimates',{...body,requestId:pending.id});pending=null;drafts.clear();await load();feedback.textContent='Estimates saved.';await onSaved();}catch(error){feedback.textContent=error.message;}finally{loading=false;refreshDisplay();}
+    }
+    function showReview(batch,container){
+      if(activeReview&&activeReview!==container){activeReview.replaceChildren();activeReview.parentElement.hidden=true;}activeReview=container;container.parentElement.hidden=false;container.replaceChildren();
+      const heading=el('div',null,'labor-review-heading');heading.append(el('strong','Batch '+batch.number+' · '+batch.date),button('Close review',()=>{container.replaceChildren();container.parentElement.hidden=true;activeReview=null;}));container.append(heading);
+      const reload=async()=>{await load(true);await onSaved();};
+      window.AdaptiveLabor.fullRecord(container,batch.id,reload,{open:true,unit:batch.unit||model.unit,heading:'Confirm batch labor'});
+      if(typeof appendLaborAllocation==='function')appendLaborAllocation(container,batch.id,reload);
+    }
+    function renderBatchQueue(){
+      queue=el('details',null,'labor-dashboard-queue');queue.open=model.waitingCount>0||model.unlinkedSeconds>0;queue.append(el('summary','Review and Confirm Batch Labor'+(model.waitingCount?' · '+model.waitingCount+' awaiting confirmation':'')));queueBody=el('div');queue.append(queueBody);
+      if(model.unlinkedSeconds>0)queueBody.append(el('p',hours(model.unlinkedSeconds)+' product-only labor requires batch association. Review the correct batch using Allocate Labor.','labor-review-notice'));
+      const table=el('table',null,'labor-queue-table'),head=table.createTHead().insertRow();for(const name of ['Batch / date','Quantity','Recorded labor','Coverage','Status',''])head.append(el('th',name));const body=table.createTBody();
+      for(const batch of model.batches){const row=body.insertRow();const values=[`#${batch.number} · ${batch.date}`,num(batch.actualQuantity??batch.quantity)+' '+(batch.unit||model.unit||'')+(batch.actualQuantity!=null?' actual':' planned'),hours(batch.recordedSeconds),batch.attributedSeconds==null?batch.sessionCount+' sessions':hours(batch.attributedSeconds)+' attributed · '+hours(Math.max(0,batch.recordedSeconds-batch.attributedSeconds))+' general'];for(const value of values)row.insertCell().textContent=value;const status=row.insertCell();status.append(badge(batch.confirmed?batch.additionalWork?'Additional work':'Confirmed':batch.eligible?'Ready to confirm':'Review required',batch.confirmed?'ready':batch.eligible?'pending':'missing'));if(batch.warning){const note=el('small',batch.warning);status.append(note);}
+        const actions=row.insertCell(),detailRow=body.insertRow(),review=detailRow.insertCell();detailRow.hidden=true;review.colSpan=6;review.className='labor-inline-review';actions.append(button(batch.confirmed?'View':'Review and Confirm',()=>showReview(batch,review)));}
+      if(model.batches.length)queueBody.append(table);else queueBody.append(el('p','No standardized batch labor is recorded for this product.'));
+    }
+    function render(preserve=false){
+      const oldQty=reference?.value,oldUnit=unit?.value,oldToken=token;fields=new Map();host.replaceChildren();host.className='labor-product-dashboard';
+      if(!preserve){drafts.clear();token=model.token;}else if(!drafts.size)token=model.token;else token=oldToken;
+      const title=el('div',null,'labor-dashboard-heading');title.append(el('h2',model.product.name),el('small',model.profile?.status==='published'?'Standardized production':'Provisional planning'));host.append(title);
+      const setup=el('div',null,'labor-dashboard-toolbar');reference=label(setup,'Standard batch quantity',control('number','Standard batch quantity',preserve?oldQty:model.quantity));reference.min='0.000001';unit=el('select');unit.setAttribute('aria-label','Measurement unit');unit.add(new Option('Choose unit',''));for(const value of new Set([...units,...(model.unit?[model.unit]:[])]))unit.add(new Option(value,value));unit.value=preserve?oldUnit||'':model.unit||'';unit.disabled=model.unitLocked;label(setup,'Measurement unit',unit);saveButton=button('Save estimates',save);saveButton.className='labor-save-estimates';setup.append(saveButton);host.append(setup);
+      feedback=el('p',null,'labor-dashboard-feedback');feedback.setAttribute('role','status');host.append(feedback);
+      metrics=el('div',null,'labor-dashboard-metrics');host.append(metrics);
+      const table=el('table',null,'labor-process-table'),head=table.createTHead().insertRow();for(const name of ['Process','Manual person-hours','Effective person-hours','Seconds / unit','Source','Status'])head.append(el('th',name));const body=table.createTBody();
+      for(const process of model.rows){const row=body.insertRow();row.dataset.processKey=process.key;row.insertCell().append(el('strong',process.name));const editor=row.insertCell(),manual=control('number',process.name+' manual person-hours');manual.disabled=!process.applicable;manual.placeholder='Missing';editor.append(manual);const expanded=el('details',null,'labor-estimate-advanced');expanded.append(el('summary','Fixed / variable'));const advanced=el('div');const fixed=label(advanced,'Fixed hours',control('number',process.name+' fixed hours')),variable=label(advanced,'Variable hours at standard quantity',control('number',process.name+' variable hours'));expanded.append(advanced);editor.append(expanded);expanded.hidden=!process.applicable;const versions=el('details');versions.append(el('summary','Estimate versions'));expanded.append(versions);versions.addEventListener('toggle',async()=>{if(!versions.open||versions.dataset.loaded)return;try{const history=await api('/estimate-history?'+new URLSearchParams({itemId,processKey:process.key}));for(const v of history.filter(row=>!row.batchOnly))versions.append(el('p',new Date(v.recordedAt).toLocaleDateString()+' · '+(v.cleared?'Cleared':hours(v.fixedSeconds)+' fixed + '+hours(v.secondsPerUnit*v.referenceQuantity)+' variable / '+num(v.referenceQuantity)+' '+v.scope[0])));versions.dataset.loaded='true';if(!history.length)versions.append(el('p','No separately saved versions.'));}catch(error){feedback.textContent=error.message;}});
+        const effective=row.insertCell(),seconds=row.insertCell(),source=row.insertCell(),change=row.insertCell();effective.className='labor-effective';seconds.className='labor-number';fields.set(process.key,{manual,fixed,variable,effective,seconds,source,change});for(const [index,cell] of [...row.cells].entries())cell.dataset.label=head.cells[index].textContent;
+        manual.oninput=()=>{manual.setCustomValidity('');recordEdit(process,'manual');};fixed.oninput=variable.oninput=()=>recordEdit(process,'advanced');}
+      host.append(table);if(model.issues.length){const details=el('details',null,'labor-dashboard-issues');details.append(el('summary','Calculation review · '+model.issues.length));for(const issue of model.issues)details.append(el('p',issue));host.append(details);}
+      renderBatchQueue();host.append(queue);reference.oninput=()=>refreshDisplay();unit.onchange=()=>{if(drafts.size&&!confirm('Change measurement unit and discard unsaved estimate edits?')){unit.value=model.unit||'';return;}drafts.clear();refreshDisplay();};refreshDisplay();
+    }
+    async function load(preserve=false){
+      if(!host.isConnected)return;try{const data=await api(endpoint);if(!host.isConnected)return;const retain=preserve&&dirty();model=data;render(retain);}catch(error){if(feedback)feedback.textContent=error.message;else host.textContent=error.message;}
+    }
+    host.textContent='Loading product labor…';load();return {dirty,reload:load};
+  }
+  return {mount};
+})();

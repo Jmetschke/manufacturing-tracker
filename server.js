@@ -1976,6 +1976,8 @@ const productionReadiness = require("./server/production-readiness")({
 const adaptiveLabor=require('./server/adaptive-production-labor').create({allSql,getSql,runSql,withTransaction,
   calendarRows:()=>getAllScheduleRows(calendarDb),parseCalendar:parseSchedulePayloadForCleanup,
   findProfile:(id,tx)=>productionRequirements.find(id,tx),findBatch:id=>outstandingProduction.findBatch(id),detail:id=>outstandingProduction.details(id,{skipPreview:true}),
+  batchChoices:async()=>(await productionLabor.choices(undefined,undefined,{includeCompleted:true,strictProduct:true})).batches,
+  planningProfile:(version,quantity)=>productionRequirements.planningProfile(version,quantity),
   receiptHistory:id=>checklistConfirmations.history(id),requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
 adaptiveLabor.register(app);
 const planningRates = require('./server/production-planning-rates').createPlanningRates({
