@@ -106,7 +106,7 @@ function validateSessions(sessions,batch){
   }
   return seconds;
 }
-function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,findProfile,findBatch,detail,requireAdmin,location,receiptHistory=async()=>[],batchChoices=async()=>[],planningProfile,clock=()=>new Date()}){
+function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,findProfile,findBatch,detail,requireAdmin,location,receiptHistory=async()=>[],batchChoices=async()=>[],planningProfile,history,clock=()=>new Date()}){
   async function initialize(){
     await runSql(`CREATE TABLE IF NOT EXISTS production_adaptive_estimate_events(id TEXT PRIMARY KEY,item_id INTEGER NOT NULL,process_key TEXT NOT NULL,scope TEXT NOT NULL,batch_id TEXT NOT NULL,recorded_at TEXT NOT NULL,payload TEXT NOT NULL)`);
     await runSql(`CREATE INDEX IF NOT EXISTS production_adaptive_estimate_scope ON production_adaptive_estimate_events(item_id,scope,batch_id,process_key,recorded_at)`);
@@ -162,6 +162,23 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     return {...version,requirements:version.requirements.map(req=>{const rate=value.rates[req.processKey];if(req.rateProvenance?.source==='accepted_remote_replacement'&&rate?.source==='local_manual')return req;return rate?{...req,adaptiveRate:rate,rateProvenance:provenance(rate,value)}:value.cleared.includes(req.processKey)?{...req,approval:null,rateProvenance:null}:req;}),adaptiveIssues:value.issues,adaptiveSummary:value.sample};
   }
   function provenance(rate,value){return {source:rate.source||'local_manual',origin:location,label:rate.source==='local_reconciled'?'Reconciled':rate.source==='local_completed_batch'?'Measured':rate.manualRevision?'Manual Revision':'Manual Entry',value:totalAt(rate,value.quantity),sample:rate.sample||null,original:rate.original||null,referenceQuantity:rate.referenceQuantity,fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit,baseline:rate.source==='local_manual'?rate:rate.original||null,evidenceRevision:rate.originalSource==='profile'&&rate.source==='local_manual'?null:hash([rate.id||rate.revision,rate.sample,rate.fixedSeconds,rate.secondsPerUnit]),issues:value.issues};}
+  async function historyState(itemId,data,tx,reference={}){
+    const config=await productConfiguration(itemId,tx,data),version=reference.version||config.version,plan=reference.plan||config.plan;
+    const unit=reference.unit||config.unit,quantity=reference.quantity||config.quantity;
+    const value=resolve({version,plan,itemId,unit,quantity,batchId:reference.batchId},data),keys=value?.keys||config.keys;
+    const original={};for(const req of version?.requirements||[]){const rate=manualProfile(version,req);if(rate)original[req.processKey]=rate;}
+    for(const event of data.events)if(event.item_id===itemId&&event.scope===value?.scope&&!event.batch_id&&!event.cleared&&!original[event.process_key])original[event.process_key]=event;
+    const originalTotal=sum(keys,key=>original[key]&&positive(quantity)?totalAt(original[key],quantity):0),allocationTotal=sum(keys,key=>value?.manual[key]?totalAt(value.manual[key],quantity):0);
+    const rows=PROCESSES.filter(row=>keys.includes(row.key)).map(row=>{const rate=value?.rates[row.key],manual=value?.manual[row.key];return {key:row.key,name:row.name,seconds:rate?totalAt(rate,quantity):null,source:rate?provenance(rate,value).label:'Missing',fixedSeconds:rate?.fixedSeconds??null,secondsPerUnit:rate?.secondsPerUnit??null,original:original[row.key]?totalAt(original[row.key],quantity):null,originalProportion:original[row.key]&&originalTotal>0?totalAt(original[row.key],quantity)/originalTotal:null,allocationProportion:manual&&allocationTotal>0?totalAt(manual,quantity)/allocationTotal:null};});
+    const latest=[...data.full.values()].filter(row=>row.valid&&row.itemId===itemId&&row.scope===value?.scope).sort((a,b)=>b.recordedAt.localeCompare(a.recordedAt))[0];
+    return {product:config.product.name,unit,quantity,scope:value?.scope||null,profileId:version?.id||null,rows,sample:value?.sample||null,latestBatch:latest?{batchId:latest.batchId,quantity:latest.quantity,seconds:latest.seconds,unit:latest.unit,recordedAt:latest.recordedAt}:null,issues:value?.issues||[]};
+  }
+  async function recordChange(tx,{id,itemId,batchId,kind,reason,before,reference,evidence,recordedAt}){
+    if(!history)return;
+    const after=await context(tx),state=await historyState(itemId,after,tx,reference),prior=await historyState(itemId,before,tx,{...reference,unit:state.unit,quantity:state.quantity});
+    await history().record({id,itemId,product:state.product,batchId,kind,reason,before:prior,after:state,evidence,recordedAt,previousContext:before,updatedContext:after},tx);
+  }
+  async function finishChange(id,result){if(history)void history().captureImpact(id);return result;}
   async function batchEstimates(batch,data,saved=null){
     if(!batch.processPlan||!batch.item_id)return null;
     const version=batch.processPlan.profileVersionId?await findProfile(batch.processPlan.profileVersionId).catch(()=>null):null;
@@ -191,7 +208,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     const referenceQuantity=Number(body.referenceQuantity),fixedSeconds=Number(body.fixedHours)*3600,variableSeconds=Number(body.variableHours)*3600;
     if(!body.clear&&(!positive(referenceQuantity)||!nonnegative(fixedSeconds)||!nonnegative(variableSeconds)||!positive(fixedSeconds+variableSeconds)||referenceQuantity>1e12||fixedSeconds+variableSeconds>360000000))throw fail('Enter a positive reference quantity and manual labor hours.');
     const payload={referenceQuantity,fixedSeconds,secondsPerUnit:variableSeconds/referenceQuantity,source:'local_manual',cleared:body.clear===true,actor:'administrator',requestHash:hash(body)};
-    return withTransaction(async tx=>{const previous=await getSql('SELECT payload FROM production_adaptive_estimate_events WHERE id=?',[body.requestId],tx);if(previous){if(JSON.parse(previous.payload).requestHash!==payload.requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[body.requestId,itemId,body.processKey,productionScope(unit,keys,version),batchId,clock().toISOString(),JSON.stringify(payload)],tx);return {id:body.requestId};});
+    const result=await withTransaction(async tx=>{const previous=await getSql('SELECT payload FROM production_adaptive_estimate_events WHERE id=?',[body.requestId],tx);if(previous){if(JSON.parse(previous.payload).requestHash!==payload.requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}const before=history?await context(tx):null,now=clock().toISOString();await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[body.requestId,itemId,body.processKey,productionScope(unit,keys,version),batchId,now,JSON.stringify(payload)],tx);await recordChange(tx,{id:body.requestId,itemId,batchId:batchId||null,kind:'manual_estimate',reason:batchId?'Batch-specific planning estimate':'Administrator planning estimate',before,reference:{unit,quantity:positive(referenceQuantity)?referenceQuantity:undefined,...(batchId?{batchId,version,plan}:{})},evidence:{processKey:body.processKey,cleared:body.clear===true},recordedAt:now});return {id:body.requestId};});return finishChange(body.requestId,result);
   }
   async function reviewBatch(id,requestedUnit,suppliedContext){
     const model=await detail(id),batch=model.batch;
@@ -230,7 +247,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     if(sum(Object.values(processSeconds),x=>x)>review.seconds+1e-6)throw fail('Selected task labor exceeds the verified batch total.');
     const remaining=body.revoke===true?{}:body.remaining||{};if(Object.keys(remaining).some(key=>!review.processes.some(row=>row.key===key&&(!row.completed||remaining[key]===0))||!nonnegative(remaining[key])||remaining[key]>100000))throw fail('Enter valid additional remaining person-hours for unfinished work.');
     const value={requestHash:hash(body),revoked:body.revoke===true,profileVersionId:review.profileVersionId,unit:review.unit,scope:review.scope,scheduledQuantity:review.scheduledQuantity,quantity:Number(body.quantity),seconds:review.seconds,sessionFingerprint:review.sessionFingerprint,attributionFingerprint:review.attributionFingerprint,processSeconds,remaining,actor:'administrator',sessions:review.sessions};
-    return withTransaction(async tx=>{const existing=await getSql('SELECT payload FROM production_full_labor_events WHERE id=?',[body.requestId],tx);if(existing){if(JSON.parse(existing.payload).requestHash!==value.requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}if(sessionFingerprint(await sessionsFor(id,tx))!==review.sessionFingerprint||await attributionFingerprint(id,tx)!==review.attributionFingerprint)throw fail('Labor changed before confirmation. Reload.',409);const last=await getSql('SELECT id FROM production_full_labor_events WHERE batch_id=? ORDER BY recorded_at DESC,rowid DESC LIMIT 1',[id],tx);if((last?.id??null)!==(review.current?.id??null))throw fail('Full labor review changed. Reload.',409);await runSql('INSERT INTO production_full_labor_events VALUES (?,?,?,?,?)',[body.requestId,id,review.itemId,clock().toISOString(),JSON.stringify(value)],tx);return {id:body.requestId};});
+    const result=await withTransaction(async tx=>{const existing=await getSql('SELECT payload FROM production_full_labor_events WHERE id=?',[body.requestId],tx);if(existing){if(JSON.parse(existing.payload).requestHash!==value.requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}if(sessionFingerprint(await sessionsFor(id,tx))!==review.sessionFingerprint||await attributionFingerprint(id,tx)!==review.attributionFingerprint)throw fail('Labor changed before confirmation. Reload.',409);const last=await getSql('SELECT id FROM production_full_labor_events WHERE batch_id=? ORDER BY recorded_at DESC,rowid DESC LIMIT 1',[id],tx);if((last?.id??null)!==(review.current?.id??null))throw fail('Full labor review changed. Reload.',409);const before=history?await context(tx):null,now=clock().toISOString();await runSql('INSERT INTO production_full_labor_events VALUES (?,?,?,?,?)',[body.requestId,id,review.itemId,now,JSON.stringify(value)],tx);await recordChange(tx,{id:body.requestId,itemId:review.itemId,kind:'overall_measurement',reason:body.revoke===true?'Full batch labor confirmation withdrawn':selected.length?'Verified batch labor with directly measured process evidence':'Verified full batch labor',before,reference:{},evidence:{batchId:id,reviewId:body.requestId,quantity:value.quantity,unit:value.unit,seconds:value.seconds,processSeconds,remaining,revoked:value.revoked},recordedAt:now});return {id:body.requestId};});return finishChange(body.requestId,result);
   }
   async function estimateHistory(query){
     if(!PROCESSES.some(row=>row.key===query.processKey))throw fail('Choose a standardized process.');
@@ -271,6 +288,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     const {product,version,selected,plan,unit,quantity,confirmedUnit,token}=config;
     const value=resolve({version,plan,itemId,unit,quantity:positive(quantity)?quantity:1},data);
     const fallback=version&&planningProfile&&positive(quantity)?await planningProfile(version,quantity):null;
+    const allocationTotal=value&&positive(quantity)?sum(value.keys,key=>value.manual[key]?totalAt(value.manual[key],quantity):0):0;
     const rows=PROCESSES.map(process=>{
       const applicable= config.keys.includes(process.key),manual=value?.manual[process.key]||null,rate=value?.rates[process.key];
       let effective=rate?{fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit,source:rate.source,label:provenance(rate,value).label}:null;
@@ -278,7 +296,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
         const req=fallback.requirements.find(row=>row.processKey===process.key),estimate=req?estimateRequirement(fallback.config,req,quantity):null;
         if(positive(estimate?.laborSeconds))effective={fixedSeconds:estimate.fixedLaborSeconds,secondsPerUnit:estimate.variableLaborSeconds/quantity,source:estimate.rateProvenance?.source||'local_manual',label:estimate.rateProvenance?.label||'Manual'};
       }
-      return {...process,applicable,manual:manual?{fixedSeconds:manual.fixedSeconds,secondsPerUnit:manual.secondsPerUnit,referenceQuantity:manual.referenceQuantity}:null,effective};
+      return {...process,applicable,manual:manual?{fixedSeconds:manual.fixedSeconds,secondsPerUnit:manual.secondsPerUnit,referenceQuantity:manual.referenceQuantity}:null,effective,allocationProportion:manual&&allocationTotal>0?totalAt(manual,quantity)/allocationTotal:null};
     });
     const [choices,sessions,receipts]=await Promise.all([batchChoices(),allSql(`SELECT batch_id,employee_id,status,review_status,active_ms FROM production_labor_effective_sessions WHERE item_id=?`,[itemId]),receiptHistory()]);
     const linked=choices.filter(batch=>batch.item_id===itemId&&batch.processPlan&&!batch.legacyProductionHistory?.historical);
@@ -310,10 +328,10 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     const unit=basis({unit:body.unit,confirmed:true}).unit;
     if(!unit)throw fail('Choose the measurement unit.');
     const requestHash=hash([itemId,body]);
-    return withTransaction(async tx=>{
+    const result=await withTransaction(async tx=>{
       const replay=await getSql('SELECT payload FROM production_adaptive_product_settings WHERE id=?',[body.requestId],tx);
       if(replay){if(JSON.parse(replay.payload).requestHash!==requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}
-      const data=body.allocation===true?await context(tx):null;
+      const data=body.allocation===true||history?await context(tx):null;
       const config=await productConfiguration(itemId,tx,data);
       if(body.token!==config.token)throw fail('Product estimates or configuration changed. Refresh and review your edits.',409);
       if(config.confirmedUnit&&config.confirmedUnit!==unit)throw fail('Use the confirmed product measurement unit.');
@@ -338,10 +356,47 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
         await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[randomUUID(),itemId,edit.processKey,scope,'',now,JSON.stringify(payload)],tx);
       }
       await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[body.requestId,itemId,now,JSON.stringify({unit,quantity:body.quantity,requestHash,...(allocation?{allocation}: {})})],tx);
+      await recordChange(tx,{id:body.requestId,itemId,kind:allocation?'manual_allocation':'manual_estimate',reason:allocation?'Administrator revised the process labor distribution':'Administrator planning estimate',before:data,reference:{unit,quantity:body.quantity},evidence:allocation,recordedAt:now});
       return {id:body.requestId};
-    });
+    });return finishChange(body.requestId,result);
+  }
+  let observing=null,seeded=false;
+  async function observeHistory(){
+    if(!history)return;
+    if(observing)return observing;
+    observing=(async()=>{
+      const ledger=history(),data=await context(),settings=await ledger.settings(),existing=await ledger.list(),ids=new Set(existing.map(row=>row.id));
+      const items=new Set([...data.events.map(row=>row.item_id),...data.fullHistory.map(row=>row.itemId)]);
+      if(!seeded&&!settings.bootstrap_done){
+        for(const itemId of items){
+          const timeline=[...data.events.filter(row=>row.item_id===itemId&&row.recorded_at<settings.bootstrap_at).map(event=>({event,time:event.recorded_at,group:event.requestHash||event.id})),...data.fullHistory.filter(row=>row.itemId===itemId&&row.recordedAt<settings.bootstrap_at).map(record=>({record,time:record.recordedAt,group:record.id}))].sort((a,b)=>a.time.localeCompare(b.time));
+          const replay={events:[],full:new Map(),fullHistory:[],settings:data.settings};
+          for(let index=0;index<timeline.length;){const action=timeline[index],group=[];do{group.push(timeline[index++]);}while(index<timeline.length&&timeline[index].group===action.group);
+            const last=group.at(-1),revision=last.event?.allocation,record=last.record,event=last.event,scope=record?.scope||event?.scope,quantity=revision?.quantity||event?.referenceQuantity||record?.scheduledQuantity;
+            const reference={unit:scope?JSON.parse(scope)[0]:undefined,quantity:positive(quantity)?quantity:undefined,...(event?.batch_id?{batchId:event.batch_id}:{})};
+            const before=await historyState(itemId,replay,undefined,reference);
+            for(const entry of group){if(entry.event)replay.events.push(entry.event);else{replay.full.set(entry.record.batchId,{...entry.record,valid:!entry.record.revoked});replay.fullHistory.push(entry.record);}}
+            const after=await historyState(itemId,replay,undefined,reference);if(after.scope!==scope)continue;
+            const id='prior-'+hash([itemId,action.group]);if(ids.has(id))continue;
+            await ledger.record({id,itemId,product:after.product,batchId:event?.batch_id||null,kind:record?'overall_measurement':revision?'manual_allocation':'manual_estimate',reason:'Reconstructed from preserved Phase 2 evidence',before,after,recordedAt:action.time,historical:true,evidence:record?{batchId:record.batchId,reviewId:record.id,quantity:record.quantity,seconds:record.seconds,unit:record.unit,processSeconds:record.processSeconds,revoked:record.revoked}:revision||null});
+          }
+        }
+        await ledger.markSeeded();seeded=true;
+      }
+      const latest=await ledger.list();
+      for(const itemId of items){const previous=latest.find(row=>row.itemId===itemId&&!row.batchId);if(!previous)continue;
+        const state=await historyState(itemId,data,undefined,{unit:previous.unit,quantity:previous.quantity});if(state.scope!==previous.scope)continue;
+        const change=require('./production-labor-history').calculation(previous.after,state,'evidence_review',settings.threshold);if(!change.notify)continue;
+        // Recheck against the latest committed ledger entry under the write lock.
+        const stored=await ledger.stored(previous.id),oldContext=stored?.impactContext?require('./production-labor-history').replaceContext(data,itemId,stored.impactContext.after):null;
+        await withTransaction(async tx=>{const current=await getSql('SELECT id FROM production_labor_calculations WHERE item_id=? AND json_extract(payload,\'$.batchId\') IS NULL ORDER BY recorded_at DESC,rowid DESC LIMIT 1',[itemId],tx);if(current?.id!==previous.id)return;
+          const id='review-'+hash([previous.id,state.rows,state.issues,state.sample?.revisions]);
+          await ledger.record({id,itemId,product:state.product,kind:'evidence_review',reason:'Production evidence or applicable planning rates changed',before:previous.after,after:state,previousContext:oldContext,updatedContext:data},tx);
+        });
+      }
+    })().finally(()=>{observing=null;});return observing;
   }
   function register(app){const route=(method,path,fn)=>app[method]('/admin/adaptive-labor'+path,async(req,res)=>{if(!requireAdmin(req,res))return;res.set('Cache-Control','no-store');try{res.json(await fn(req));}catch(error){if(!error.status)console.error('Adaptive labor:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Adaptive labor is temporarily unavailable.'});}});route('post','/estimate',req=>saveEstimate(req.body||{}));route('get','/estimate-history',req=>estimateHistory(req.query));route('get','/products/:id',req=>productDashboard(Number(req.params.id)));route('post','/products/:id/estimates',req=>saveProduct(Number(req.params.id),req.body||{}));route('get','/batches/:id',req=>reviewBatch(req.params.id,req.query.unit));route('post','/batches/:id/confirm',req=>confirm(req.params.id,req.body||{}));}
-  return {initialize,context,resolve,resolveVersion,batchEstimates,saveEstimate,reviewBatch,confirm,register};
+  return {initialize,context,resolve,resolveVersion,batchEstimates,saveEstimate,reviewBatch,confirm,register,observeHistory};
 }
 module.exports={create,reconcile,laborComparisons,scopeKey,totalAt,sessionFingerprint,validateSessions};

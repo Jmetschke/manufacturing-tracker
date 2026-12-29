@@ -316,11 +316,11 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     });
   }
 
-  async function demandCatalog(savedRows) {
+  async function demandCatalog(savedRows,suppliedAdaptiveContext) {
     const calendar = (await labor.choices(undefined,undefined,{includeCompleted:true,strictProduct:true})).batches;
     const latest = savedRows || await snapshots.latestFor(calendar.map(batch=>batch.id));
     const byBatch = new Map(latest.map(row=>[row.batch_id,row]));
-    const adaptiveContext=adaptive?await adaptive.context():null;
+    const adaptiveContext=suppliedAdaptiveContext||(adaptive?await adaptive.context():null);
     return Promise.all(calendar.map(async batch=>{
       const candidate = byBatch.get(batch.id);
       const saved=batch.processPlan&&candidate?.profile_version_id!==batch.processPlan.profileVersionId?null:candidate;
@@ -332,7 +332,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     }));
   }
 
-  async function dashboard(from,to,hypothetical,projection,calendarProjection) {
+  async function dashboard(from,to,hypothetical,projection,calendarProjection,adaptiveContext) {
     const dates = daysBetween(from,to);
     const load = (request,label) => request.catch(error=>{
       console.error(label,error.message);
@@ -341,7 +341,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const [staff,calendar,catalog,allocations,aliases] = await Promise.all([
       load(availability(from,to),'Employee availability could not be retrieved.'),
       load(calendarRows(),'Calendar demand could not be retrieved.'),
-      load(demandCatalog(),'Forecast demand could not be retrieved.'),
+      load(demandCatalog(undefined,adaptiveContext),'Forecast demand could not be retrieved.'),
       load(allSql(currentAllocations),'Forecast allocations could not be retrieved.'),
       load(allSql('SELECT name,employee_id FROM employee_name_aliases'),'Assignment identities could not be retrieved.')
     ]);

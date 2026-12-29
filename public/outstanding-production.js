@@ -171,6 +171,7 @@ window.OutstandingProduction=(()=>{
     appendCompletionReconciliation(container,id,afterSave,true,'worklist',due);
     if(id.startsWith('legacy:'))return;
     const model=await request(root+'/batches/'+id),batch=model.batch;
+    window.LaborCalculationHistory?.link(container,{itemId:batch.itemId,product:batch.name,batchId:batch.id});
     if(!batch.closed&&(!batch.processPlan||batch.processPlan.provisional)){
       const transition=details('Review Standardized Transition'),workspace=node('div');transition.append(workspace);
       transition.addEventListener('toggle',()=>{if(transition.open&&!workspace.children.length)renderStandardizedTransition(workspace,batch.id,null,afterSave);});container.append(transition);
@@ -217,6 +218,7 @@ window.OutstandingProduction=(()=>{
           row.progress==null?'Progress not reported':'Approximate progress · '+row.progress+'%'),
         reviewForm(model,row,reload,people));
       if(row.rateProvenance)entry.append(node('p','Labor estimate source · '+(row.rateProvenance.label||row.rateProvenance.source.replaceAll('_',' '))));
+      window.LaborCalculationHistory?.mark(entry,{itemId:batch.itemId,product:batch.name,batchId:batch.id,processKey:row.processKey});
       const state=model.progress?.requirements.find(line=>line.id===row.id);
       if(state?.completionUnconfirmed)entry.append(node('p','Completion Unconfirmed — Full Labor Recorded'));
       if(batch.processPlan&&row.processKey)window.AdaptiveLabor?.editor(entry,{batchId:batch.id,processKey:row.processKey,name:row.name,quantity:Number(batch.quantity),unit:batch.basis,rate:row.rateProvenance,reload});
@@ -244,6 +246,7 @@ window.OutstandingProduction=(()=>{
       (batch.quantity??'Quantity unknown')+' '+(batch.basis||'units'),batch.priority===1?'High priority':batch.priority===3?'Low priority':null].filter(Boolean).join(' · '));
     const bar=node('progress');bar.max=Math.max(1,tasks.length);bar.value=completed;bar.setAttribute('aria-label','Completed production tasks');
     heading.append(name,info,bar,node('span',completed+' / '+tasks.length+' tasks complete'),node('span',next?'Next: '+next.name:'No outstanding task'));
+    window.LaborCalculationHistory?.mark(heading,{itemId:batch.itemId,product:batch.name,batchId:batch.id});
     if(batch.exception){
       const badges=node('div');badges.className='production-exception-badges';
       const keys=batch.exception.issues.length?batch.exception.issues:[batch.exception.group];
@@ -410,6 +413,7 @@ window.OutstandingProduction=(()=>{
             const card=node('article');card.append(button(row.product+' · '+row.name,()=>original({id:row.batchId,cookDate:row.cookDate}),notice),
               node('p','Batch '+row.batchId+' · '+label(row.status)+' · Priority '+row.priority+' · '+hours(entry.hours??row.hours)+(entry.date?' · '+entry.date:'')+(entry.afterDeadline?' · Beyond deadline':'')+(row.projectionReason?' · '+row.projectionReason:'')));
             if(row.completionUnconfirmed)card.append(node('p','Completion Unconfirmed — Full Labor Recorded'));
+            window.LaborCalculationHistory?.mark(card,{itemId:row.itemId,product:row.product,batchId:row.batchId,processKey:row.processKey});
             if(row.processKey&&!row.completed)window.AdaptiveLabor?.editor(card,{batchId:row.batchId,processKey:row.processKey,name:row.name,quantity:Number(row.quantity),unit:row.basis,rate:row.rateProvenance,reload:load});
             drill.append(card);
           }

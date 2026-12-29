@@ -34,6 +34,10 @@ window.newProductionRequestId = () => {
     const params = new URLSearchParams({ section: key });
     if (key === "productionLabor" && ["review", "running", "paused", "today"].includes(context?.status)) params.set("status", context.status);
     if (key === "review" && context?.queue === "attribution") params.set("queue", context.queue);
+    if (key === "laborEstimateHistory") {
+      for(const name of ['recordId','itemId','product','batchId'])if(context?.[name])params.set(name,context[name]);
+      if(context?.pendingOnly)params.set('pending','true');
+    }
     return "#" + params;
   }
 
@@ -75,7 +79,7 @@ window.newProductionRequestId = () => {
     const params = new URLSearchParams(hash.slice(1));
     const section = params.get("section") || hash.slice(1);
     const candidate = body.dataset.appShell === "admin" && section === "labor" ? "productionLabor" : section;
-    const context = { status: params.get("status"), queue: params.get("queue") };
+    const context = { status: params.get("status"), queue: params.get("queue"),recordId:params.get('recordId'),itemId:params.get('itemId'),product:params.get('product'),batchId:params.get('batchId'),pendingOnly:params.get('pending')==='true' };
     const key = buttons.some(button => button.dataset.section === candidate) ? candidate : legacyPackageLink ? "activeSkus" : defaultKey;
     restoring = true;
     try {

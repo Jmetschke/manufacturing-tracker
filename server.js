@@ -1978,8 +1978,16 @@ const adaptiveLabor=require('./server/adaptive-production-labor').create({allSql
   findProfile:(id,tx)=>productionRequirements.find(id,tx),findBatch:id=>outstandingProduction.findBatch(id),detail:id=>outstandingProduction.details(id,{skipPreview:true}),
   batchChoices:async()=>(await productionLabor.choices(undefined,undefined,{includeCompleted:true,strictProduct:true})).batches,
   planningProfile:(version,quantity)=>productionRequirements.planningProfile(version,quantity),
-  receiptHistory:id=>checklistConfirmations.history(id),requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
+  receiptHistory:id=>checklistConfirmations.history(id),requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code,history:()=>laborCalculationHistory});
 adaptiveLabor.register(app);
+const laborCalculationHistory=require('./server/production-labor-history').create({allSql,getSql,runSql,withTransaction,requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code,context:()=>adaptiveLabor.context(),capacity:(from,to,data)=>productionCapacity.dashboard(from,to,undefined,undefined,undefined,data),capacityDates:async itemId=>{
+  const {batches,generatedTasks}=require('./server/production-identity'),days=(await getAllScheduleRows(calendarDb)).map(row=>({date:row.schedule_date,payload:parseSchedulePayloadForCleanup(row.tasks)})),ids=new Set(),dates=[];
+  for(const row of days)for(const {batch} of batches(row.payload))if(batch.processPlan?.itemId===itemId){ids.add(batch.batch_id);dates.push(row.date);}
+  for(const row of days)for(const {task} of generatedTasks(row.payload))if(ids.has(task.batch_id))dates.push(task.scheduleDate,...Object.values(task.workDates||{}));
+  for(const allocation of await productionCapacity.allocationRows())if(ids.has(allocation.batch_id))dates.push(allocation.work_date);
+  return dates.filter(date=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date));
+},observe:()=>adaptiveLabor.observeHistory()});
+laborCalculationHistory.register(app);
 const planningRates = require('./server/production-planning-rates').createPlanningRates({
   location:db.deploymentIdentity?.code,review:{view:tx=>productionRateReview.view(tx)},adaptive:adaptiveLabor
 });
@@ -2460,6 +2468,7 @@ async function initializeDatabase() {
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
   await adaptiveLabor.initialize();
+  await laborCalculationHistory.initialize();
   await facilityTasks.initialize();
   await outstandingProduction.initialize();
   await checklistConfirmations.initialize();

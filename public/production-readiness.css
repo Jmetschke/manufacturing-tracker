@@ -449,3 +449,38 @@
 #productionRequirementsPanel .labor-profile-options {margin-top:1rem;}
 @media(max-width:760px){.labor-dashboard-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}.labor-dashboard-toolbar{grid-template-columns:repeat(2,minmax(0,1fr));}.labor-dashboard-toolbar .labor-save-estimates{grid-column:1/-1;justify-self:start;}.labor-process-table th,.labor-process-table td,.labor-queue-table td,.labor-queue-table th{padding:.3rem .25rem;}}
 @media(max-width:580px){#productionRequirementsPanel .labor-product-picker{grid-template-columns:1fr 1fr;}.labor-product-filters{grid-column:1/-1;}.labor-dashboard-heading h2{font-size:1.1rem;}.labor-dashboard-metric strong{font-size:1.05rem;}.labor-process-table,.labor-queue-table{display:block;font-size:.82rem;}.labor-process-table thead,.labor-queue-table thead{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden;}.labor-process-table tbody,.labor-queue-table tbody{display:block;}.labor-process-table tr,.labor-queue-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.2rem .45rem;border-bottom:1px solid #cbd5e1;padding:.4rem 0;}.labor-process-table td,.labor-queue-table td{display:block;border:0;padding:.12rem .15rem;min-width:0;}.labor-process-table td:first-child,.labor-queue-table td:first-child{grid-column:1/-1;}.labor-process-table td:not(:first-child)::before{display:block;content:attr(data-label);font-size:.68rem;color:#586a7e;}.labor-queue-table td.labor-inline-review{grid-column:1/-1;}.labor-queue-table tr[hidden]{display:none!important;}}
+
+/* Phase 3: durable calculation notifications and compact history. */
+.labor-calculation-banner {margin:.5rem 0 .7rem;padding:.6rem .75rem;border:1px solid #d5b778;border-left:4px solid #d7a33b;border-radius:.4rem;background:#fffaf0;color:#34445a;}
+.labor-alert-heading,.labor-alert-values,.labor-alert-actions,.labor-history-record-heading,.labor-history-filters {display:flex;align-items:center;gap:.45rem .75rem;flex-wrap:wrap;}
+.labor-alert-heading strong {font-size:.95rem;margin-right:auto;}
+.labor-alert-heading button,.labor-alert-actions button,.labor-history-filters button,.labor-history-record-heading button {font-size:.78rem;padding:.35rem .6rem;min-height:31px;margin:0;}
+.labor-alert-heading button:first-of-type {background:var(--shell-accent,#315e99);color:white;border-color:transparent;}
+.labor-alert-list {display:grid;gap:.35rem;margin-top:.4rem;}
+.labor-alert-product {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.15rem .5rem;padding:.35rem .5rem;background:white;border:1px solid #e6d8b9;border-radius:.25rem;}
+.labor-alert-product[data-warning=true] {border-left:3px solid #b73339;}
+.labor-alert-product small {grid-column:1;font-size:.72rem;color:#526275;}
+.labor-alert-actions {grid-row:1 / 3;grid-column:2;align-content:center;}
+.labor-alert-values {font-size:.82rem;font-variant-numeric:tabular-nums;}.labor-alert-values strong {font-size:.85rem;}
+.labor-decrease {color:#267245;}.labor-increase {color:#a92e35;}
+.labor-change-marker {display:inline-flex;max-width:100%;min-width:0;}.labor-change-marker[hidden]{display:none!important;}
+body[data-app-shell] .labor-change-indicator {min-height:0;padding:.12rem .3rem;margin:.12rem .15rem;font-size:.69rem;white-space:normal;line-height:1.15;border:1px solid #dbbd77;background:#ffefd1;color:#6d501b;border-radius:.25rem;}
+body[data-app-shell] .labor-change-indicator[data-tone=decrease] {background:#e7f5e9;color:#246a3c;border-color:#a9d4b4;}
+body[data-app-shell] .labor-change-indicator[data-tone=increase] {background:#fce9e9;color:#8d292e;border-color:#e0a8a8;}
+body[data-app-shell] .labor-history-link {min-height:0;padding:.25rem .45rem;font-size:.76rem;margin:.15rem .2rem;white-space:normal;}
+#laborEstimateHistoryPanel h2 {font-size:1.2rem;margin:.25rem 0;}
+.labor-history-summary {grid-template-columns:repeat(4,minmax(0,1fr));}
+.labor-history-filters {margin:.5rem 0;}.labor-history-filters input,.labor-history-filters select {min-width:0;width:auto;padding:.3rem .45rem;font-size:.8rem;}
+.labor-history-filters input[type=search] {flex:1;min-width:10rem;}.labor-history-filters input[type=number] {width:5rem;}
+.labor-history-filters details {font-size:.76rem;}
+.labor-history-table {width:100%;border-collapse:collapse;font-size:.79rem;table-layout:fixed;margin:.35rem 0;}
+.labor-history-table th,.labor-history-table td {padding:.25rem .4rem;text-align:left;border-bottom:1px solid #dfe5eb;overflow-wrap:anywhere;vertical-align:middle;}
+.labor-history-table thead {background:#edf2f6;}.labor-history-table tbody tr {height:40px;}.labor-history-table th:first-child {width:31%;}.labor-history-table th:nth-child(2){width:17%;}
+.labor-history-table td small {display:block;font-size:.68rem;color:#56677c;}
+body[data-app-shell] .labor-history-table button {min-height:26px;font-size:.75rem;padding:.18rem .35rem;margin:0;max-width:100%;white-space:normal;}
+body[data-app-shell] .labor-history-table .labor-history-product-button {padding:0;border:0;background:transparent;color:#235f99;font-weight:700;text-align:left;}
+.labor-history-record-heading h3 {margin:.2rem 0;font-size:1.05rem;}.labor-history-record-heading span {font-size:.76rem;color:#55677a;margin-right:auto;}
+.labor-history-impact,.labor-history-notice,.labor-history-warning {font-size:.8rem;margin:.4rem 0;padding:.4rem .55rem;border-radius:.3rem;background:#edf5ff;}
+.labor-history-warning {background:#fff0f0;color:#962d32;font-weight:600;}
+@media(max-width:760px){.labor-history-summary{grid-template-columns:repeat(2,minmax(0,1fr));}.labor-alert-product{grid-template-columns:1fr;}.labor-alert-actions{grid-row:auto;grid-column:1;}.labor-history-table{table-layout:auto;font-size:.72rem;}.labor-history-table th,.labor-history-table td{padding:.2rem .23rem;}.labor-history-table th:nth-child(2),.labor-history-table td:nth-child(2){display:none;}}
+@media(max-width:480px){.labor-history-table th:nth-child(6),.labor-history-table td:nth-child(6){display:none;}.labor-history-table th:first-child{width:35%;}.labor-alert-heading{align-items:flex-start;}.labor-history-filters select{max-width:100%;}}

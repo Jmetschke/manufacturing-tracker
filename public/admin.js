@@ -1073,6 +1073,7 @@ function renderCalendarProductionCards(container,cards,{draggable=true}={}){
     const meta=document.createElement('small');meta.textContent=[card.quantity!=null?card.quantity+' '+(card.basis||'units'):null,
       card.brand==='hijnx'?'Hijnx':card.brand==='sb'?'SB':card.brand,card.number!=null?'Batch '+card.number:null].filter(Boolean).join(' · ');
     item.append(title,meta);
+    window.LaborCalculationHistory?.mark(item,{itemId:card.itemId,product:card.product,batchId:card.batchId});
     appendCalendarCardRole(item,card);
     if(draggable&&card.movable&&card.permanent){
       setupCalendarEventDrag(item,{kind:'production-card',grouped:true,batch_id:card.batchId,
@@ -1359,6 +1360,7 @@ function renderCalendarBatchModal(batch) {
   title.textContent=batch.item||'Production batch';
   body.replaceChildren();
   appendCalendarBatchSummary(body,batch,{includeName:false});
+  if(batch.processPlan)window.LaborCalculationHistory?.link(body,{itemId:batch.processPlan.itemId,product:batch.item,batchId:batch.batch_id});
   if(batch.calendarCard)appendCalendarCardRole(body,batch.calendarCard);
   appendCalendarBatchScheduling(body,batch);
   if(batch.legacyProductionHistory){
@@ -2854,6 +2856,7 @@ const adminPanels = {
   activeSkus: "activeSkusPanel",
   deliveryAssignments: "deliveryAssignmentsPanel",
   productionRequirements: "productionRequirementsPanel",
+  laborEstimateHistory: "laborEstimateHistoryPanel",
   historicalLaborCalculator: "historicalLaborCalculatorPanel",
   productionReadiness: "productionReadinessPanel",
   itemTasks: "itemTaskManagementPanel",
@@ -2872,6 +2875,7 @@ function showAdminTab(tabName, context) {
   }
 
   window.ApplicationShell?.setActive(tabName, context);
+  window.LaborCalculationHistory?.activate(tabName);
   showMessage("");
   return loadActiveAdminTabData(context);
 }
@@ -5050,6 +5054,7 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       const response=await adminFetch(root+'/admin-completion'),data=await response.json();
       if(!response.ok)throw Error(data.message);
       const model=data;
+      if(data.batch.processPlan)window.LaborCalculationHistory?.link(panel,{itemId:data.batch.itemId,product:data.batch.name,batchId:data.batch.id});
       if(data.batch.legacyProductionHistory)appendLegacyProductionHistory(panel,data.batch.legacyProductionHistory);
       if(data.batch.legacyProductionHistory?.historical){message.textContent="Historical batch · legacy evidence retained.";panel.dataset.loaded="true";return;}
       if(data.batch.archivedTasks?.length){
@@ -5312,6 +5317,7 @@ function createBatchTrackerCard(batch, completed) {
   }
   const checklistOverview=document.createElement("details"),checklistTitle=document.createElement("summary");checklistTitle.textContent="Checklist overview";checklistOverview.append(checklistTitle,checklist);card.append(checklistOverview);
   if(batch.batch_id) window.ProductionProgress?.admin(card,batch.batch_id,{readOnly:true});
+  if(batch.processPlan)window.LaborCalculationHistory?.link(card,{itemId:batch.processPlan.itemId,product:batch.item,batchId:batch.batch_id});
   appendCompletionReconciliation(card,administrativeBatchId(batch),loadBatchTracker);
   appendLaborAllocation(card,administrativeBatchId(batch),loadBatchTracker);
   return card;
@@ -7445,6 +7451,7 @@ async function loadActiveAdminTabData(context, { refresh = false } = {}) {
     case "activeSkus": return CurrentPackages.load();
     case "deliveryAssignments": return DeliveryAssignments.load();
     case "productionRequirements": return ProductionRequirements.open(context?.itemId, context?.taskId);
+    case "laborEstimateHistory": return LaborCalculationHistory.open(context);
     case "historicalLaborCalculator": return HistoricalLaborCalculator.open();
     case "productionReadiness": return refresh ? ProductionReadiness.load() : ProductionReadiness.open();
     case "itemTasks": return loadItemTaskManagement();
@@ -7469,6 +7476,7 @@ async function refreshAdminApp() {
       await loadProductionNeedsReport();
     }
     await loadActiveAdminTabData(undefined, { refresh: true });
+    window.LaborCalculationHistory?.refresh();
     window.productionTrackerAlerts?.load();
     showMessage("Data refreshed.", "success");
   } catch (err) {

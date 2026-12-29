@@ -2291,6 +2291,7 @@
     <button class="admin-tab-button" type="button" data-section="productionCapacity">Capacity &amp; Forecasts</button>
     <button class="admin-tab-button" type="button" data-section="employeeAvailability">Employee Availability</button>
     <button class="admin-tab-button" type="button" data-section="productionPerformance">Production Performance</button>
+    <button class="admin-tab-button" type="button" data-section="laborEstimateHistory">Labor Estimate History</button>
   </div>
 </details>
 <details>
@@ -2352,6 +2353,7 @@
 
 
 <div id="message" class="message"></div>
+<section id="laborCalculationBanner" class="labor-calculation-banner" aria-label="Labor calculation changes" hidden></section>
 
 <section id="operationsOverviewPanel" class="admin-panel operations-overview" aria-labelledby="operationsOverviewTitle">
   <div class="operations-heading">
@@ -3063,6 +3065,7 @@
 <section id="productionPerformancePanel" class="admin-panel production-capacity"></section>
 <section id="outstandingProductionPanel" class="admin-panel production-capacity"></section>
 <section id="productionRequirementsPanel" class="admin-panel"></section>
+<section id="laborEstimateHistoryPanel" class="admin-panel"></section>
 <section id="historicalLaborCalculatorPanel" class="admin-panel"></section>
 <section id="deliveryAssignmentsPanel" class="admin-panel"></section>
 <link rel="stylesheet" href="delivery-assignments.css">
@@ -3099,6 +3102,7 @@
 <script src="historical-labor-calculator.js"></script>
 <script src="adaptive-labor.js"></script>
 <script src="adaptive-product-dashboard.js"></script>
+<script src="labor-calculation-history.js"></script>
 <script src="production-requirements.js"></script>
 <script src="production-progress.js"></script>
 <script src="production-card-forecasts.js"></script>
