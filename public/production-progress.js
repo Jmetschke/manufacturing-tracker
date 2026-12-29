@@ -64,6 +64,7 @@ window.ProductionProgress=(()=>{
     for(const row of model.requirements) {
       const milestone=byId.get(row.id);
       const item=detail(row.phase+' · '+row.name+' · '+words(row.status));
+      if(row.completionUnconfirmed)item.append(el('p','Completion Unconfirmed — Full Labor Recorded'+(row.remaining.seconds>0?' · Additional work remains':'')));
       item.append(list([
         'Approved '+hours(row.approvedSeconds)+' · Attributed actual '+hours(row.attributedSeconds)+(row.reviewedLaborSeconds==null?'':' · Reviewed inclusive total '+hours(row.reviewedLaborSeconds))+
           (row.attributedSeconds==null?'':' · Attributed variance '+hours(row.approvedSeconds==null?null:row.attributedSeconds-row.approvedSeconds))+
@@ -169,6 +170,7 @@ window.ProductionProgress=(()=>{
         for(const step of model.rows) {
           const state=words(step.sequenceStatus);
           const row=detail(step.phase+' · '+step.name+' · '+state[0].toUpperCase()+state.slice(1)),message=el('p');
+          if(step.completionUnconfirmed)row.append(el('p','Completion Unconfirmed — Full Labor Recorded'+(step.additionalWork?' · Additional work remains':'')));
           row.append(message);content.append(row);
           if(readOnly||!step.editable||!employee?.value)continue;
           const persist=(progress,reopen=false,confirmedPreceding=[])=>async()=>{

@@ -356,7 +356,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
       const history = timingTask ? await candidates(itemId,timingTask) : [];
       const exact = history.find(value=>value.source==='exact');
       const resolved=byRequirement.get(row.id)||row;
-      return { key:row.id, name:row.name, taskId:row.taskId, rateProvenance:resolved.rateProvenance??null, resolvedSeconds:resolved.approval?.seconds??null, historicalSeconds:exact?.seconds ?? null,
+      return { key:row.id, name:row.name, taskId:row.taskId, rateProvenance:resolved.rateProvenance??null, resolvedSeconds:resolved.adaptiveRate?resolved.adaptiveRate.fixedSeconds+resolved.adaptiveRate.secondsPerUnit*current.config.batchQuantity:resolved.approval?.seconds??null, historicalSeconds:exact?.seconds ?? null,
         unit:row.timingBasis?.confirmed ? row.timingBasis.unit : null,
         warnings:exact?.warnings || (history.length ? ['Other timing candidates require review.'] : []),
         approvedSeconds:row.approval?.seconds ?? null,
@@ -560,7 +560,7 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
   async function calculateForecast(version, body, tx) {
     if (!version.published_at) throw fail('Publish this version before previewing a batch forecast.');
     const issue = await groupingIssue(tx);
-    const resolved=planningRates?.resolveVersion(version,await planningRates.context(tx),body.batchQuantity)||version;
+    const resolved=planningRates?.resolveVersion(version,await planningRates.context(tx),body.batchQuantity,body.batchId)||version;
     const estimate=forecast.estimateBatch(resolved, body.batchQuantity, body.apply, body.occurrences, issue, body.skip);
     return planningRates?{...estimate,rateResolutionRevision:planningRates.reviewRevision(estimate)}:estimate;
   }

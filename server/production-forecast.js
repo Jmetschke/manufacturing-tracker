@@ -81,6 +81,10 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
     issues.push(operationalIssue);
   } else if(retiredStandardRate(profile,approval)||retiredStandardRate(profile,{source:requirement.rateProvenance?.originSource})){
     issues.push('Legacy historical timing is retained for reference only. Enter a manual estimate or use verified standardized labor.');
+  } else if(profile.standardized&&requirement.adaptiveRate&&batchAdaptiveCompatible(profile,quantity)){
+    const rate=requirement.adaptiveRate;
+    laborSeconds=rate.fixedSeconds+rate.secondsPerUnit*quantity;
+    values.laborQuantity=quantity;values.laborBasis=profile.batchBasis.unit;
   } else if (!approval || !Number.isFinite(approval.seconds) || approval.seconds <= 0) {
     issues.push('No approved rate or fixed labor estimate.');
   } else if(approval.source==='mapped'){
@@ -106,16 +110,17 @@ function estimateRequirement(profile, requirement, scheduled, occurrences = 1, o
     issues.push('Estimated labor exceeds the supported numeric range.');
     laborSeconds = null;
   }
-  const fixedLaborSeconds = laborSeconds == null ? null : variable(labor.method) ? (labor.setupSeconds || 0) : laborSeconds;
+  const fixedLaborSeconds = laborSeconds == null ? null : requirement.adaptiveRate&&profile.standardized?requirement.adaptiveRate.fixedSeconds:variable(labor.method) ? (labor.setupSeconds || 0) : laborSeconds;
   return { ...values, laborSeconds, personHours: laborSeconds == null ? null : laborSeconds / 3600,
     fixedLaborSeconds, variableLaborSeconds:laborSeconds == null ? null : laborSeconds - fixedLaborSeconds,
     appliedConversions:{ scheduled:requirement.scheduleConversion, handled:requirement.handledConversion,
       historical:requirement.timingConversion, finished:requirement.outputConversion },
-    approvedRate: approval&&!retiredStandardRate(profile,approval) ? { ...approval } : null,
+    approvedRate: requirement.adaptiveRate&&profile.standardized&&laborSeconds!=null?{source:requirement.adaptiveRate.source,mode:'adaptive',seconds:laborSeconds,referenceQuantity:requirement.adaptiveRate.referenceQuantity,basis:profile.batchBasis.unit}:approval&&!retiredStandardRate(profile,approval) ? { ...approval } : null,
     ...(mappedContributions?{mappedContributions}:{}),
     ...(requirement.rateProvenance?{rateProvenance:requirement.rateProvenance}:{}),
     waitingSeconds: labor.waitingSeconds ?? null, issues: [...issues, ...values.outputIssues] };
 }
+function batchAdaptiveCompatible(profile,quantity){return profile.batchBasis?.confirmed&&Number.isFinite(quantity)&&quantity>0;}
 
 function estimateBatch(version, scheduled, decisions, occurrences = {}, operationalIssue = () => null, skip = []) {
   const quantity = amount(scheduled, { optional: true });
@@ -158,11 +163,12 @@ function estimateBatch(version, scheduled, decisions, occurrences = {}, operatio
       totalLaborSeconds: work.length && !missing && Number.isFinite(subtotal) ? subtotal : null, unresolved: missing };
   });
   const warnings = [
+    ...(version.adaptiveIssues||[]),
     ...(quantity == null ? ['Scheduled quantity is missing.'] : []),
     ...pending.map(req => req.name + ' · Confirm whether this conditional or alternative requirement applies.'),
     ...(knownLaborSeconds == null && rows.some(row => row.laborSeconds != null) ? ['Labor subtotal exceeds the supported numeric range.'] : [])
   ];
-  return { engineVersion: version.config.standardized?'4':ENGINE_VERSION,
+  return { engineVersion: version.config.standardized?'4':ENGINE_VERSION, ...(version.adaptiveSummary?{adaptiveSummary:version.adaptiveSummary}:{}),
     ...(version.config.standardized?{processTotals:rows.map(row=>({processKey:row.processKey,phase:row.name,knownLaborSeconds:row.laborSeconds,totalLaborSeconds:row.laborSeconds,unresolved:row.laborSeconds==null?1:0}))}:{}),versionId: version.id, version: version.version, itemId: version.item_id,
     scheduledQuantity: quantity, scheduledBasis: version.config.batchBasis.confirmed ? version.config.batchBasis.unit : null,
     batchCount: 1, apply: [...selected], skip: [...excluded], occurrences, rows, pending: pending.map(req => ({

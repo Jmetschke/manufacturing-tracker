@@ -5064,6 +5064,7 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       }
       if(!compact&&data.measurementEligibility){const status=document.createElement('p');status.textContent=data.measurementEligibility.eligible?'Verified measurement evidence':'Measurement review · '+data.measurementEligibility.reasons.join(', ');panel.append(status);}
       const combined=document.createElement('p');combined.textContent='Recorded employee sessions · '+(data.actual?.finalized==null?'Unknown':(data.actual.finalized/3600000).toFixed(2)+' person-hours');panel.append(combined);
+      if(data.batch.processPlan&&data.batch.permanent)window.AdaptiveLabor?.fullRecord(panel,data.batch.id,reload);
       if(data.progress.expected?.reviewedAdditionalSeconds!=null){const actual=document.createElement('p');actual.textContent='Known combined actual labor · '+(data.progress.expected.actualSeconds/3600).toFixed(2)+' person-hours (includes reviewed labor)';panel.append(actual);}
       for(const line of data.batch.requirements.filter(row=>!['cancelled','closed','not_applicable'].includes(row.status))){
         const row=document.createElement('div');row.className=compact?'calendar-quick-task':'capacity-grid';panel.append(row);
@@ -5075,6 +5076,8 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
         const hours=input('Combined person-hours','number',labor);hours.min='0';hours.step='any';
         const prior=latest.get(line.id);
         const actual=data.progress.requirements.find(item=>item.id===line.id);
+        if(actual?.completionUnconfirmed){const note=document.createElement('small');note.textContent='Completion Unconfirmed — Full Labor Recorded';row.append(note);}
+        if(data.batch.processPlan&&line.processKey)window.AdaptiveLabor?.editor(row,{batchId:data.batch.id,processKey:line.processKey,name:line.name,quantity:Number(data.batch.quantity),unit:data.batch.basis,rate:actual?.rateProvenance||line.rateProvenance,reload:()=>reload(data.batch.id)});
         const allocation=data.laborAllocation?.rows.find(task=>task.id===line.id);
         const recorded=allocation?(allocation.directMs+allocation.allocatedMs)/1000:actual?.attributedSeconds??actual?.phaseSeconds;
         const reliable=recorded>0?recorded:null;

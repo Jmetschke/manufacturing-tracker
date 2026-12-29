@@ -510,7 +510,8 @@ window.ProductionRequirements = (() => {
       const input=field(editFields,req.name+' estimated person-hours',{type:'number',value:manualEntries.has(req.id)?manualEntries.get(req.id):manual?req.approval.seconds/3600:''});
       input.parentElement.firstChild.textContent='Manual estimate (person-hours)';input.min='0';input.step='any';input.placeholder='Unknown';
       input.disabled=!draft||req.disposition!=='included';
-      display.set(req.id,{card,source,state,value,valueLabel,batch,decimal,sampleInfo,note});inputs.set(req.id,input);
+      const adaptiveEditor=node('div');editing.append(adaptiveEditor);
+      display.set(req.id,{card,source,state,value,valueLabel,batch,decimal,sampleInfo,note,adaptiveEditor});inputs.set(req.id,input);
       input.addEventListener('input',()=>{
         if(input.value===''&&!manual&&!manualEntries.has(req.id))return;
         if(input.value===''&&!manual){manualEntries.delete(req.id);}
@@ -532,7 +533,7 @@ window.ProductionRequirements = (() => {
     summary.append(node('h4','Batch labor summary'),summaryValues,review);
     review.append(node('summary','Review and publication'));
     const reviewBody=node('div');review.append(reviewBody);
-    let estimates=new Map(),renderedVersion=version.id,renderedRevision=version.revision;
+    let estimates=new Map(),adaptiveSummary=null,adaptiveWarnings=[],renderedVersion=version.id,renderedRevision=version.revision;
     let previewQuantity=null,previewSequence=0,quantityTimer;
     const savedConfig=JSON.parse(original)[0];
     function compatibleDraft(){
@@ -553,7 +554,7 @@ window.ProductionRequirements = (() => {
         const pending=manualEntries.has(req.id),entered=manualEntries.get(req.id),estimate=currentPreview?estimates.get(req.id):null;
         const seconds=applicable?(pending?(Number.isFinite(entered)&&entered>0?entered*3600:null):estimate?.laborSeconds??null):null;
         const provenance=estimate?.rateProvenance;
-        const rateLabels={local_manual:'Local manual',local_completed_batch:'Local measured',remote_manual_fallback:'Borrowed manual',remote_measured_fallback:'Borrowed measured',accepted_remote_replacement:'Approved remote measured replacement'};
+        const rateLabels={local_manual:'Manual',local_reconciled:'Reconciled',local_completed_batch:'Measured',remote_manual_fallback:'Borrowed manual',remote_measured_fallback:'Borrowed measured',accepted_remote_replacement:'Approved remote measured replacement'};
         const partial=seconds!=null&&!scopeKnown;
         const status=excluded?'not-applicable':seconds==null?'incomplete':partial?'partial':'complete';
         counts[status]++;
@@ -583,6 +584,8 @@ window.ProductionRequirements = (() => {
         badge.dataset.estimateStatus=status;countRow.append(badge);
       }
       summaryValues.replaceChildren(node('p',scopeLabel),summaryGrid,countRow);
+      if(currentPreview&&adaptiveSummary)summaryValues.append(node('p','Weighted overall production average · '+number(adaptiveSummary.secondsPerUnit)+' seconds per '+unitName+' · '+adaptiveSummary.batchCount+' verified batches · '+number(adaptiveSummary.quantity)+' '+unitName));
+      if(currentPreview&&adaptiveWarnings.length)summaryValues.append(list(adaptiveWarnings));
       if(dirty&&compatibleDraft())summaryValues.append(node('p','Unsaved batch quantity preview.'));
       reviewBody.replaceChildren();
       if(hasEdits())reviewBody.append(node('p','Save the reviewed configuration to refresh publication checks.'));
@@ -620,6 +623,11 @@ window.ProductionRequirements = (() => {
       const forecastValue=await api('/versions/'+renderedVersion+'/configuration-preview?quantity='+encodeURIComponent(quantity));
       if(sequence!==previewSequence||version?.id!==renderedVersion||version.revision!==renderedRevision||!rows.isConnected||config.batchQuantity!==quantity||!compatibleDraft())return;
       estimates=new Map(forecastValue.rows.map(row=>[row.id,row]));
+      adaptiveSummary=forecastValue.adaptiveSummary||null;adaptiveWarnings=forecastValue.warnings||[];
+      for(const req of version.requirements.filter(row=>row.disposition==='included')){
+        const host=display.get(req.id)?.adaptiveEditor;if(!host||host.children.length)continue;
+        window.AdaptiveLabor?.editor(host,{versionId:version.id,processKey:req.processKey,name:req.name,quantity,unit:config.batchBasis.unit,rate:estimates.get(req.id)?.rateProvenance,canSave:()=>!draft||!hasEdits(),reload:()=>refresh(version)});
+      }
       previewQuantity=quantity;updateSummary();
     }
     const requestRefresh=()=>refreshEstimates().catch(error=>{if(rows.isConnected)message(error.message);});
@@ -971,8 +979,8 @@ window.ProductionRequirements = (() => {
         const selected = inspected;
         if (!selected?.batch) throw new Error('Inspect the current batch before saving.');
         const inputs=decisions();
-        const calculated=await api(url+'/versions/'+current.id+'/forecast-preview',{method:'POST',body:{batchQuantity:selected.batch.quantity,...inputs}});
-        if(calculated.rateResolutionRevision&&!confirm('Save the forecast with the current resolved remote average evidence?'))return;
+        const calculated=await api(url+'/versions/'+current.id+'/forecast-preview',{method:'POST',body:{batchId:selected.batch.id,batchQuantity:selected.batch.quantity,...inputs}});
+        if(calculated.rateResolutionRevision&&!confirm('Save the forecast with the current resolved labor estimates?'))return;
         const result = await write(endpoint + '/batches/' + selected.batch.id,{
           versionId:current.id,basis:current.config.batchBasis.unit,batchState:selected.batch.state,
           previousId:selected.snapshots[0]?.id ?? null,purpose:purpose.value,...inputs,rateResolutionRevision:calculated.rateResolutionRevision

@@ -1973,8 +1973,13 @@ const productionReadiness = require("./server/production-readiness")({
   requireAdmin: requireAdminAccessRoute,
   profileSummaries: () => productionRequirements.summaries()
 });
+const adaptiveLabor=require('./server/adaptive-production-labor').create({allSql,getSql,runSql,withTransaction,
+  calendarRows:()=>getAllScheduleRows(calendarDb),parseCalendar:parseSchedulePayloadForCleanup,
+  findProfile:(id,tx)=>productionRequirements.find(id,tx),findBatch:id=>outstandingProduction.findBatch(id),detail:id=>outstandingProduction.details(id,{skipPreview:true}),
+  receiptHistory:id=>checklistConfirmations.history(id),requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
+adaptiveLabor.register(app);
 const planningRates = require('./server/production-planning-rates').createPlanningRates({
-  location:db.deploymentIdentity?.code,review:{view:tx=>productionRateReview.view(tx)}
+  location:db.deploymentIdentity?.code,review:{view:tx=>productionRateReview.view(tx)},adaptive:adaptiveLabor
 });
 const historicalMapping=require('./server/production-historical-mapping').createHistoricalMapping({
   location:db.deploymentIdentity?.code,allSql,getSql,runSql,withTransaction,findProfile:(id,tx)=>productionRequirements.find(id,tx),requireAdmin:requireAdminAccessRoute
@@ -1999,13 +2004,13 @@ require("./server/production-card-forecasts")({
   calendarRange: (from,to) => allSql("SELECT schedule_date,tasks FROM schedule_days WHERE schedule_date BETWEEN ? AND ? ORDER BY schedule_date",
     [from,to], calendarDb),
   parseCalendar: parseSchedulePayloadForCleanup, batchAliases: productionBatchItemAliases, snapshots: productionForecastSnapshots,
-  requirements: productionRequirements, labor: productionLabor, evidence: productionEvidence, requireAdmin: requireAdminAccessRoute
+  requirements: productionRequirements, labor: productionLabor, evidence: productionEvidence, requireAdmin: requireAdminAccessRoute,adaptive:adaptiveLabor
 }).register(app);
 
 const productionCapacity = require("./server/production-capacity")({
   allSql, getSql, runSql, withTransaction, calendarRows: () => getAllScheduleRows(calendarDb),
   parseCalendar: parseSchedulePayloadForCleanup, snapshots: productionForecastSnapshots, requirements: productionRequirements,
-  labor: productionLabor, requireAdmin: requireAdminAccessRoute, location:db.deploymentIdentity?.code,
+  labor: productionLabor, requireAdmin: requireAdminAccessRoute, location:db.deploymentIdentity?.code,adaptive:adaptiveLabor,
   allocationGuard: context => outstandingProduction.guard(context),
   rescheduleGuard: (batch,tx) => productionRescheduling.pendingGuard(batch,tx)
 });
@@ -2452,6 +2457,7 @@ async function initializeDatabase() {
   await bulkStandardization.initialize();
   await productionForecastSnapshots.initialize();
   await productionCapacity.initialize();
+  await adaptiveLabor.initialize();
   await facilityTasks.initialize();
   await outstandingProduction.initialize();
   await checklistConfirmations.initialize();

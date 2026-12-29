@@ -470,7 +470,7 @@ window.ProductionCapacity = (() => {
       }
       details.append(employeeDetails);
       const allocationDetails=detail('Scheduled work and reconciliation');
-      for(const item of row.legacy) allocationDetails.append(node('p',item.name+' · '+(item.facility?'Facility task ':'Legacy ')+fmt(item.hours)+
+      for(const item of row.legacy) allocationDetails.append(node('p',item.name+' · '+(item.facility?'Facility task ':item.adaptive?'Standard planning estimate ':item.processKey?'Standard process ':'Legacy ')+fmt(item.hours)+
         (item.facility&&item.actualHours!=null?' · Actual '+fmt(item.actualHours):'')+(item.taskId?' · Task ID '+item.taskId:'')+(item.unresolved?' · Allocation unresolved':'')));
       for(const item of row.allocations) {
         allocationDetails.append(node('p','Forecast allocation · '+fmt(item.minutes/60)+' · '+(item.employee_id?'Employee ID '+item.employee_id:'Open')+

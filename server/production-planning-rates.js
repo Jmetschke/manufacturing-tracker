@@ -20,18 +20,19 @@ function localProvenance(approval,location){
   const rate={source,origin:location,value:approval.seconds,calculatedAt:approval.approvedAt??null,sample:approval.sample??null};
   return {...rate,label:sourceLabel(rate),...(source===SOURCE.mapped?{evidenceRevision:approval.evidenceRevision,components:approval.components}: {})};
 }
-function createPlanningRates({location,review}){
+function createPlanningRates({location,review,adaptive}){
   async function context(tx){
     if(!location)return null;
-    try{return await review.view(tx);}catch(error){
+    const localAdaptive=adaptive?await adaptive.context(tx):null;
+    try{return {...await review.view(tx),localAdaptive};}catch(error){
       // Normal local operations remain available even if the exchange cache cannot be read.
-      console.error('Planning average information unavailable:',error.message);return null;
+      console.error('Planning average information unavailable:',error.message);return {localAdaptive,entries:[]};
     }
   }
-  function resolveVersion(version,data,quantity){
+  function resolveVersion(version,data,quantity,batchId){
     if(!version)return version;
     const entries=new Map((data?.entries||[]).map(entry=>[entry.localKey,entry]));
-    return {...version,requirements:version.requirements.map(original=>{
+    const resolved={...version,requirements:version.requirements.map(original=>{
       const req=retiredStandardRate(version.config,original.approval)?{...original,approval:null}:original;
       if(req.disposition!=='included')return req;
       const entry=entries.get(key(location,'requirement',[version.item_id,req.id]));
@@ -48,9 +49,10 @@ function createPlanningRates({location,review}){
       return {...req,approval,rateProvenance:{...rate,cacheRetrievedAt:rate.source===SOURCE.completed?null:rate.source===SOURCE.acceptedRemote?rate.cacheRetrievedAt??null:data.cache?.retrievedAt??null,cacheFresh:[SOURCE.acceptedRemote,SOURCE.completed].includes(rate.source)?null:data.cache?.fresh??false,
         label:sourceLabel(rate),localState:entry.localState,localApproval:req.approval??null}};
     })};
+    return adaptive?adaptive.resolveVersion(resolved,data?.localAdaptive,quantity,batchId):resolved;
   }
   function reviewRevision(estimate){
-    const remote=estimate.rows.filter(row=>remoteSources.has(row.rateProvenance?.source)||row.rateProvenance?.source===SOURCE.completed);
+    const remote=estimate.rows.filter(row=>remoteSources.has(row.rateProvenance?.source)||[SOURCE.completed,'local_reconciled'].includes(row.rateProvenance?.source)||row.rateProvenance?.evidenceRevision);
     return remote.length?fingerprint(remote.map(row=>[row.id,row.rateProvenance.source,row.rateProvenance.origin,row.rateProvenance.value,
       row.rateProvenance.identity,row.rateProvenance.evidenceRevision,row.rateProvenance.approval?.decisionId??null])):null;
   }

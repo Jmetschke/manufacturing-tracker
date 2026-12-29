@@ -3,13 +3,13 @@ const { batchInput } = require('./production-forecast-snapshots');
 const { date, fail } = require('./production-requirement-config');
 
 function summarizeWorkload(cards) {
-  const usable = cards.filter(card => card.estimate && !card.stale);
+  const usable = cards.filter(card => card.activeEstimate||card.estimate&&!card.stale).map(card=>({...card,estimate:card.activeEstimate||card.estimate}));
   const sum = values => {
     const known = values.filter(value => value != null);
     return known.length ? known.reduce((total,value) => total + value,0) : null;
   };
   const incomplete = usable.filter(card => card.estimate.totalLaborSeconds == null).length;
-  const stale = cards.filter(card => card.stale).length;
+  const stale = cards.filter(card => card.stale&&!card.activeEstimate).length;
   const without = cards.length - usable.length - stale;
   return {
     batches:cards.length,incomplete,stale,without,knownLaborSeconds:sum(usable.map(card => card.estimate.knownLaborSeconds)),
@@ -27,7 +27,7 @@ function compact(estimate) {
 }
 
 module.exports = function createCardForecasts({ allSql, calendarRange, parseCalendar, batchAliases, snapshots, requirements,
-  labor, evidence, requireAdmin }) {
+  labor, evidence, requireAdmin, adaptive }) {
   function productFor(label, items) {
     const candidates = items.filter(item => item.name === label || item.name === batchAliases[label]);
     return candidates.length === 1 ? candidates[0] : null;
@@ -56,13 +56,15 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
       owners.set(batchId,card);
       cards.push(card);
     }
-    for (const saved of await snapshots.latestFor([...owners.keys()])) {
+    const savedRows=await snapshots.latestFor([...owners.keys()]);
+    for (const saved of savedRows) {
       const card = owners.get(saved.batch_id);
       card.stale = Boolean(!card.processPlan?.profileVersionId || card.conflict || card.state !== saved.batch.state);
       card.estimate = compact(saved.estimate);
       card.versionId = saved.profile_version_id;
       card.revision = saved.revision;
     }
+    if(adaptive){const data=await adaptive.context(),saved=new Map(savedRows.map(row=>[row.batch_id,row]));for(const card of owners.values()){const plan=await adaptive.batchEstimates({id:card.id,item_id:card.itemId,units:card.quantity,processPlan:card.processPlan},data,saved.get(card.id));if(plan)card.activeEstimate=compact(plan);}}
     const dates = {}, weeks = {};
     for (let offset = 0; offset < days; offset++) {
       const day = new Date(Date.parse(from) + offset * 86400000).toISOString().slice(0,10);
@@ -92,7 +94,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
           id:req.id,name:req.name,processKey:req.processKey??null,designation:req.designation,condition:req.condition,alternative:req.alternative,
           method:req.labor.method,taskId:req.timingTaskId ?? req.taskId,rateProvenance:req.rateProvenance??null,
           issues:[
-            ...(!req.approval ? ['Missing approved labor rate'] : []),
+            ...(!req.approval&&!req.adaptiveRate ? ['Missing approved labor rate'] : []),
             ...(!req.taskBasis.confirmed || (['quantity','setup-plus-quantity'].includes(req.labor.method) && !req.timingBasis.confirmed) ? ['Missing quantity basis'] : []),
             ...(!req.scheduleConversion?.confirmed ? ['Missing quantity conversion'] : []),
             ...(req.mappingIssues?.length ? req.mappingIssues : [])
@@ -111,12 +113,13 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     if (latest?.reviewNeeded && result.batch?.processPlan?.profileVersionId===latest.profile_version_id && result.batch?.itemId === latest.item_id) {
       try {
         currentPreview = await requirements.forecastPreview(latest.profile_version_id,{
-          batchQuantity:result.batch.quantity, apply:latest.estimate.apply, skip:latest.estimate.skip,
+          batchId:id,batchQuantity:result.batch.quantity, apply:latest.estimate.apply, skip:latest.estimate.skip,
           occurrences:latest.estimate.occurrences
         });
       } catch (error) { previewError = error.status ? error.message : 'Could not calculate the current preview.'; }
     }
-    return { ...result, ...itemOptions, currentPreview, previewError };
+    const activeEstimate=adaptive&&result.batch?await adaptive.batchEstimates({id:result.batch.id,item_id:result.batch.itemId,units:result.batch.quantity,processPlan:result.batch.processPlan},await adaptive.context(),latest):null;
+    return { ...result, ...itemOptions, currentPreview, previewError,activeEstimate:activeEstimate?{...compact(activeEstimate),rows:activeEstimate.rows,scheduledQuantity:activeEstimate.scheduledQuantity,scheduledBasis:activeEstimate.scheduledBasis,warnings:activeEstimate.warnings}:null };
   }
 
   async function cardSummaries(ids) {
@@ -128,11 +131,13 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     ]);
     const latest = new Map(saved.map(row => [row.batch_id,row]));
     const published = new Set(profiles.map(row => row.item_id));
-    return Object.fromEntries(choices.batches.filter(batch => wanted.has(batch.id)).map(batch => {
+    const adaptiveContext=adaptive?await adaptive.context():null;
+    return Object.fromEntries(await Promise.all(choices.batches.filter(batch => wanted.has(batch.id)).map(async batch => {
       const input = batchInput(batch), prior = latest.get(batch.id);
+      const activeEstimate=adaptiveContext?await adaptive.batchEstimates(batch,adaptiveContext,prior):null;
       return [batch.id,{ ...input,profileAvailable:published.has(input.itemId),
-        estimate:prior ? compact(prior.estimate) : null,stale:Boolean(prior && (!input.processPlan?.profileVersionId||prior.batch.state !== input.state)) }];
-    }));
+        estimate:prior ? compact(prior.estimate) : null,activeEstimate:activeEstimate?compact(activeEstimate):null,stale:Boolean(prior && (!input.processPlan?.profileVersionId||prior.batch.state !== input.state)) }];
+    })));
   }
 
   async function actual(id) {

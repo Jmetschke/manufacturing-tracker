@@ -33,10 +33,12 @@ function assess(batch,progress,today) {
     for(const task of batch.scheduledTasks||[])if(task.id===req.id&&!task.completed){
       for(const entry of scheduledDays(task))if(!allocations.some(row=>row.date===entry.date))allocations.push({id:task.id,date:entry.date,hours:entry.hours,status:pending?'Schedule pending':entry.date<today?'Overdue':entry.date===today?'Due today':'Upcoming'});
     }
+    const confirmationOnly=step?.completionUnconfirmed&&step.remaining?.seconds===0;
+    if(confirmationOnly)for(const row of allocations)row.status='Completion Unconfirmed — Full Labor Recorded';
     const past=allocations.filter(row=>row.status==='Overdue');
     const remaining=step?.remaining;
     return {id:req.id,name:req.name,allocations,remainingSeconds:remaining?.seconds??null,
-      remainingUncertain:remaining?.uncertain??true,unscheduled:!pending&&!allocations.length,
+      remainingUncertain:remaining?.uncertain??true,completionUnconfirmed:Boolean(step?.completionUnconfirmed),unscheduled:!confirmationOnly&&!pending&&!allocations.length,
       overdueSeconds:past.length&&past.every(row=>row.hours!=null)&&!remaining?.uncertain&&remaining?.seconds!=null?Math.min(remaining.seconds,
         past.reduce((sum,row)=>sum+row.hours*3600,0)):null};
   });
@@ -51,10 +53,12 @@ function assess(batch,progress,today) {
   const behind=active&&reliable&&progress.expected.milestones.some(row=>row.exceededWithoutConfirmation);
   const unscheduled=active&&work.some(row=>row.unscheduled);
   const reasons=[];
-  if(batch.forecastStatus!=='complete')reasons.push('A current complete forecast is unavailable. Review requirements, timing rates and quantity conversions.');
+  const fullLabor=batch.planningEstimate?.full?.valid;
+  const activeEstimate=batch.planningEstimate?.rows?.length&&batch.planningEstimate.rows.every(row=>row.laborSeconds!=null);
+  if(batch.forecastStatus!=='complete'&&!activeEstimate&&!fullLabor)reasons.push('A current complete labor estimate is unavailable. Review production requirements.');
   if(progress?.evidence.pending)reasons.push('Recorded labor is awaiting review.');
   if(pending)reasons.push('The authoritative schedule needs review.');
-  if(active&&!reliable&&!reasons.length)reasons.push('Reliable finalized labor or compatible forecast evidence is unavailable.');
+  if(active&&!reliable&&!reasons.length&&!fullLabor&&!activeEstimate)reasons.push('Reliable finalized labor or compatible forecast evidence is unavailable.');
   if(active&&!progress?.remaining.complete)reasons.push('Some remaining work cannot be estimated reliably.');
   const issues=batch.closed?[]:[...(oldest?['overdue']:[]),...(behind?['behind']:[]),...(unscheduled?['unscheduled']:[]),
     ...(reasons.length?['unknown']:[])];

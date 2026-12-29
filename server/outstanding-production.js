@@ -147,12 +147,15 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         profileBases.set(plan.profileVersionId,profile?.config?.batchBasis?.confirmed?profile.config.batchBasis.unit:null);
       }
       const saved=savedByBatch.get(id),compatibleSnapshot=!plan||saved?.profile_version_id===plan.profileVersionId;
-      const forecast=compatibleSnapshot&&!archive.allArchived?byId.get(id):null, originalReview=reviewMap.get(scopeKey(id,batchKey));
+      const candidateForecast=byId.get(id);
+      const forecast=!archive.allArchived&&(compatibleSnapshot||candidateForecast?.planningEstimate)?candidateForecast:null, originalReview=reviewMap.get(scopeKey(id,batchKey));
       const record=plan?.transition?.bulk&&originalReview?.recordedAt<plan.transition.recordedAt?undefined:originalReview;
       const snapshot=compatibleSnapshot?saved:null;
       const definitions=new Map((snapshot?.requirements_json?JSON.parse(snapshot.requirements_json):[]).map(req=>[req.id,req]));
       const active=(byBatch.get(id)||[]).filter(allocation=>(!plan?.transition?.bulk||standardProcesses.applicable(plan).some(process=>process.id===allocation.requirement_id)&&!allocation.legacy_task_id)&&!archive.allArchived&&!archive.archivedTasks.some(({task})=>task.batch_task_id===allocation.legacy_task_id&&task.legacyArchivedDays.some(day=>day.date===allocation.work_date)));
       const lines=new Map((forecast?.estimate?.rows||[]).map(line=>[line.id,forecast?.legacyTimingRetired?{...line,laborSeconds:null,rateProvenance:null}:line]));
+      const planningEstimate=forecast?.planningEstimate;
+      if(planningEstimate)for(const line of planningEstimate.rows)if(line.laborSeconds!=null||line.adaptiveMissing||!lines.has(line.id)||forecast?.legacyTimingRetired)lines.set(line.id,line);
       if(plan?.transition?.bulk)for(const id of lines.keys())if(!standardProcesses.applicable(plan).some(process=>process.id===id))lines.delete(id);
       const forecastLineIds=new Set(lines.keys());
       if(plan)for(const process of standardProcesses.applicable(plan))if(!lines.has(process.id))lines.set(process.id,{id:process.id,name:process.name,phase:process.phase,processKey:process.key,processScope:standardProcesses.processScope(plan.profileVersionId,process,entry.batch.units)});
@@ -210,7 +213,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         date:task.scheduleDate||(!task.processKey&&task.assignments?.length?row.schedule_date:""),days:task.days,workDates:task.workDates,legacyArchivedDays:task.legacyArchivedDays,hours:task.totalHours,assignments:task.assignments||[],completed:task.processKey?Boolean(entry.batch.checklist?.[task.processKey]):Boolean(task.completedDates?.length),standard:Boolean(task.processKey)}));
 
       items.set(id,{id,permanent,name:entry.name,itemId:plan?.itemId??forecast?.itemId ?? null,processPlan:plan??null,brand:entry.type,
-        cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:forecast?.estimate?.scheduledBasis ?? profileBases.get(plan?.profileVersionId) ?? null,
+        cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:planningEstimate?.unit??forecast?.estimate?.scheduledBasis ?? profileBases.get(plan?.profileVersionId) ?? null,
         snapshotId:forecast?.snapshotId ?? null,version:forecast?.estimate?.version ?? null,profileVersionId:plan?.profileVersionId??snapshot?.profile_version_id ?? null,
         knownForecast:forecast?.legacyTimingRetired||forecast?.estimate?.knownLaborSeconds==null?null:forecast.estimate.knownLaborSeconds/3600,
         approvedForecast:forecast?.legacyTimingRetired||forecast?.stale||forecast?.estimate?.totalLaborSeconds==null?null:forecast.estimate.totalLaborSeconds/3600,
@@ -219,7 +222,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         pending:forecast?.estimate?.pending || [],historical,closed,legacyDone,legacyManaged,priority,target:record?.target || null,review:record,
         generatedTaskIds:generatedTasks(parseCalendar(row.tasks)||{}).filter(({task})=>task.batch_id===id).map(({task})=>task.batch_task_id),
         reviewedLaborEntries:plan?[...(laborEntriesByBatch.get(id)?.values()||[])].filter(entry=>requirements.some(req=>req.id===entry.id&&req.measurementScope===entry.scope)):[],legacyProductionHistory:legacyHistory||null,legacyAssignmentsArchived:archive.allArchived,archivedAssignmentCount:archive.assignmentCount,archivedTasks:archive.archivedTasks.map(({task})=>task),checklist:{checked,total:applicableKeys.length,steps:entry.batch.checklist || {}},requirements,worklist,scheduledTasks,missingCalendar:Boolean(missingCalendar),
-        warnings:[...(!plan&&!closed?['Legacy production batch: review transition to standard processes before new forecasting.']:[]),...(plan?.provisional?['Standard processes are assigned. Publish and review a product profile before forecasting or measured average eligibility.']:[]),...(legacyHistory?.schedulingConflict?['Original legacy assignments span multiple dates. Review standard process scheduling.']:[]),...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
+        planningEstimate:planningEstimate?{rows:planningEstimate.rows,unit:planningEstimate.unit,issues:planningEstimate.issues,full:planningEstimate.full?{valid:planningEstimate.full.valid,recordedAt:planningEstimate.full.recordedAt,remaining:planningEstimate.full.remaining,warning:planningEstimate.full.warning}:null}:null,
+        warnings:[...(!plan&&!closed?['Legacy production batch: review transition to standard processes before new forecasting.']:[]),...(plan?.provisional?['Standard processes are assigned. Publish and review a product profile before measured average eligibility.']:[]),...(planningEstimate?.issues||[]),...(legacyHistory?.schedulingConflict?['Original legacy assignments span multiple dates. Review standard process scheduling.']:[]),...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
           ...(!permanent?['This legacy batch needs a permanent calendar identity before it can be scheduled or reviewed here.']:[]),
           ...(missingCalendar?['This batch is retained from forecast or review history. Its current calendar entry is unavailable.']:[]),
           ...(forecast?.legacyTimingRetired?['Legacy historical timing retired; review a revised standardized forecast.']:!forecast?.estimate?['No usable saved forecast or unresolved product mapping.']:[])]});
@@ -310,7 +314,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const tasks=require('./production-capacity').legacyAllocations(calendar,parseCalendar,'0001-01-01','9999-12-31',()=>null).filter(task=>!completedLegacyTasks.has(task.taskId));
     for(const day of calendar)for(const task of generatedTasks(parseCalendar(day.tasks)).map(entry=>entry.task)){
       if(task.processKey&&task.requirementId&&/^\d{4}-\d{2}-\d{2}$/.test(task.scheduleDate||'')&&!tasks.some(row=>row.taskId===task.batch_task_id)){
-        tasks.push({date:task.scheduleDate,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,hours:0,unresolved:false,confirmedDate:task.generatedTaskPlanned===true&&Number(task.days||1)===1});
+        const activeEstimate=items.find(batch=>batch.id===task.batch_id)?.planningEstimate?.rows.find(line=>line.id===task.requirementId);
+        tasks.push({date:task.scheduleDate,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,hours:0,unresolved:false,confirmedDate:(task.generatedTaskPlanned===true||activeEstimate?.laborSeconds!=null)&&Number(task.days||1)===1});
       }
     }
     return require('./production-workload').calculateWorkload({batches:relevant,progress,calendarTasks:tasks,capacity:facility,today:location==='NY'?new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(clock()):centralDay(clock()),location,filters:query});
@@ -410,7 +415,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     let currentPreview=null;
     if(!skipPreview && history.batch?.processPlan?.profileVersionId===history.snapshots[0]?.profile_version_id && history.snapshots[0]?.reviewNeeded && history.batch.itemId===history.snapshots[0].item_id) {
       const latest=history.snapshots[0];
-      currentPreview=await profiles.forecastPreview(latest.profile_version_id,{batchQuantity:history.batch.quantity,
+      currentPreview=await profiles.forecastPreview(latest.profile_version_id,{batchId:id,batchQuantity:history.batch.quantity,
         apply:latest.estimate.apply,skip:latest.estimate.skip,occurrences:latest.estimate.occurrences}).catch(()=>null);
     }
     let actual=null,output=null, attribution=null,evidenceWarning=null;
@@ -644,6 +649,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       const active=open && Boolean(row.measurementScope);
       const priorSteps=batch.processPlan?batch.requirements.filter(prior=>row.review?.dependencies?.some(dep=>dep.id===prior.id)&&prior.status!=='completed').map(prior=>({id:prior.id,name:prior.name})):preceding.slice();
       const model={id:row.id,name:row.name,phase:row.phase,status:row.status,progress:row.progress,designation:row.designation,
+        completionUnconfirmed:Boolean(active&&batch.planningEstimate?.full?.valid),
+        additionalWork:Boolean(active&&batch.planningEstimate?.full?.valid&&batch.planningEstimate.full.remaining?.[row.processKey]>0),
         sequenceStatus:active?(priorSteps.length?'pending':'ready'):row.status,
         preceding:active?priorSteps:[],revision:row.review?.revision??0,checklistKey:row.review?.checklistKey??null,
         editable:Boolean(row.measurementScope)&&(!batch.closed&&open||row.completion?.source==='reviewed checklist link')};
@@ -1065,6 +1072,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         continue;
       }
       if(!batch.permanent||!batch.requirements.filter(row=>row.processKey).every(row=>row.status==='completed'))continue;
+      if(batch.planningEstimate?.full?.valid)continue;
       const detail=await details(batch.id,{skipPreview:true});
       if(detail.progress.classification!=='completed')continue;
       const eligibility=detail.measurementEligibility;

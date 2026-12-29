@@ -56,6 +56,7 @@ window.ProductionCardForecasts = (() => {
   };
   function summary(card) {
     if (!card || card.conflict || !card.itemId) return 'Batch or product mapping unresolved';
+    if(card.activeEstimate?.knownLaborSeconds!=null)return (card.activeEstimate.totalLaborSeconds==null?'Active partial · Known '+hours(card.activeEstimate.knownLaborSeconds):'Active estimate · '+hours(card.activeEstimate.totalLaborSeconds))+(card.stale?' · Saved forecast needs review':'');
     if (card.stale) return card.legacyTimingRetired?'Legacy timing retired · Saved forecast needs review':'Saved forecast needs review';
     if (!card.estimate) return card.profileAvailable ? 'Forecast not yet created' : 'No published production profile';
     const forecast = card.estimate;
@@ -100,8 +101,9 @@ window.ProductionCardForecasts = (() => {
     for (const status of container.querySelectorAll('[data-forecast-chip]')) {
       const card = data.cards[status.dataset.forecastChip];
       status.textContent = summary(card);
-      if (card?.estimate && !card.stale) {
-        for (const row of card.estimate.processTotals||card.estimate.phaseTotals) status.append(node('span',row.phase + ' · ' +
+      const estimate=card?.activeEstimate||(!card?.stale?card?.estimate:null);
+      if (estimate) {
+        for (const row of estimate.processTotals||estimate.phaseTotals) status.append(node('span',row.phase + ' · ' +
           hours(row.totalLaborSeconds ?? row.knownLaborSeconds) + (row.totalLaborSeconds == null ? ' · Incomplete' : '')));
       }
     }
@@ -214,7 +216,7 @@ window.ProductionCardForecasts = (() => {
     parent.append(form,fields,action('Calculate Current Forecast',async () => {
       const input = draft();
       const quantity=getQuantity(),choices={apply:input.apply,skip:input.skip,occurrences:input.occurrences};
-      const data = await request(root + '/preview',{ ...input,label:actualBatch.label,batchQuantity:quantity });
+      const data = await request(root + '/preview',{ ...input,label:actualBatch.label,batchId:actualBatch.id||undefined,batchQuantity:quantity });
       reviewedRates={key:JSON.stringify([input.versionId,quantity,choices]),revision:data.rateResolutionRevision};
       onConfigured(draft());
       result.replaceChildren(estimateView(data,options.item.id,actualBatch));
@@ -253,12 +255,12 @@ window.ProductionCardForecasts = (() => {
     const data=await request(root+'/batches/'+batch.batch_id);
     const latest=data.snapshots[0];
     const profile=data.versions.find(row=>row.id===batch.processPlan?.profileVersionId);
-    let estimate=batch.processPlan?.profileVersionId?(latest&&!latest.reviewNeeded&&latest.profile_version_id===batch.processPlan.profileVersionId?latest.estimate:data.currentPreview):null;
+    let estimate=data.activeEstimate||(batch.processPlan?.profileVersionId?(latest&&!latest.reviewNeeded&&latest.profile_version_id===batch.processPlan.profileVersionId?latest.estimate:data.currentPreview):null);
     // A standardized calendar batch has an explicit published profile. Its
     // unsaved preview uses the same estimation engine as the batch editor.
     if(!estimate&&profile?.basis&&data.batch?.quantity>0){
       estimate=await request('/admin/production-requirements/versions/'+profile.id+'/forecast-preview',{
-        batchQuantity:data.batch.quantity,apply:[],skip:[]
+        batchId:data.batch.id,batchQuantity:data.batch.quantity,apply:[],skip:[]
       }).catch(()=>null);
     }
     return {unit:estimate?.scheduledBasis??profile?.basis??null,seconds:estimate?.totalLaborSeconds??null};
@@ -284,10 +286,11 @@ window.ProductionCardForecasts = (() => {
       if (!data.batch) { body.append(node('p','Batch or product mapping unresolved')); return; }
       const latest = data.snapshots[0];
       const current = data.batch;
-      const card = { itemId:current.itemId,estimate:latest?.estimate, stale:latest?.reviewNeeded,legacyTimingRetired:latest?.legacyTimingRetired,profileAvailable:data.versions.length > 0 };
+      const card = { itemId:current.itemId,estimate:latest?.estimate,activeEstimate:data.activeEstimate, stale:latest?.reviewNeeded,legacyTimingRetired:latest?.legacyTimingRetired,profileAvailable:data.versions.length > 0 };
       const paneLabel = summary(card);
       pane.querySelector('summary').textContent = 'Labor Forecast · ' + paneLabel;
       body.append(node('p','Scheduled quantity · ' + number(current.quantity) + ' · ' + current.date));
+      if(data.activeEstimate){const currentEstimate=disclosure('Active planning estimate · '+hours(data.activeEstimate.totalLaborSeconds??data.activeEstimate.knownLaborSeconds));currentEstimate.append(phases(data.activeEstimate.processTotals||data.activeEstimate.phaseTotals));body.append(currentEstimate);}
       if (!latest && !data.versions.length) body.append(node('p','No published production profile'));
       if (latest?.reviewNeeded) body.append(node('p',latest.legacyTimingRetired?'Legacy historical timing is retired from standardized planning. The saved forecast is retained for comparison; create a revised forecast.':'Scheduled quantity or product changed. The saved forecast is retained for comparison.'));
       if (data.currentPreview) {

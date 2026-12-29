@@ -343,6 +343,12 @@
 .calendar-task-move-form label {display:grid;gap:.25rem;min-width:0}
 .calendar-task-move-form input {width:100%;min-width:0;box-sizing:border-box}
 .calendar-task-move-form button {justify-self:start;width:auto}
+.adaptive-estimate-editor,.adaptive-full-record {min-width:0;max-width:100%;margin:.35rem 0;padding:.4rem;border:1px solid #cbd5e1;border-radius:.35rem;}
+.adaptive-estimate-editor summary,.adaptive-full-record summary {cursor:pointer;font-weight:600;font-size:.85rem;}
+.adaptive-estimate-editor .capacity-grid,.adaptive-full-record .capacity-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.4rem;}
+.adaptive-estimate-editor input,.adaptive-full-record input {max-width:100%;box-sizing:border-box;}
+.adaptive-estimate-editor button,.adaptive-full-record button {width:auto;min-height:32px;padding:.3rem .6rem;margin:.25rem .25rem .25rem 0;white-space:normal;}
+.adaptive-full-record > div > p,.adaptive-estimate-editor p {margin:.3rem 0;font-size:.85rem;}
 .consolidated-production-card[draggable="true"] {cursor:grab}
 .consolidated-production-card.calendar-card-locked {cursor:default;border-style:solid}
 .consolidated-production-card.calendar-card-locked>.calendar-card-lock-status {color:#59636b;font-weight:600}

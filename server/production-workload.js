@@ -36,7 +36,7 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
       const hours=completed?0:!legacyReference&&valid(remaining?.seconds)?remaining.seconds/3600:null;
       const row={batchId:batch.id,product:batch.name,requirementId:requirement.id,name:requirement.name,
         processKey:requirement.processKey||null,phase:requirement.phase,priority:batch.priority||2,
-        status:requirement.status,cookDate:batch.cookDate,deadline:batch.target||null,hours,
+        status:requirement.status,completionUnconfirmed:state?.completionUnconfirmed||false,rateProvenance:state?.rateProvenance||requirement.rateProvenance||null,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,deadline:batch.target||null,hours,
         uncertain:!completed&&(!remaining||remaining.uncertain||remaining.conflict),completed,
         completedAt:requirement.completion?.completedAt||null,forecastId:model.currentForecast?.id||null,
         dependencies:requirement.review?.dependencies||[],pending:model.schedule?.pending||false,
@@ -88,7 +88,7 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
     let recognized=0;
     for(const batch of batches)for(const req of batch.requirements){
       if(!byRequirement.has(key(batch.id,req.id)))continue;
-      for(const alloc of req.allocations||[])if(alloc.work_date===day.date&&accounted.has(alloc.allocation_id)){recognized+=alloc.minutes/60;if(alloc.legacy_task_id)replaced.add(alloc.legacy_task_id);}
+      for(const alloc of req.allocations||[])if(alloc.work_date===day.date&&accounted.has(alloc.allocation_id)){recognized+=day.creditedAllocationHours?.[alloc.allocation_id]??alloc.minutes/60;if(alloc.legacy_task_id)replaced.add(alloc.legacy_task_id);}
     }
     for(const entry of day.legacy||[])if(entry.requirementId&&byRequirement.has(key(entry.batchId,entry.requirementId))&&!replaced.has(entry.taskId)&&!batches.find(batch=>batch.id===entry.batchId)?.requirements.find(req=>req.id===entry.requirementId)?.allocations?.length)recognized+=entry.hours;
     const other=Math.max(0,day.scheduled-recognized);

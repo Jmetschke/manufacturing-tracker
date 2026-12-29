@@ -201,7 +201,7 @@ function review(version, forPublish = false) {
         gap(outputIssues.join(' ') || 'Confirm how finished output and packaging materials are calculated.');
       }
     }
-    if (req.approval&&!retiredStandardRate(config,req.approval)) approved++;
+    if (req.adaptiveRate&&config.standardized||req.approval&&!retiredStandardRate(config,req.approval)) approved++;
     else {
       missingRates++;
       const retired=retiredStandardRate(config,req.approval);

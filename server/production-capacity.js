@@ -77,7 +77,7 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
 }
 
 module.exports = function capacity({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,
-  snapshots,requirements,labor,requireAdmin,allocationGuard=async()=>{},rescheduleGuard=async()=>{},location='IL',clock=()=>new Date()}) {
+  snapshots,requirements,labor,requireAdmin,allocationGuard=async()=>{},rescheduleGuard=async()=>{},location='IL',clock=()=>new Date(),adaptive}) {
   const currentAvailability = `SELECT a.* FROM production_availability_events a JOIN (
     SELECT employee_id,kind,effective_date,MAX(revision) AS version FROM production_availability_events WHERE effective_date <= ?
     GROUP BY employee_id,kind,effective_date) latest ON latest.employee_id=a.employee_id AND latest.kind=a.kind
@@ -320,14 +320,16 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const calendar = (await labor.choices(undefined,undefined,{includeCompleted:true,strictProduct:true})).batches;
     const latest = savedRows || await snapshots.latestFor(calendar.map(batch=>batch.id));
     const byBatch = new Map(latest.map(row=>[row.batch_id,row]));
-    return calendar.map(batch=>{
+    const adaptiveContext=adaptive?await adaptive.context():null;
+    return Promise.all(calendar.map(async batch=>{
       const candidate = byBatch.get(batch.id);
       const saved=batch.processPlan&&candidate?.profile_version_id!==batch.processPlan.profileVersionId?null:candidate;
       const legacyTimingRetired=Boolean(saved&&require('./production-forecast-snapshots').usesRetiredStandardLabor(saved));
+      const planningEstimate=adaptiveContext?await adaptive.batchEstimates(batch,adaptiveContext,saved):null;
       return { id:batch.id,itemId:batch.item_id,name:batch.label,date:batch.date,snapshotId:saved?.id ?? null,legacyTimingRetired,legacyReference:!batch.processPlan,
         stale:Boolean(saved && (legacyTimingRetired||Number(batch.units || 0)!==(saved.batch.quantity ?? 0) || batch.item_id!==saved.item_id)),
-        estimate:saved?.estimate ?? null };
-    });
+        estimate:saved?.estimate ?? null,planningEstimate };
+    }));
   }
 
   async function dashboard(from,to,hypothetical,projection,calendarProjection) {
@@ -378,6 +380,35 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       }
     }
     const legacy = legacyAllocations(effectiveCalendar,parseCalendar,from,to,resolve);
+    // Explicit allocations remain durable. A dated standardized process with no
+    // explicit allocation reserves its active estimate exactly once.
+    const completed=new Set(),remainingByRequirement=new Map(),adaptiveTasks=[];
+    for(const row of effectiveCalendar){const payload=parseCalendar(row.tasks);
+      for(const {batch} of batches(payload)){
+        const planning=byBatch.get(batch.batch_id)?.planningEstimate;if(!planning)continue;
+        for(const line of planning.rows){const identity=key(batch.batch_id,line.id,'');
+          if(batch.checklist?.[line.processKey])completed.add(identity);
+          else if(planning.full?.valid)remainingByRequirement.set(identity,(planning.full.remaining?.[line.processKey]||0));
+          else if(line.laborSeconds!=null)remainingByRequirement.set(identity,line.laborSeconds/3600);
+        }
+      }
+      for(const {task} of generatedTasks(payload))if(task.processKey&&task.requirementId)adaptiveTasks.push(task);
+    }
+    const explicitAssignments=new Set(allocations.map(row=>key(row.batch_id,row.requirement_id,'')));
+    const fullBudgets=new Map([...remainingByRequirement].filter(([identity])=>byBatch.get(JSON.parse(identity)[0])?.planningEstimate?.full?.valid));
+    allocations.sort((a,b)=>a.work_date.localeCompare(b.work_date)||String(a.allocation_id).localeCompare(String(b.allocation_id)));
+    for(const entry of allocations){const identity=key(entry.batch_id,entry.requirement_id,'');if(completed.has(identity))entry.minutes=0;else if(fullBudgets.has(identity)){entry.minutes=Math.min(entry.minutes,fullBudgets.get(identity)*60);fullBudgets.set(identity,Math.max(0,fullBudgets.get(identity)-entry.minutes/60));}}
+    for(let i=allocations.length-1;i>=0;i--)if(allocations[i].minutes===0)allocations.splice(i,1);
+    legacy.sort((a,b)=>a.date.localeCompare(b.date));
+    for(const entry of legacy){const identity=key(entry.batchId,entry.requirementId,'');if(completed.has(identity)){entry.hours=0;entry.assignments=[];}else if(fullBudgets.has(identity)){let limit=explicitAssignments.has(identity)?0:fullBudgets.get(identity);entry.assignments=entry.assignments.map(assignment=>{const amount=Math.min(assignment.hours,limit);limit-=amount;return {...assignment,hours:amount};}).filter(assignment=>assignment.hours>0);entry.hours=entry.assignments.reduce((sum,assignment)=>sum+assignment.hours,0);fullBudgets.set(identity,Math.max(0,fullBudgets.get(identity)-entry.hours));}}
+    for(let i=legacy.length-1;i>=0;i--)if(legacy[i].hours===0&&(completed.has(key(legacy[i].batchId,legacy[i].requirementId,''))||byBatch.get(legacy[i].batchId)?.planningEstimate?.full?.valid))legacy.splice(i,1);
+    for(const task of adaptiveTasks){
+      const batch=byBatch.get(task.batch_id),planning=batch?.planningEstimate,identity=key(task.batch_id,task.requirementId,'');
+      if(!planning||completed.has(identity)||!task.scheduleDate||task.scheduleDate<from||task.scheduleDate>to||Number(task.days||1)!==1||explicitAssignments.has(identity)||legacy.some(row=>row.taskId===task.batch_task_id))continue;
+      const amount=remainingByRequirement.get(identity);
+      if(amount===0)continue;
+      legacy.push({date:task.scheduleDate,name:task.text,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,generated:true,adaptive:true,hours:amount??0,unresolved:amount==null,assignments:amount==null?[]:[{employeeId:null,hours:amount}]});
+    }
     const allocationsByRequirement = new Map();
     for (const entry of allocations) {
       const id = key(entry.snapshot_id,entry.requirement_id,'');
@@ -439,7 +470,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         } else unassigned+=amount;
       }
       const replacements = new Set();
-      const creditedAllocations = [], creditedLegacy=[];
+      const creditedAllocations = [], creditedLegacy=[],creditedAllocationHours={};
       for (const entry of dayAllocations) {
         const planned = byBatch.get(entry.batch_id), amount = entry.minutes/60;
         const line = planned?.estimate?.rows.find(row=>row.id===entry.requirement_id);
@@ -451,6 +482,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
           creditedForecast += amount;
           credit(amount,entry.employee_id,line?.phase,entry.employee_id!=null,line?.processKey);
           creditedAllocations.push(entry.allocation_id);
+          creditedAllocationHours[entry.allocation_id]=amount;
         }
         if (!planned || planned.stale || planned.snapshotId!==entry.snapshot_id) warn('Scheduled allocation references an unavailable, stale, or superseded forecast.');
         if (line?.laborSeconds == null) warn('An allocated requirement has incomplete forecast demand.');
@@ -485,6 +517,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       let generated=null, unallocated=null;
       for (const cook of cooks) {
         if(cook.legacyReference){warn('Legacy batch requires standardized transition before forecasting. Existing allocations remain booked.');continue;}
+        if(cook.planningEstimate){const plan=cook.planningEstimate;if(plan.knownLaborSeconds!=null)generated=(generated??0)+plan.knownLaborSeconds/3600;if(plan.totalLaborSeconds==null&&!plan.full?.valid)warn('A scheduled cook has missing labor estimates.');continue;}
         if (!cook.estimate) { warn('A scheduled cook has no saved forecast.'); continue; }
         if (cook.stale) { warn('A scheduled cook has a stale saved forecast.'); continue; }
         if (cook.estimate.knownLaborSeconds!=null) generated=(generated??0)+cook.estimate.knownLaborSeconds/3600;
@@ -545,7 +578,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         driving:total('drivingHours'),scheduledWorking:total('scheduledWorking'),vault:total('vaultHours'),otherUnavailable:total('otherUnavailableHours'),
         available,scheduledForecast,creditedForecast,scheduledLegacy,scheduledFacility,scheduledProduction:scheduled-scheduledFacility,scheduled,assigned,unassigned,phases,processHours,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
-        scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedLegacy,
+        scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedAllocationHours,creditedLegacy,
         cooks:cooks.map(({estimate,...cook})=>({...cook,rateSources:[...new Set((estimate?.rows||[]).map(row=>row.rateProvenance?.label).filter(Boolean))]}))};
     });
     const complete=results.every(row=>row.capacity.complete);

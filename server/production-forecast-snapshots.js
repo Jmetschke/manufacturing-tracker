@@ -116,7 +116,7 @@ module.exports = function createForecastSnapshots({ allSql, getSql, runSql, with
       if(batch.processPlan?batch.processPlan.profileVersionId!==version.id:version.config.standardized)throw fail('Use the batch’s reviewed production profile. Transition an existing batch before using a standardized profile.',409);
       const { batchBasis } = version.config;
       if (!batchBasis.confirmed || body.basis !== batchBasis.unit) throw fail('Confirm that the calendar quantity uses the selected profile’s scheduled basis.');
-      const estimate = await requirements.calculateForecast(version,{ batchQuantity:batch.quantity, apply:body.apply, skip:body.skip,
+      const estimate = await requirements.calculateForecast(version,{ batchId,batchQuantity:batch.quantity, apply:body.apply, skip:body.skip,
         occurrences:body.occurrences },tx);
       if((estimate.rateResolutionRevision||body.rateResolutionRevision)&&estimate.rateResolutionRevision!==body.rateResolutionRevision)
         throw fail('Resolved average evidence changed or has not been reviewed. Calculate the current forecast before saving.',409);

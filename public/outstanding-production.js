@@ -216,7 +216,10 @@ window.OutstandingProduction=(()=>{
           (row.completion.employeeId?' · '+(people.find(person=>person.id===row.completion.employeeId)?.name||'Employee '+row.completion.employeeId):'') :
           row.progress==null?'Progress not reported':'Approximate progress · '+row.progress+'%'),
         reviewForm(model,row,reload,people));
-      if(row.rateProvenance)entry.append(node('p','Saved forecast rate · '+(row.rateProvenance.label||row.rateProvenance.source.replaceAll('_',' '))));
+      if(row.rateProvenance)entry.append(node('p','Labor estimate source · '+(row.rateProvenance.label||row.rateProvenance.source.replaceAll('_',' '))));
+      const state=model.progress?.requirements.find(line=>line.id===row.id);
+      if(state?.completionUnconfirmed)entry.append(node('p','Completion Unconfirmed — Full Labor Recorded'));
+      if(batch.processPlan&&row.processKey)window.AdaptiveLabor?.editor(entry,{batchId:batch.id,processKey:row.processKey,name:row.name,quantity:Number(batch.quantity),unit:batch.basis,rate:row.rateProvenance,reload});
       if(row.potentialExcess>0)entry.append(node('p',hours(row.potentialExcess)+' potential excess if earlier allocations are confirmed against this requirement.'));
       if(row.futureOnComplete)entry.append(node('p','Future allocations remain. Review and explicitly keep or cancel them.'));
       if(batch.snapshotId && batch.forecastStatus!=='stale')entry.append(allocationForm(model,row,people,reload));
@@ -406,6 +409,8 @@ window.OutstandingProduction=(()=>{
             const row=lookup.get(entry.batchId+':'+entry.requirementId)||entry;
             const card=node('article');card.append(button(row.product+' · '+row.name,()=>original({id:row.batchId,cookDate:row.cookDate}),notice),
               node('p','Batch '+row.batchId+' · '+label(row.status)+' · Priority '+row.priority+' · '+hours(entry.hours??row.hours)+(entry.date?' · '+entry.date:'')+(entry.afterDeadline?' · Beyond deadline':'')+(row.projectionReason?' · '+row.projectionReason:'')));
+            if(row.completionUnconfirmed)card.append(node('p','Completion Unconfirmed — Full Labor Recorded'));
+            if(row.processKey&&!row.completed)window.AdaptiveLabor?.editor(card,{batchId:row.batchId,processKey:row.processKey,name:row.name,quantity:Number(row.quantity),unit:row.basis,rate:row.rateProvenance,reload:load});
             drill.append(card);
           }
           if(!entries.length)drill.append(node('p','No contributing requirements.'));

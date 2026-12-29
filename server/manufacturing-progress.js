@@ -77,6 +77,8 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,laborAllocati
   const states=new Map(batch.requirements.map(row=>[row.id,row]));
   const baseline=new Map((original?.estimate.rows||[]).map(line=>[line.id,line]));
   const rows=current?.estimate.rows||(batch.processPlan?batch.requirements.filter(row=>row.processKey).map(row=>({id:row.id,name:row.name,phase:row.phase,processKey:row.processKey,processScope:row.measurementScope,laborSeconds:null})):[]);
+  const planningRows=new Map((batch.planningEstimate?.rows||[]).map(row=>[row.id,row]));
+  const fullLabor=batch.planningEstimate?.full;
   const recordedActualSeconds=finite(actual?.finalized)?actual.finalized/1000:null;
   const reviewedRows=new Map((laborAllocation?.rows||[]).map(row=>[row.id,row]));
   const supplemental=[...reviewedRows.values()].filter(row=>finite(row.manualAdditionalMs));
@@ -110,7 +112,10 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,laborAllocati
     const different=baseline.has(line.id)&&measurementScope(baseline.get(line.id))!==scope;
     const recordedScope=state.review?.measurementScope;
     const comparable=recordedScope ? recordedScope===scope : !different;
-    const remaining=workRemaining(line,state,reviewedQuantities[line.id]??state.review?.quantityEvidence,comparable);
+    const active=planningRows.get(line.id);
+    let remaining=workRemaining(active?.laborSeconds!=null||active?.adaptiveMissing?active:line,state,reviewedQuantities[line.id]??state.review?.quantityEvidence,comparable);
+    const completionUnconfirmed=fullLabor?.valid&&state.processKey&&state.status!=='completed'&&!excluded.has(state.status)&&state.status!=='closed';
+    if(completionUnconfirmed){const seconds=(fullLabor.remaining?.[state.processKey]||0)*3600+(state.review?.reworkSeconds||0);remaining={seconds,minimum:seconds,source:'full_labor_recorded_completion_unconfirmed',uncertain:false,conflict:false,reworkSeconds:state.review?.reworkSeconds||0};}
     const allocations=state.allocations||[];
     const prerequisites=(state.review?.dependencies||[]).map(dependency=>{
       const prior=states.get(dependency.id);
@@ -130,7 +135,7 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,laborAllocati
     return {id:line.id,name:line.name,phase:line.phase,status:state.status||'unresolved',progress:state.progress??null,
       completion:state.completion??null,progressSource:state.review?.progressSource??(state.review?'administrative_review':null),
       progressAt:state.review?.recordedAt??null,overdue:!pendingSchedule&&Boolean(state.overdue),comparable,
-      issues:line.issues||[],approvedSeconds:finite(line.laborSeconds)?line.laborSeconds:null,
+      issues:active?.issues||line.issues||[],approvedSeconds:finite(line.laborSeconds)?line.laborSeconds:null,planningSeconds:active?.laborSeconds??line.laborSeconds??null,rateProvenance:active?.rateProvenance??line.rateProvenance??null,completionUnconfirmed:Boolean(completionUnconfirmed),
       attributedSeconds:finite(attributed)?attributed/1000:null,phaseSeconds,reviewedLaborSeconds:finite(reviewedRows.get(line.id)?.reviewedTotalMs)?reviewedRows.get(line.id).reviewedTotalMs/1000:null,waitingSeconds:line.waitingSeconds??null,
       remaining,prerequisites,allocations,futureSeconds,coveredSeconds:comparableRemaining===null?null:Math.min(comparableRemaining,futureSeconds),quantityEvidence:reviewedQuantities[line.id]??state.review?.quantityEvidence??null,
       gapSeconds:comparableRemaining===null?null:Math.max(0,comparableRemaining-futureSeconds),

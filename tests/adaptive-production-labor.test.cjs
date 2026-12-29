@@ -1,0 +1,26 @@
+const {test}=require('node:test');const assert=require('node:assert/strict');
+const {reconcile,totalAt,validateSessions}=require('../server/adaptive-production-labor');
+const keys=['cooking','postCookingProcessing','packaging','sealed','counted','finalCountEnteredMetrc'];
+const manual=Object.fromEntries(keys.map((key,index)=>[key,{source:'local_manual',referenceQuantity:1000,fixedSeconds:0,secondsPerUnit:[10,6,16,4,3,1][index]*3.6}]));
+const sample=(quantity,hours,processSeconds={})=>({id:'sample'+quantity,batchId:'batch'+quantity,quantity,seconds:hours*3600,processSeconds});
+const hours=(rates,quantity)=>keys.map(key=>totalAt(rates[key],quantity)/3600);
+test('40 hour manual distribution reconciles to 30 hours without inventing task measurements',()=>{
+ const result=reconcile(manual,[sample(1000,30)],keys);assert.deepEqual(hours(result.rates,1000).map(value=>Number(value.toFixed(8))),[7.5,4.5,12,3,2.25,.75]);assert.equal(result.sample.secondsPerUnit,108);assert.equal(result.rates.cooking.source,'local_reconciled');assert.equal(result.rates.cooking.original,manual.cooking);assert.deepEqual(result.issues,[]);
+});
+test('weighted quantity samples and fixed components preserve the original labor shape',()=>{
+ const mixed={...manual,cooking:{...manual.cooking,fixedSeconds:18000,secondsPerUnit:18}};
+ const samples=[sample(1000,30),sample(2000,50)];const result=reconcile(mixed,samples,keys);
+ assert.equal(result.sample.secondsPerUnit,80*3600/3000);
+ assert.ok(Math.abs(samples.reduce((sum,row)=>sum+hours(result.rates,row.quantity).reduce((a,b)=>a+b),0)-80)<1e-8);
+ assert.equal(result.rates.cooking.fixedSeconds/result.rates.cooking.secondsPerUnit,1000);
+});
+test('direct process evidence replaces its share and only the residual is reconciled',()=>{
+ const result=reconcile(manual,[sample(1000,30,{cooking:6*3600})],keys);assert.equal(result.rates.cooking.source,'local_completed_batch');assert.ok(Math.abs(hours(result.rates,1000)[0]-6)<1e-8);assert.ok(Math.abs(hours(result.rates,1000).reduce((a,b)=>a+b)-30)<1e-8);assert.equal(result.rates.packaging.source,'local_reconciled');
+ const bad=reconcile(manual,[sample(1000,30,{cooking:31*3600})],keys);assert.equal(bad.rates.cooking.source,'local_manual');assert.match(bad.issues[0],/conflict/);
+ const incomplete=reconcile({cooking:manual.cooking},[sample(1000,30)],keys);assert.equal(incomplete.rates.packaging,undefined);assert.match(incomplete.issues[0],/distribution/);
+});
+test('labor verification counts simultaneous distinct employees and rejects unresolved or overlapping records',()=>{
+ const row={id:'one',batch_id:'batch',item_id:2,employee_id:1,started_at:'2026-12-29T08:00:00Z',finished_at:'2026-12-29T09:00:00Z',active_ms:3600000,status:'finished',review_status:'none'};
+ const batch={id:'batch',itemId:2,processPlan:{}};assert.equal(validateSessions([row,{...row,id:'two',employee_id:2}],batch),7200);
+ assert.throws(()=>validateSessions([row,{...row,id:'two'}],batch),/Overlapping/);assert.throws(()=>validateSessions([{...row,status:'running'}],batch),/Resolve/);assert.throws(()=>validateSessions([row],{...batch,processPlan:{transition:{recordedAt:'2026-12-30'}}}),/pre-transition/);
+});
