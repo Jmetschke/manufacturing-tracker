@@ -97,10 +97,14 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     ]);
     const saved=retained.map(row=>({...row,...JSON.parse(row.snapshot_json)}));
     const savedByBatch=new Map(saved.map(row=>[row.batch_id,row]));
-    const receiptByTask=new Map(),legacyReceiptBatches=new Set();
+    const receiptByTask=new Map(),legacyReceiptBatches=new Set(),laborEntriesByBatch=new Map();
     for(const receipt of receipts){
       if(receipt.legacy)legacyReceiptBatches.add(receipt.batchId);
       for(const task of receipt.tasks)if(!task.identityOnly)receiptByTask.set(scopeKey(receipt.batchId,task.id),{receipt,task});
+      for(const entry of receipt.laborEntries||[]){
+        if(!laborEntriesByBatch.has(receipt.batchId))laborEntriesByBatch.set(receipt.batchId,new Map());
+        laborEntriesByBatch.get(receipt.batchId).set(entry.id,entry);
+      }
     }
     const forecasts=await capacity.demandCatalog(saved);
     const dateNow=facilityDay();
@@ -214,7 +218,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
         forecastStatus:!forecast?.estimate?'missing':forecast.stale?'stale':forecast.estimate.totalLaborSeconds==null?'incomplete':'complete',
         pending:forecast?.estimate?.pending || [],historical,closed,legacyDone,legacyManaged,priority,target:record?.target || null,review:record,
         generatedTaskIds:generatedTasks(parseCalendar(row.tasks)||{}).filter(({task})=>task.batch_id===id).map(({task})=>task.batch_task_id),
-        legacyProductionHistory:legacyHistory||null,legacyAssignmentsArchived:archive.allArchived,archivedAssignmentCount:archive.assignmentCount,archivedTasks:archive.archivedTasks.map(({task})=>task),checklist:{checked,total:applicableKeys.length,steps:entry.batch.checklist || {}},requirements,worklist,scheduledTasks,missingCalendar:Boolean(missingCalendar),
+        reviewedLaborEntries:plan?[...(laborEntriesByBatch.get(id)?.values()||[])].filter(entry=>requirements.some(req=>req.id===entry.id&&req.measurementScope===entry.scope)):[],legacyProductionHistory:legacyHistory||null,legacyAssignmentsArchived:archive.allArchived,archivedAssignmentCount:archive.assignmentCount,archivedTasks:archive.archivedTasks.map(({task})=>task),checklist:{checked,total:applicableKeys.length,steps:entry.batch.checklist || {}},requirements,worklist,scheduledTasks,missingCalendar:Boolean(missingCalendar),
         warnings:[...(!plan&&!closed?['Legacy production batch: review transition to standard processes before new forecasting.']:[]),...(plan?.provisional?['Standard processes are assigned. Publish and review a product profile before forecasting or measured average eligibility.']:[]),...(legacyHistory?.schedulingConflict?['Original legacy assignments span multiple dates. Review standard process scheduling.']:[]),...(checked?['Checklist activity requires review before confirming specific requirements.']:[]),
           ...(!permanent?['This legacy batch needs a permanent calendar identity before it can be scheduled or reviewed here.']:[]),
           ...(missingCalendar?['This batch is retained from forecast or review history. Its current calendar entry is unavailable.']:[]),
@@ -252,8 +256,15 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       labor.batchActuals?.(ids,batches)||Promise.all(batches.map(async row=>[row.id,await labor.batchActual(row.id,row.itemId)])).then(entries=>new Map(entries)),
       scheduleHistory(ids),evidence.progressOutput?.(ids)||new Map()
     ]);
+    const allocations=new Map();
+    // The authoritative receipt contains an inclusive process total. Only add
+    // the portion not already accounted for by employee sessions.
+    for(const batch of batches.filter(row=>row.reviewedLaborEntries?.length)){
+      const allocation=await laborAllocation.model({batch,checklistConfirmations:[{laborEntries:batch.reviewedLaborEntries}]});
+      allocations.set(batch.id,allocation);
+    }
     return new Map(batches.map(batch=>[batch.id,calculateManufacturingProgress({batch,snapshots:history.get(batch.id),
-      actual:actual.get(batch.id),output:outputs.get(batch.id),reviewedQuantities:linkedQuantities(batch,outputs.get(batch.id)),
+      actual:actual.get(batch.id),laborAllocation:allocations.get(batch.id),output:outputs.get(batch.id),reviewedQuantities:linkedQuantities(batch,outputs.get(batch.id)),
       schedule:journal.get(batch.id),today:facilityDay()})]));
   }
 
@@ -410,6 +421,8 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       attribution=data[2].status==='fulfilled'?data[2].value:null;
       if(data[3].status==='fulfilled'&&data[3].value)attribution={...attribution,phase:data[3].value};
       if(data.some(row=>row.status==='rejected')) evidenceWarning='Some actual labor or output evidence could not be retrieved.';
+    }else if(batch.processPlan){
+      try{actual=await labor.batchActual(id,null,batch);}catch{evidenceWarning='Actual employee labor could not be retrieved.';}
     }
     const original=history.snapshots.at(-1),latest=history.snapshots[0];
     const left=new Map((original?.estimate.rows||[]).map(row=>[row.id,row]));
@@ -423,10 +436,10 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const schedule=journal.get(id)||[];
     const result={batch,history:history.snapshots,currentPreview,actual,output,evidenceWarning,reconciliation,
       checklistConfirmations:await confirmations?.history(id) || [],
-      progress:calculateManufacturingProgress({batch,snapshots:history.snapshots,actual,output,attribution,reviewedQuantities:linkedQuantities(batch,grouped.get(id)),schedule,today:facilityDay()}),
       reviews:(await allSql('SELECT * FROM production_work_reviews WHERE batch_id=? ORDER BY recorded_at DESC,revision DESC LIMIT 100',[id])).map(row=>({requirementId:row.requirement_id,...review(row)}))};
+    if(batch.processPlan)result.laborAllocation=await laborAllocation.model(result);
+    result.progress=calculateManufacturingProgress({batch,snapshots:history.snapshots,actual,laborAllocation:result.laborAllocation,output,attribution,reviewedQuantities:linkedQuantities(batch,grouped.get(id)),schedule,today:facilityDay()});
     if(batch.processPlan){
-      result.laborAllocation=await laborAllocation.model(result);
       result.measurementProfile=await profiles.find(batch.profileVersionId).catch(()=>null);
       const sessions=await allSql('SELECT * FROM production_labor_effective_sessions WHERE batch_id=? ORDER BY id',[id]);
       const overlaps=await allSql(`SELECT 1 FROM production_labor_effective_sessions s JOIN production_labor_sessions other

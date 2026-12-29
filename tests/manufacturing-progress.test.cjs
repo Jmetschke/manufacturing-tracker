@@ -235,3 +235,30 @@ test('performance totals use the same comparable cohorts for estimate and actual
   assert.equal(performanceTotals([row(0,5)]).fraction,null);
   assert.equal(performanceTotals([]).actualSeconds,null);
 });
+
+test('reviewed inclusive process totals supplement recorded labor once and leave unknown work uncertain',()=>{
+  const requirements=[{id:'cook',name:'Cooking',phase:'Cooking',processKey:'cooking',status:'completed',measurementScope:'cook-scope'},
+    {id:'pack',name:'Packaging',phase:'Packaging',processKey:'packaging',status:'ready',measurementScope:'pack-scope'}];
+  const batch={id:'fixture',cookDate:'2026-12-28',processPlan:{},requirements};
+  const actual={finalized:3600000,open:0,pending:0,unlinked:0};
+  const allocation={rows:[{id:'cook',directMs:3600000,allocatedMs:0,reviewedTotalMs:5400000,manualAdditionalMs:1800000},
+    {id:'pack',directMs:0,allocatedMs:0,reviewedTotalMs:null,manualAdditionalMs:null}]};
+  const first=calculateManufacturingProgress({batch,actual,laborAllocation:allocation});
+  assert.equal(first.expected.recordedActualSeconds,3600);
+  assert.equal(first.expected.reviewedAdditionalSeconds,1800);
+  assert.equal(first.expected.actualSeconds,5400);
+  assert.equal(first.requirements[0].reviewedLaborSeconds,5400);
+  assert.equal(first.requirements[1].reviewedLaborSeconds,null);
+  assert.equal(first.requirements[0].remaining.seconds,0);
+  assert.equal(first.requirements[1].remaining.seconds,null);
+  assert.equal(first.finalizedComplete,false);
+  allocation.rows[0]={...allocation.rows[0],reviewedTotalMs:7200000,manualAdditionalMs:3600000};
+  const corrected=calculateManufacturingProgress({batch,actual,laborAllocation:allocation});
+  assert.equal(corrected.expected.actualSeconds,7200);
+  allocation.rows[0].manualAdditionalMs=null;
+  const unresolved=calculateManufacturingProgress({batch,actual,laborAllocation:allocation});
+  assert.equal(unresolved.expected.actualSeconds,3600);
+  assert.equal(unresolved.requirements[0].reviewedLaborSeconds,7200);
+  assert.equal(unresolved.variance.projection,null);
+  assert.ok(unresolved.warnings.some(warning=>warning.includes('Resolve employee labor allocations')));
+});

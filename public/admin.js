@@ -5062,6 +5062,7 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       }
       if(!compact&&data.measurementEligibility){const status=document.createElement('p');status.textContent=data.measurementEligibility.eligible?'Verified measurement evidence':'Measurement review · '+data.measurementEligibility.reasons.join(', ');panel.append(status);}
       const combined=document.createElement('p');combined.textContent='Recorded employee sessions · '+(data.actual?.finalized==null?'Unknown':(data.actual.finalized/3600000).toFixed(2)+' person-hours');panel.append(combined);
+      if(data.progress.expected?.reviewedAdditionalSeconds!=null){const actual=document.createElement('p');actual.textContent='Known combined actual labor · '+(data.progress.expected.actualSeconds/3600).toFixed(2)+' person-hours (includes reviewed labor)';panel.append(actual);}
       for(const line of data.batch.requirements.filter(row=>!['cancelled','closed','not_applicable'].includes(row.status))){
         const row=document.createElement('div');row.className=compact?'calendar-quick-task':'capacity-grid';panel.append(row);
         const complete=input(line.name+' complete','checkbox',row);complete.checked=line.status==='completed';
@@ -5075,7 +5076,7 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
         const allocation=data.laborAllocation?.rows.find(task=>task.id===line.id);
         const recorded=allocation?(allocation.directMs+allocation.allocatedMs)/1000:actual?.attributedSeconds??actual?.phaseSeconds;
         const reliable=recorded>0?recorded:null;
-        if(compact){const info=document.createElement('small');info.textContent=reliable!=null?'Recorded/allocated: '+(reliable/3600).toFixed(2)+' h':prior?.seconds!=null?'Reviewed actual labor':line.status==='completed'?'Completed · missing labor':'Labor unknown';row.append(info);}
+        if(compact){const info=document.createElement('small');info.textContent=allocation?.reviewedTotalMs!=null?'Saved reviewed total: '+(allocation.reviewedTotalMs/3600000).toFixed(2)+' h':prior?.seconds!=null?'Previous reviewed total · review current labor evidence':reliable!=null?'Recorded/allocated: '+(reliable/3600).toFixed(2)+' h':line.status==='completed'?'Completed · missing labor':'Labor unknown';row.append(info);}
         if(prior){hours.value=prior.seconds==null?'':String(prior.seconds/3600);hours.title='Previous reviewed total';}
         else if(reliable!=null){hours.value=String(reliable/3600);hours.title='Existing attributed person-hours for review';}hours.placeholder='Unknown';
         const mode=document.createElement('select');mode.setAttribute('aria-label',line.name+' measurement type');
@@ -5084,7 +5085,7 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
         if(!compact&&(reliable!=null||prior?.seconds!=null)){
           const use=document.createElement('button');use.type='button';use.textContent='Use existing labor for review';use.onclick=()=>{hours.value=(prior?.seconds??reliable)/3600;mode.value=prior?'correction':'total';hours.dispatchEvent(new Event('input'));};labor.append(use);
         }
-        const field={line,complete,hours,mode,edited:false};hours.oninput=()=>{field.edited=true;};
+        const field={line,complete,hours,mode,initialHours:hours.value,edited:false};hours.oninput=hours.onchange=()=>{field.edited=true;};
         mode.onchange=()=>{
           field.edited=true;
           hours.disabled=mode.value==='clear';
@@ -5096,18 +5097,41 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
       const controls=document.createElement('div');controls.className='readiness-controls';panel.append(controls);
       const metrc=input('Explicitly confirm Final Count in METRC','checkbox'),laborReview=document.createElement('details'),laborTitle=document.createElement('summary');laborTitle.textContent='Labor correction review';laborReview.append(laborTitle);panel.append(laborReview);
       const basis=input('Confirm combined employee person-hours, counted once across processes','checkbox',laborReview),reviewer=input('Declared reviewing administrator','text',laborReview),reason=input('Correction reason / note','text',laborReview);
-      if(compact){laborReview.open=true;reviewer.value='Administrator';reviewer.parentElement.hidden=true;}
+      // The input labels already establish the unit and inclusive-total basis.
+      // Keep the confirmation visible, with that routine basis selected by default.
+      basis.checked=true;reviewer.value='Administrator';
+      if(compact){laborReview.open=true;reviewer.parentElement.hidden=true;const hint=document.createElement('small');hint.textContent='Enter combined person-hours across employees, including any recorded sessions. A reason is required when correcting saved hours or entering zero.';laborReview.append(hint);}
       const save=document.createElement('button');save.type='button';save.textContent='Save completion and labor';controls.append(save);
       const waitConfirmation=fields.some(row=>row.line.review?.dependencies?.some(dependency=>dependency.waitHours>0))?input('Confirm all required waiting periods actually elapsed (historical correction)','checkbox'):null;
+      const saveStatus=document.createElement('p');saveStatus.setAttribute('role','status');saveStatus.className='completion-save-status';controls.append(saveStatus);
       let pending=null;
-      save.onclick=async()=>{save.disabled=true;try{
-        const entries=fields.map(row=>({id:row.line.id,completed:row.complete.checked,hours:row.edited&&row.hours.value!==''&&row.mode.value!=='clear'?Number(row.hours.value):null,mode:row.edited?row.mode.value:'total'}));
-        const metadata=worklist?dailyMetrcBatches.find(entry=>administrativeBatchId(entry)===batchId&&entry.metadataBaseRevision===model.calendarRevision):null;
-        const body={calendarRevision:metadata?.revision??model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,confirmedHistoricalWaits:waitConfirmation?.checked===true,entries};
-        const fingerprint=JSON.stringify(body);if(pending?.fingerprint!==fingerprint)pending={fingerprint,requestId:crypto.randomUUID()};
-        const result=await adminFetch(root+'/reconcile-completion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,requestId:pending.requestId})});
-        const value=await result.json();if(!result.ok)throw Error(value.message);await reload(value.batch.id);
-      }catch(error){message.textContent=error.message;}finally{save.disabled=false;}};
+      save.onclick=async()=>{
+        save.disabled=true;saveStatus.textContent='Saving…';saveStatus.classList.remove('error');
+        let committed=false;
+        try{
+          const entries=fields.map(row=>{
+            const edited=row.hours.value!==row.initialHours||row.edited&&(row.mode.value!=='total'||!latest.has(row.line.id));
+            return {id:row.line.id,completed:row.complete.checked,hours:edited&&row.hours.value!==''&&row.mode.value!=='clear'?Number(row.hours.value):null,mode:edited?row.mode.value:'total'};
+          });
+          if(entries.some(entry=>entry.hours!=null||entry.mode==='clear')&&!basis.checked){laborReview.open=true;basis.focus();throw Error('Confirm combined person-hours before saving.');}
+          if(entries.some(entry=>entry.mode==='clear'||entry.hours!=null&&(latest.has(entry.id)||entry.hours===0||entry.mode==='correction'))&&!reason.value.trim()){laborReview.open=true;reason.focus();throw Error('Enter a correction reason for changed or zero hours.');}
+          const metadata=worklist?dailyMetrcBatches.find(entry=>administrativeBatchId(entry)===batchId&&entry.metadataBaseRevision===model.calendarRevision):null;
+          const body={calendarRevision:metadata?.revision??model.calendarRevision,reviewer:reviewer.value,reason:reason.value,measurementBasis:basis.checked?'person-hours':null,metrcConfirmed:metrc.checked,confirmedHistoricalWaits:waitConfirmation?.checked===true,entries};
+          const fingerprint=JSON.stringify(body);if(pending?.fingerprint!==fingerprint)pending={fingerprint,requestId:crypto.randomUUID()};
+          // Keep the unsaved form visible even if the administrator session expires.
+          const result=await fetch(root+'/reconcile-completion',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,requestId:pending.requestId})});
+          if(result.status===401||result.status===403||result.type==='opaqueredirect')throw Error('Administrator access expired. Sign in again in another tab, then retry.');
+          const value=await result.json().catch(()=>null);
+          if(!result.ok)throw Error(value?.message||'Save failed (HTTP '+result.status+').');
+          if(!value?.batch?.id)throw Error('Save confirmation unavailable. Retry to verify the original request.');
+          committed=true;saveStatus.textContent='Completion and labor saved.';showMessage('Completion and labor saved.','success');
+          await reload(value.batch.id);
+        }catch(error){
+          saveStatus.classList.toggle('error',!committed);
+          saveStatus.textContent=committed?'Saved successfully. Refresh the workspace to see your changes.':(error.message||'Save failed.')+' Your changes remain entered.';
+          if(saveStatus.isConnected)saveStatus.scrollIntoView({block:'nearest'});
+        }finally{save.disabled=false;}
+      };
       if(compact&&!worklist){panel.dataset.loaded='true';return;}
       const all=document.createElement('button');all.type='button';all.textContent='Complete All';all.onclick=()=>{
         const final=fields.find(row=>row.line.processKey==='finalCountEnteredMetrc'&&row.line.status!=='completed');

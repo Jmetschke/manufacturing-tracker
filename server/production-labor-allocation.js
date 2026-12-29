@@ -24,12 +24,12 @@ async function initialize(runSql) {
 function create({allSql,runSql,withTransaction,labor,evidence,clock}) {
   async function model(detail,tx,selection) {
     const {batch}=detail;
-    if(!uuid(batch.id)||!batch.itemId)return null;
+    if(!uuid(batch.id)||!batch.itemId&&!batch.processPlan)return null;
     const history=await allSql('SELECT * FROM production_labor_allocation_events WHERE batch_id=? ORDER BY revision DESC',[batch.id],tx);
     const saved=history[0]?JSON.parse(history[0].payload):{sources:[],allocations:[]};
     const allRows=await allSql(`SELECT s.*,a.batch_id AS assigned_batch FROM production_labor_sessions s
       LEFT JOIN production_labor_assigned_sources a ON a.session_id=s.id
-      WHERE s.batch_id=? OR (s.batch_id IS NULL AND s.item_id=? AND (a.batch_id IS NULL OR a.batch_id=?)) ORDER BY s.id`,[batch.id,batch.itemId,batch.id],tx);
+      WHERE s.batch_id=? OR (s.batch_id IS NULL AND s.item_id=? AND (a.batch_id IS NULL OR a.batch_id=?)) ORDER BY s.id`,[batch.id,batch.itemId??null,batch.id],tx);
     const cutoff=batch.processPlan?.transition?.bulk?(batch.processPlan.transition.legacyCutoff||batch.processPlan.transition.recordedAt):null;
     const rows=cutoff?allRows.filter(row=>row.started_at>=cutoff):allRows;
     const selected=new Set(selection??saved.sources.filter(source=>rows.some(row=>row.id===source.id)).map(row=>row.id));
@@ -96,9 +96,9 @@ function create({allSql,runSql,withTransaction,labor,evidence,clock}) {
       remainingMs:poolMs-allocatedMs,unreliable,stale,selected:[...selected],
       candidates:candidateRows,
       rows:tasks.map(task=>{const reviewed=receipts.get(task.id),recorded=direct.get(task.id)+allocated.get(task.id);
-        const valid=reviewed?.scope===task.measurementScope&&reviewed?.sessionFingerprint===sessionFingerprint&&Number.isFinite(reviewed?.seconds);
+        const valid=reviewed?.scope===task.measurementScope&&reviewed?.sessionFingerprint===sessionFingerprint&&Number.isFinite(reviewed?.seconds)&&reviewed.seconds*1000>=recorded;
         return {id:task.id,name:task.name,scope:task.measurementScope,directMs:direct.get(task.id),allocatedMs:allocated.get(task.id),reviewedTotalMs:valid?reviewed.seconds*1000:null,
-          manualAdditionalMs:valid&&poolMs===allocatedMs&&!stale&&reviewed.seconds*1000>=recorded?reviewed.seconds*1000-recorded:null};}),
+          manualAdditionalMs:valid&&poolMs===allocatedMs&&!stale&&!unreliable?reviewed.seconds*1000-recorded:null};}),
       sources: sessions.map(row=>({id:row.id,revision:row.revision})),sourceBalances:[...sourceBalances],
       history:history.map(row=>({revision:row.revision,recordedAt:row.recorded_at,...JSON.parse(row.payload)}))};
   }

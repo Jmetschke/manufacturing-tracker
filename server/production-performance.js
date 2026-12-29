@@ -42,9 +42,10 @@ function aggregateRequirementPerformance(models,phase,requirement) {
         name:row.name,phase:row.phase,total:0,attributed:0,actualSeconds:0,forecastSeconds:0});
       const group=groups.get(key);
       group.total++;
-      if(row.attributedSeconds===null||row.approvedSeconds===null)continue;
+      const actual=row.reviewedLaborSeconds??row.attributedSeconds;
+      if(actual==null||row.approvedSeconds===null)continue;
       group.attributed++;
-      group.actualSeconds+=row.attributedSeconds;
+      group.actualSeconds+=actual;
       group.forecastSeconds+=row.approvedSeconds;
     }
   }

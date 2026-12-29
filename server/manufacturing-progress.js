@@ -70,14 +70,25 @@ function sequence(rows, states) {
   return ordered;
 }
 
-function calculateManufacturingProgress({batch,snapshots=[],actual,output,attribution,reviewedQuantities={},schedule=[],today=batch.cookDate}) {
+function calculateManufacturingProgress({batch,snapshots=[],actual,laborAllocation,output,attribution,reviewedQuantities={},schedule=[],today=batch.cookDate}) {
   const ordered=[...snapshots].sort((a,b)=>b.revision-a.revision);
   const original=ordered.at(-1);
   const current=(batch.legacyAssignmentsArchived||batch.archivedAssignmentCount)&&!batch.processPlan?null:ordered.find(snapshot=>snapshot.reviewNeeded===false&&(!batch.processPlan?.transition?.bulk||snapshot.profile_version_id===batch.processPlan.profileVersionId&&snapshot.estimate.rows.every(row=>row.processKey)));
   const states=new Map(batch.requirements.map(row=>[row.id,row]));
   const baseline=new Map((original?.estimate.rows||[]).map(line=>[line.id,line]));
   const rows=current?.estimate.rows||(batch.processPlan?batch.requirements.filter(row=>row.processKey).map(row=>({id:row.id,name:row.name,phase:row.phase,processKey:row.processKey,processScope:row.measurementScope,laborSeconds:null})):[]);
-  const actualSeconds=finite(actual?.finalized)?actual.finalized/1000:null;
+  const recordedActualSeconds=finite(actual?.finalized)?actual.finalized/1000:null;
+  const reviewedRows=new Map((laborAllocation?.rows||[]).map(row=>[row.id,row]));
+  const supplemental=[...reviewedRows.values()].filter(row=>finite(row.manualAdditionalMs));
+  // Inclusive reviewed totals are not additional employee time. The allocation
+  // model only exposes a supplemental amount after the recorded pool is resolved.
+  const reviewedAdditionalSeconds=supplemental.length?supplemental.reduce((sum,row)=>sum+row.manualAdditionalMs,0)/1000:null;
+  const actualSeconds=recordedActualSeconds===null&&reviewedAdditionalSeconds===null?null:(recordedActualSeconds??0)+(reviewedAdditionalSeconds??0);
+  const unresolvedReview=[...reviewedRows.values()].some(row=>finite(row.reviewedTotalMs)&&!finite(row.manualAdditionalMs));
+  const manualCoverageComplete=!unresolvedReview&&(reviewedAdditionalSeconds===null||batch.requirements.filter(row=>row.processKey&&!excluded.has(row.status)).every(row=>{
+    const evidence=reviewedRows.get(row.id);
+    return finite(evidence?.reviewedTotalMs)||(evidence?.directMs||0)+(evidence?.allocatedMs||0)>0;
+  }));
   const provisionalSeconds=finite(actual?.provisional)?actual.provisional/1000:null;
   const pendingSchedule=schedule.some(row=>row.status==='pending');
   const warnings=[];
@@ -85,6 +96,8 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
   if (current && current!==ordered[0]) warnings.push('A newer saved forecast requires review.');
   if (pendingSchedule) warnings.push('Rescheduling is pending. Current allocation dates are provisional.');
   if (actualSeconds===null) warnings.push('No finalized batch labor is available.');
+  if(reviewedAdditionalSeconds!==null&&!manualCoverageComplete)warnings.push('Known actual labor includes reviewed person-hours; some process labor remains unknown.');
+  if(unresolvedReview)warnings.push('Reviewed process labor is stored. Resolve employee labor allocations before adding it to batch actual labor.');
   if (actual?.pending || actual?.open || actual?.unlinked) warnings.push('Open, pending-review, and unlinked labor are excluded from finalized totals.');
   if (output?.groups?.some(group=>group.rejected>0)) warnings.push('Rejected output was recorded. Review whether additional rework labor is needed.');
   const taskCounts=new Map();
@@ -118,7 +131,7 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
       completion:state.completion??null,progressSource:state.review?.progressSource??(state.review?'administrative_review':null),
       progressAt:state.review?.recordedAt??null,overdue:!pendingSchedule&&Boolean(state.overdue),comparable,
       issues:line.issues||[],approvedSeconds:finite(line.laborSeconds)?line.laborSeconds:null,
-      attributedSeconds:finite(attributed)?attributed/1000:null,phaseSeconds,waitingSeconds:line.waitingSeconds??null,
+      attributedSeconds:finite(attributed)?attributed/1000:null,phaseSeconds,reviewedLaborSeconds:finite(reviewedRows.get(line.id)?.reviewedTotalMs)?reviewedRows.get(line.id).reviewedTotalMs/1000:null,waitingSeconds:line.waitingSeconds??null,
       remaining,prerequisites,allocations,futureSeconds,coveredSeconds:comparableRemaining===null?null:Math.min(comparableRemaining,futureSeconds),quantityEvidence:reviewedQuantities[line.id]??state.review?.quantityEvidence??null,
       gapSeconds:comparableRemaining===null?null:Math.max(0,comparableRemaining-futureSeconds),
       excessAllocationSeconds:comparableRemaining===null?null:Math.max(0,futureSeconds-comparableRemaining)};
@@ -144,13 +157,13 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
     const startsAt=chain?cumulative:null;
     if(chain)cumulative+=line.laborSeconds;
     const endsAt=chain?cumulative:null;
-    const evidenceSeconds=chain?actualSeconds:row.attributedSeconds??row.phaseSeconds;
+    const evidenceSeconds=chain?actualSeconds:row.reviewedLaborSeconds??row.attributedSeconds??row.phaseSeconds;
     const threshold=chain?endsAt:row.approvedSeconds;
     const reached=evidenceSeconds===null||threshold===null?null:evidenceSeconds>=threshold;
     const expectedState=threshold===null||!completeForecast&&evidenceSeconds===null?'insufficient_forecast':evidenceSeconds===null?'uncertain':
       reached?'reached':chain&&evidenceSeconds<=startsAt||evidenceSeconds===0?'not_reached':'in_progress';
     return {id:line.id,expectedAtSeconds:endsAt,reached,expectedState,confirmed:row.status==='completed',
-      source:chain?'reviewed_sequence':row.attributedSeconds!==null?'attributed_task_labor':row.phaseSeconds!==null?'single_requirement_phase_labor':null,
+      source:chain?'reviewed_sequence':row.reviewedLaborSeconds!==null?'reviewed_process_labor':row.attributedSeconds!==null?'attributed_task_labor':row.phaseSeconds!==null?'single_requirement_phase_labor':null,
       needsConfirmation:reached===true&&row.status!=='completed',
       exceededWithoutConfirmation:reached===true&&row.status!=='completed'&&evidenceSeconds>threshold};
   });
@@ -164,8 +177,8 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
   const supported=knownRemaining.filter(row=>!row.remaining.uncertain);
   const supportedSeconds=supported.length?supported.reduce((sum,row)=>sum+row.remaining.seconds,0):null;
   const reliable=completeForecast&&!scopeChanges&&!unknownRemaining.length;
-  const finalizedComplete=completeForecast&&operationallyComplete&&actualSeconds!==null&&!actual?.open&&!actual?.pending&&!actual?.unlinked;
-  const projection=reliable&&actualSeconds!==null&&!actual?.pending&&!actual?.open&&!actual?.unlinked?actualSeconds+knownSum:null;
+  const finalizedComplete=completeForecast&&operationallyComplete&&manualCoverageComplete&&actualSeconds!==null&&!actual?.open&&!actual?.pending&&!actual?.unlinked;
+  const projection=reliable&&manualCoverageComplete&&actualSeconds!==null&&!actual?.pending&&!actual?.open&&!actual?.unlinked?actualSeconds+knownSum:null;
   const approvedTotal=snapshot=>finite(snapshot?.estimate.totalLaborSeconds)?snapshot.estimate.totalLaborSeconds:null;
   const originalSeconds=approvedTotal(original);
   const overdue=batch.requirements.filter(row=>row.overdue&&row.status!=='completed'&&!excluded.has(row.status)).map(row=>row.id);
@@ -184,7 +197,7 @@ function calculateManufacturingProgress({batch,snapshots=[],actual,output,attrib
       history:schedule},
     requirements:resultRows,confirmed:{count:confirmedRows.length,eligibleCount:rows.length,completedAt,
       knownLaborSeconds:knownApproved.length?confirmed:null,laborFraction:approved>0&&!scopeChanges?confirmed/approved:null},
-    expected:{actualSeconds,provisionalSeconds,laborFraction:approved>0&&actualSeconds!==null&&!scopeChanges?actualSeconds/approved:null,milestones},
+    expected:{actualSeconds,recordedActualSeconds,reviewedAdditionalSeconds,provisionalSeconds,laborFraction:approved>0&&actualSeconds!==null&&!scopeChanges?actualSeconds/approved:null,milestones},
     remaining:{seconds:legacyComplete?0:reliable?knownSum:null,knownSeconds:legacyComplete?0:knownRemaining.length?knownSum:null,supportedSeconds,complete:reliable||legacyComplete,
       fullUnfinishedSeconds:knownApproved.length?knownApproved.filter(row=>row.status!=='completed').reduce((sum,row)=>sum+row.approvedSeconds,0):null,
       minimumKnownSeconds:knownRemaining.some(row=>row.remaining.minimum!==null)?

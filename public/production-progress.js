@@ -26,7 +26,7 @@ window.ProductionProgress=(()=>{
     return value;
   }
   function summary(model) {
-    return 'Finalized '+hours(model.expected.actualSeconds)+' · Expected '+pct(model.expected.laborFraction)+
+    return (model.expected.reviewedAdditionalSeconds!=null?'Known actual (including reviewed labor) ':'Finalized ')+hours(model.expected.actualSeconds)+' · Expected '+pct(model.expected.laborFraction)+
       ' · Confirmed '+pct(model.confirmed.laborFraction)+' · Remaining '+hours(model.remaining.seconds);
   }
   function render(model,{detailed=true}={}) {
@@ -65,7 +65,7 @@ window.ProductionProgress=(()=>{
       const milestone=byId.get(row.id);
       const item=detail(row.phase+' · '+row.name+' · '+words(row.status));
       item.append(list([
-        'Approved '+hours(row.approvedSeconds)+' · Attributed actual '+hours(row.attributedSeconds)+
+        'Approved '+hours(row.approvedSeconds)+' · Attributed actual '+hours(row.attributedSeconds)+(row.reviewedLaborSeconds==null?'':' · Reviewed inclusive total '+hours(row.reviewedLaborSeconds))+
           (row.attributedSeconds==null?'':' · Attributed variance '+hours(row.approvedSeconds==null?null:row.attributedSeconds-row.approvedSeconds))+
           (row.phaseSeconds==null?'':' · Phase labor '+hours(row.phaseSeconds)),
         'Expected '+words(milestone?.expectedState)+(milestone?.expectedAtSeconds!=null?' at '+hours(milestone.expectedAtSeconds):'')+
@@ -329,7 +329,7 @@ window.ProductionProgress=(()=>{
               '. Recorded task time can cover only part of a requirement.';
             attributed.append(list(evidence.rows.map(row=>row.product+' · '+row.name+' · Profile v'+row.version+
               ' · Attribution '+row.attributed+' / '+row.total+' · Approved '+hours(row.attributed?row.forecastSeconds:null)+
-              ' · Attributed '+hours(row.attributed?row.actualSeconds:null)+' · Variance '+hours(row.varianceSeconds)+
+              ' · Reviewed or attributed actual '+hours(row.attributed?row.actualSeconds:null)+' · Variance '+hours(row.varianceSeconds)+
               (row.attributed<3?' · Limited evidence':' · Review recorded scope and timing coverage before revising rates'))));
           }catch(error){status.textContent=error.message;}
         });
@@ -366,7 +366,7 @@ window.ProductionProgress=(()=>{
               if(!box.open||box.dataset.loaded)return;
               box.dataset.loaded='true';
               try {const detail=(await json('/admin/outstanding-production/batches/'+batch.batchId,null,true)).progress;
-                const view=render(detail), coverage=detail.requirements.filter(row=>row.attributedSeconds!==null).length;
+                const view=render(detail), coverage=detail.requirements.filter(row=>row.reviewedLaborSeconds!=null||row.attributedSeconds!==null).length;
                 view.prepend(el('p','Requirement attribution coverage '+coverage+' / '+detail.requirements.length+' · Final confirmation '+(detail.confirmed.completedAt||'Unknown')));
                 fallback.replaceWith(view);
               }catch(error){box.append(el('p',error.message));delete box.dataset.loaded;}
