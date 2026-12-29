@@ -402,7 +402,8 @@
 .labor-comparison-legend [data-series=previous]::before,.labor-comparison-bar[data-series=previous] {background:#E4A63B;}
 .labor-comparison-legend [data-series=updated]::before,.labor-comparison-bar[data-series=updated] {background:#4385CF;}
 .labor-comparison-group {display:grid;grid-template-columns:minmax(10rem,25%) minmax(0,1fr);gap:.65rem;align-items:center;border-top:1px solid #e4e9ef;padding:.23rem 0;}
-.labor-comparison-process {display:grid;gap:.08rem;min-width:0;font-size:.8rem;line-height:1.15;}
+.labor-comparison-process {display:flex;flex-wrap:wrap;align-items:baseline;gap:.08rem .45rem;min-width:0;font-size:.8rem;line-height:1.15;}
+.labor-comparison-process strong {flex-basis:100%;}
 .labor-comparison-process small {font-size:.68rem;color:#5e6e80;}
 .labor-comparison-change {font-size:.78rem;font-weight:700;font-variant-numeric:tabular-nums;}
 .labor-comparison-bars {display:grid;gap:3px;min-width:0;}
