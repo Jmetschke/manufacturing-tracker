@@ -5182,7 +5182,9 @@ function appendCompletionReconciliation(card,batchId,reload,open=false,compact=f
           const fingerprint=JSON.stringify(values);
           if(pendingOutput?.fingerprint!==fingerprint)pendingOutput={fingerprint,requestId:crypto.randomUUID()};
           const response=await adminFetch('/admin/production-output/'+encodeURIComponent(batchId),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...values,request_id:pendingOutput.requestId})});
-          if(!response.ok)throw Error((await response.json()).message);
+          const saved=await response.json().catch(()=>null);
+          if(!response.ok)throw Error(saved?.message||'Output save failed (HTTP '+response.status+').');
+          if(!saved?.id)throw Error('Output save confirmation unavailable. Retry to verify the original request.');
           pendingOutput=null;await reload();
         };
         for(const [label,action] of [['Confirm planned output basis',()=>outputWrite({kind:'plan',planned:output.planned,previous_plan:output.history.find(row=>row.kind==='plan'&&!superseded.has(row.id))?.id||null})],

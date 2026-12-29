@@ -1,5 +1,5 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');
-const {reconcile,totalAt,validateSessions}=require('../server/adaptive-production-labor');
+const {reconcile,laborComparisons,totalAt,validateSessions}=require('../server/adaptive-production-labor');
 const keys=['cooking','postCookingProcessing','packaging','sealed','counted','finalCountEnteredMetrc'];
 const manual=Object.fromEntries(keys.map((key,index)=>[key,{source:'local_manual',referenceQuantity:1000,fixedSeconds:0,secondsPerUnit:[10,6,16,4,3,1][index]*3.6}]));
 const sample=(quantity,hours,processSeconds={})=>({id:'sample'+quantity,batchId:'batch'+quantity,quantity,seconds:hours*3600,processSeconds});
@@ -13,6 +13,17 @@ test('weighted quantity samples and fixed components preserve the original labor
  assert.equal(result.sample.secondsPerUnit,80*3600/3000);
  assert.ok(Math.abs(samples.reduce((sum,row)=>sum+hours(result.rates,row.quantity).reduce((a,b)=>a+b),0)-80)<1e-8);
  assert.equal(result.rates.cooking.fixedSeconds/result.rates.cooking.secondsPerUnit,1000);
+});
+test('comparison preserves original manual and previous effective values through multiple verified batches and grouped edits',()=>{
+ const events=keys.map(key=>({...manual[key],id:key,process_key:key,recorded_at:'2026-12-01',requestHash:'initial'}));
+ const first={...sample(1000,30),recordedAt:'2026-12-02',unit:'piece'},second={...sample(2000,50),recordedAt:'2026-12-03',unit:'piece'};
+ const calculate=(records,changes=events,baseline=manual)=>laborComparisons({keys,quantity:1000,initialManual:{},events:changes,records,currentRates:reconcile(baseline,records,keys).rates});
+ const asHours=values=>Object.values(values).map(v=>Number((v/3600).toFixed(8)));
+ const initial=calculate([first]);assert.deepEqual(asHours(initial.previous),[10,6,16,4,3,1]);assert.deepEqual(asHours(initial.current),[7.5,4.5,12,3,2.25,.75]);
+ const next=calculate([first,second]);assert.deepEqual(asHours(next.previous),asHours(initial.current));assert.deepEqual(next.original,initial.original);assert.equal(next.latestBatch.quantity,2000);assert.equal(next.latestBatch.seconds,180000);
+ const edited={...manual,cooking:{...manual.cooking,secondsPerUnit:18},packaging:{...manual.packaging,secondsPerUnit:36}};
+ const revisions=['cooking','packaging'].map(key=>({...edited[key],id:key+'2',process_key:key,recorded_at:'2026-12-04',requestHash:'edit'}));
+ const after=calculate([first,second],[...events,...revisions],edited);assert.deepEqual(asHours(after.previous),asHours(next.current));assert.deepEqual(after.original,initial.original);
 });
 test('direct process evidence replaces its share and only the residual is reconciled',()=>{
  const result=reconcile(manual,[sample(1000,30,{cooking:6*3600})],keys);assert.equal(result.rates.cooking.source,'local_completed_batch');assert.ok(Math.abs(hours(result.rates,1000)[0]-6)<1e-8);assert.ok(Math.abs(hours(result.rates,1000).reduce((a,b)=>a+b)-30)<1e-8);assert.equal(result.rates.packaging.source,'local_reconciled');
