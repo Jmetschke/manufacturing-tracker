@@ -32,11 +32,18 @@ function manualProfile(version,req){
 // A weighted overall measurement is the sum of verified labor / sum of verified
 // output. Reconciliation fits the original fixed + variable shape over exactly
 // those same quantities, preserving the manual proportions without inventing task measurements.
-function reconcile(manual,samples,keys){
+function currentAllocation(events,keys){
+  const allocation=events[keys[0]]?.allocation;
+  return allocation&&keys.every(key=>events[key]?.allocation?.id===allocation.id)?allocation:null;
+}
+function reconcile(manual,samples,keys,allocation=currentAllocation(manual,keys)){
   const rates={...manual},issues=[];
   if(!samples.length)return {rates,issues,sample:null};
   const quantity=sum(samples,row=>row.quantity),seconds=sum(samples,row=>row.seconds);
   const sample={batchCount:samples.length,quantity,seconds,secondsPerUnit:seconds/quantity,batchIds:samples.map(row=>row.batchId),revisions:samples.map(row=>row.id)};
+  // A reviewed allocation is the active planning estimate for the evidence
+  // reviewed at save time. New evidence reconciles against the revised basis.
+  if(allocation&&JSON.stringify([...allocation.evidenceRevisions].sort())===JSON.stringify([...sample.revisions].sort()))return {rates,issues,sample};
   const measured=new Set();
   for(const key of keys){
     const direct=samples.filter(row=>positive(row.processSeconds?.[key]));
@@ -68,20 +75,21 @@ function reconcile(manual,samples,keys){
 // the underlying batches or manual reference quantities differ.
 function laborComparisons({keys,quantity,initialManual,events,records,currentRates}){
   if(!positive(quantity)||!keys.length)return null;
-  const original={...initialManual},manual={...initialManual},full=new Map();
+  const original={...initialManual},manual={...initialManual},latestEvents={},full=new Map();
   const timeline=[...events.map(event=>({time:event.recorded_at,group:event.requestHash||event.id,event})),...records.map(record=>({time:record.recordedAt,group:record.id,record}))].sort((a,b)=>a.time.localeCompare(b.time));
   const eligible=()=>[...full.values()].filter(row=>!row.revoked&&!Object.values(row.remaining||{}).some(hours=>hours>0)&&positive(row.quantity)&&positive(row.seconds));
   let previous=null,lastGroup=null;
   for(const action of timeline){
-    if(action.group!==lastGroup){previous=reconcile(manual,eligible(),keys).rates;lastGroup=action.group;}
-    if(action.event){const event=action.event;if(event.cleared)delete manual[event.process_key];else{manual[event.process_key]=event;if(!original[event.process_key])original[event.process_key]=event;}}
+    if(action.group!==lastGroup){previous=reconcile(manual,eligible(),keys,currentAllocation(latestEvents,keys)).rates;lastGroup=action.group;}
+    if(action.event){const event=action.event;latestEvents[event.process_key]=event;if(event.cleared)delete manual[event.process_key];else{manual[event.process_key]=event;if(!original[event.process_key])original[event.process_key]=event;}}
     else full.set(action.record.batchId,action.record);
   }
   const totals=rates=>Object.fromEntries(keys.map(key=>[key,rates?.[key]?totalAt(rates[key],quantity):null]));
-  const prior=totals(previous),baseline=totals(original),current=totals(currentRates);
+  const revision=timeline.at(-1)?.event?.allocation;
+  const prior=revision?.previousRates?totals(revision.previousRates):revision?.quantity===quantity&&revision.previous?revision.previous:totals(previous),baseline=totals(original),current=totals(currentRates);
   const latest=[...full.values()].filter(row=>!row.revoked&&positive(row.quantity)&&positive(row.seconds)).sort((a,b)=>b.recordedAt.localeCompare(a.recordedAt))[0];
   if(!latest&&!Object.values(prior).some(value=>value!=null))return null;
-  return {previous:prior,original:baseline,current,latestBatch:latest?{batchId:latest.batchId,seconds:latest.seconds,quantity:latest.quantity,unit:latest.unit,recordedAt:latest.recordedAt}:null,adjustedAt:timeline.at(-1)?.time||null};
+  return {previous:prior,original:baseline,current,latestBatch:latest?{batchId:latest.batchId,seconds:latest.seconds,quantity:latest.quantity,unit:latest.unit,recordedAt:latest.recordedAt}:null,adjustedAt:timeline.at(-1)?.time||null,kind:timeline.at(-1)?.event?.allocation?'allocation':'reconciliation'};
 }
 function sessionFingerprint(sessions){return hash(sessions.map(row=>[row.id,row.revision,row.batch_id,row.item_id,row.employee_id,row.started_at,row.finished_at,row.active_ms,row.status,row.review_status,row.batch_task_id??null]));}
 function validateSessions(sessions,batch){
@@ -133,16 +141,16 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
   function resolve({version,plan,itemId,unit,quantity,batchId},data){
     const keys=plan?applicable(plan).map(row=>row.key):version?.requirements.filter(row=>row.disposition==='included').map(row=>row.processKey);
     if(!keys?.length||!itemId||!unit||!positive(quantity))return null;
-    const scope=productionScope(unit,keys,version),manual={},cleared=new Set();
+    const scope=productionScope(unit,keys,version),manual={},latestEvents={},cleared=new Set();
     for(const req of version?.requirements||[])if(keys.includes(req.processKey)){const rate=manualProfile(version,req);if(rate)manual[req.processKey]=rate;}
-    for(const event of data?.events||[])if(event.item_id===itemId&&event.scope===scope&&!event.batch_id){if(event.cleared){delete manual[event.process_key];cleared.add(event.process_key);}else{manual[event.process_key]=event;cleared.delete(event.process_key);}}
+    for(const event of data?.events||[])if(event.item_id===itemId&&event.scope===scope&&!event.batch_id){latestEvents[event.process_key]=event;if(event.cleared){delete manual[event.process_key];cleared.add(event.process_key);}else{manual[event.process_key]=event;cleared.delete(event.process_key);}}
     const compatible=[...(data?.full?.values()||[])].filter(row=>row.valid&&row.itemId===itemId&&row.scope===scope);
     const samples=compatible.filter(row=>!Object.values(row.remaining||{}).some(hours=>hours>0));
-    const result=reconcile(manual,samples,keys);
+    const allocation=currentAllocation(latestEvents,keys),result=reconcile(manual,samples,keys,allocation);
     if(compatible.length!==samples.length)result.issues.push('Full labor records with additional outstanding work are excluded from the measured average until reconciled.');
     if([...(data?.full?.values()||[])].some(row=>row.itemId===itemId&&row.scope===scope&&!row.valid&&!row.revoked))result.issues.push('A previously confirmed full labor record changed and needs review.');
     if([...(data?.full?.values()||[])].some(row=>row.itemId===itemId&&row.valid&&row.scope!==scope))result.issues.push('Full labor records with different production scopes or units are excluded.');
-    for(const event of data?.events||[])if(batchId&&event.batch_id===batchId&&event.item_id===itemId&&event.scope===scope){if(event.cleared){const restored=reconcile(manual,samples,keys).rates[event.process_key];if(restored)result.rates[event.process_key]=restored;else delete result.rates[event.process_key];}else result.rates[event.process_key]=event;}
+    for(const event of data?.events||[])if(batchId&&event.batch_id===batchId&&event.item_id===itemId&&event.scope===scope){if(event.cleared){const restored=reconcile(manual,samples,keys,allocation).rates[event.process_key];if(restored)result.rates[event.process_key]=restored;else delete result.rates[event.process_key];}else result.rates[event.process_key]=event;}
     const record=batchId?data?.full?.get(batchId)||null:null;
     const full=record&&record.scope!==scope?{...record,valid:false,warning:'The confirmed labor record has a different quantity basis or production scope.'}:record;
     return {...result,manual,cleared:[...cleared],scope,unit,quantity,keys,full};
@@ -153,7 +161,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     if(!value)return version;
     return {...version,requirements:version.requirements.map(req=>{const rate=value.rates[req.processKey];if(req.rateProvenance?.source==='accepted_remote_replacement'&&rate?.source==='local_manual')return req;return rate?{...req,adaptiveRate:rate,rateProvenance:provenance(rate,value)}:value.cleared.includes(req.processKey)?{...req,approval:null,rateProvenance:null}:req;}),adaptiveIssues:value.issues,adaptiveSummary:value.sample};
   }
-  function provenance(rate,value){return {source:rate.source||'local_manual',origin:location,label:rate.source==='local_reconciled'?'Reconciled':rate.source==='local_completed_batch'?'Measured':'Manual',value:totalAt(rate,value.quantity),sample:rate.sample||null,original:rate.original||null,referenceQuantity:rate.referenceQuantity,fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit,baseline:rate.source==='local_manual'?rate:rate.original||null,evidenceRevision:rate.originalSource==='profile'&&rate.source==='local_manual'?null:hash([rate.id||rate.revision,rate.sample,rate.fixedSeconds,rate.secondsPerUnit]),issues:value.issues};}
+  function provenance(rate,value){return {source:rate.source||'local_manual',origin:location,label:rate.source==='local_reconciled'?'Reconciled':rate.source==='local_completed_batch'?'Measured':rate.manualRevision?'Manual Revision':'Manual Entry',value:totalAt(rate,value.quantity),sample:rate.sample||null,original:rate.original||null,referenceQuantity:rate.referenceQuantity,fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit,baseline:rate.source==='local_manual'?rate:rate.original||null,evidenceRevision:rate.originalSource==='profile'&&rate.source==='local_manual'?null:hash([rate.id||rate.revision,rate.sample,rate.fixedSeconds,rate.secondsPerUnit]),issues:value.issues};}
   async function batchEstimates(batch,data,saved=null){
     if(!batch.processPlan||!batch.item_id)return null;
     const version=batch.processPlan.profileVersionId?await findProfile(batch.processPlan.profileVersionId).catch(()=>null):null;
@@ -293,7 +301,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     const waiting=candidates.filter(row=>!row.confirmed&&(row.recordedSeconds>0||row.sessionCount>0||data.full.has(row.id)));
     const initialManual={};for(const req of version?.requirements||[]){const rate=manualProfile(version,req);if(rate)initialManual[req.processKey]=rate;}
     const comparison=value?laborComparisons({keys:value.keys,quantity,initialManual,events:data.events.filter(event=>event.item_id===itemId&&!event.batch_id&&event.scope===value.scope),records:data.fullHistory.filter(record=>record.itemId===itemId&&record.scope===value.scope&&data.full.get(record.batchId)?.valid),currentRates:Object.fromEntries(rows.filter(row=>row.applicable&&row.effective).map(row=>[row.key,row.effective]))}):null;
-    return {product,profile:selected?{id:selected.id,status:selected.status}:null,quantity,unit,unitLocked:Boolean(confirmedUnit),token,rows,issues:value?.issues||[],sample:value?.sample||null,comparison,
+    return {product,profile:selected?{id:selected.id,status:selected.status}:null,quantity,unit,unitLocked:Boolean(confirmedUnit),token,allocationToken:hash([token,value?.sample?.revisions||[]]),rows,issues:value?.issues||[],sample:value?.sample||null,comparison,
       recordedSeconds:sum(candidates,row=>row.recordedSeconds),unlinkedSeconds:recorded(unlinked),waitingCount:waiting.length,eligibleCount:waiting.filter(row=>row.eligible).length,batches:candidates};
   }
 
@@ -305,18 +313,31 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     return withTransaction(async tx=>{
       const replay=await getSql('SELECT payload FROM production_adaptive_product_settings WHERE id=?',[body.requestId],tx);
       if(replay){if(JSON.parse(replay.payload).requestHash!==requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}
-      const config=await productConfiguration(itemId,tx);
+      const data=body.allocation===true?await context(tx):null;
+      const config=await productConfiguration(itemId,tx,data);
       if(body.token!==config.token)throw fail('Product estimates or configuration changed. Refresh and review your edits.',409);
       if(config.confirmedUnit&&config.confirmedUnit!==unit)throw fail('Use the confirmed product measurement unit.');
       const seen=new Set(),scope=productionScope(unit,config.keys,config.version),now=clock().toISOString();
+      let allocation=null,prior=null;
+      if(body.allocation===true){
+        if(body.edits.length!==config.keys.length)throw fail('Include every applicable process in the revised allocation.');
+        if(body.edits.some(edit=>!edit||!config.keys.includes(edit.processKey)||edit.clear!==true&&(!nonnegative(Number(edit.fixedHours))||!nonnegative(Number(edit.variableHours)))))throw fail('Enter valid process labor hours.');
+        prior=resolve({version:config.version,plan:config.plan,itemId,unit,quantity:body.quantity},data);
+        const displayed=resolve({version:config.version,plan:config.plan,itemId,unit:config.unit,quantity:positive(config.quantity)?config.quantity:1},data);
+        if(body.allocationToken!==hash([config.token,displayed?.sample?.revisions||[]]))throw fail('Production labor evidence changed. Refresh and review the allocation.',409);
+        const benchmark=prior?.sample?prior.sample.secondsPerUnit*body.quantity:null,total=sum(body.edits,edit=>edit.clear===true?0:(Number(edit.fixedHours)+Number(edit.variableHours))*3600);
+        if(benchmark!=null&&(Math.abs(total-benchmark)>.01||body.edits.some(edit=>edit.clear===true))&&body.confirmDifference!==true)throw fail('The revised allocation differs from verified labor. Confirm the separate planning estimate before saving.');
+        const previousRates=Object.fromEntries(config.keys.map(key=>{const rate=prior?.rates[key];return [key,rate?{fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit}:null];}));
+        allocation={id:body.requestId,evidenceRevisions:prior?.sample?.revisions||[],sample:prior?.sample||null,benchmarkSeconds:benchmark,allocatedSeconds:total,confirmedDifference:body.confirmDifference===true,quantity:body.quantity,unit,actor:'administrator',recordedAt:now,previousRates,previous:Object.fromEntries(config.keys.map(key=>[key,previousRates[key]?totalAt(previousRates[key],body.quantity):null]))};
+      }
       for(const edit of body.edits){
         if(!edit||!config.keys.includes(edit.processKey)||seen.has(edit.processKey))throw fail('Choose distinct applicable processes.');seen.add(edit.processKey);
         const fixedSeconds=Number(edit.fixedHours)*3600,variableSeconds=Number(edit.variableHours)*3600;
         if(edit.clear!==true&&(!nonnegative(fixedSeconds)||!nonnegative(variableSeconds)||!positive(fixedSeconds+variableSeconds)||fixedSeconds+variableSeconds>360000000))throw fail('Enter positive manual hours or clear the estimate.');
-        const payload={referenceQuantity:body.quantity,fixedSeconds:edit.clear===true?0:fixedSeconds,secondsPerUnit:edit.clear===true?0:variableSeconds/body.quantity,source:'local_manual',cleared:edit.clear===true,actor:'administrator',requestHash};
+        const payload={referenceQuantity:body.quantity,fixedSeconds:edit.clear===true?0:fixedSeconds,secondsPerUnit:edit.clear===true?0:variableSeconds/body.quantity,source:'local_manual',cleared:edit.clear===true,actor:'administrator',requestHash,...(allocation?{allocation,manualRevision:Boolean(prior?.rates[edit.processKey])}: {})};
         await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[randomUUID(),itemId,edit.processKey,scope,'',now,JSON.stringify(payload)],tx);
       }
-      await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[body.requestId,itemId,now,JSON.stringify({unit,quantity:body.quantity,requestHash})],tx);
+      await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[body.requestId,itemId,now,JSON.stringify({unit,quantity:body.quantity,requestHash,...(allocation?{allocation}: {})})],tx);
       return {id:body.requestId};
     });
   }

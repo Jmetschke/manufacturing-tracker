@@ -30,6 +30,15 @@ test('direct process evidence replaces its share and only the residual is reconc
  const bad=reconcile(manual,[sample(1000,30,{cooking:31*3600})],keys);assert.equal(bad.rates.cooking.source,'local_manual');assert.match(bad.issues[0],/conflict/);
  const incomplete=reconcile({cooking:manual.cooking},[sample(1000,30)],keys);assert.equal(incomplete.rates.packaging,undefined);assert.match(incomplete.issues[0],/distribution/);
 });
+test('reviewed allocation is preserved against the same evidence and becomes the basis of later reconciliation',()=>{
+ const first=sample(1000,30),allocation={id:'revision',evidenceRevisions:[first.id]};
+ const revised=Object.fromEntries(keys.map((key,index)=>[key,{...manual[key],secondsPerUnit:[10,4.5,9.5,3,2.25,.75][index]*3.6,allocation,manualRevision:true}]));
+ const rounded=rates=>hours(rates,1000).map(value=>Number(value.toFixed(8)));
+ assert.deepEqual(rounded(reconcile(revised,[first],keys).rates),[10,4.5,9.5,3,2.25,.75]);
+ const separate={...revised,cooking:{...revised.cooking,secondsPerUnit:39.6}};assert.equal(Number(hours(reconcile(separate,[first],keys).rates,1000).reduce((a,b)=>a+b).toFixed(8)),31);
+ const second=sample(2000,90),next=reconcile(revised,[first,second],keys);assert.deepEqual(rounded(next.rates),[13.33333333,6,12.66666667,4,3,1]);assert.equal(next.rates.cooking.source,'local_reconciled');
+ const direct={...first,id:'review-with-attribution',processSeconds:{cooking:21600}},measured=reconcile(revised,[direct],keys);assert.equal(measured.rates.cooking.source,'local_completed_batch');assert.equal(Number(hours(measured.rates,1000)[2].toFixed(8)),11.4);
+});
 test('labor verification counts simultaneous distinct employees and rejects unresolved or overlapping records',()=>{
  const row={id:'one',batch_id:'batch',item_id:2,employee_id:1,started_at:'2026-12-29T08:00:00Z',finished_at:'2026-12-29T09:00:00Z',active_ms:3600000,status:'finished',review_status:'none'};
  const batch={id:'batch',itemId:2,processPlan:{}};assert.equal(validateSessions([row,{...row,id:'two',employee_id:2}],batch),7200);

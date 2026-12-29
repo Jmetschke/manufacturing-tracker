@@ -384,6 +384,12 @@
 .labor-dashboard-metric[data-status=pending] {border-left-color:#bc852b;background:#fff9ec;}
 .labor-dashboard-metric[data-status=measured] {border-left-color:#497ba9;background:#f2f7fc;}
 .labor-dashboard-metric[data-status=increase] {border-left-color:#bb4545;background:#fff3f3;}
+.labor-dashboard-metric[data-status=warning] {border-color:#b73339;border-left-width:3px;background:#fff0f0;color:#912a30;}
+.labor-dashboard-metric[data-status=warning] small {color:#912a30;}
+.labor-allocation-heading {display:flex;align-items:baseline;gap:.6rem;flex-wrap:wrap;margin:.7rem 0 .2rem;}
+.labor-allocation-heading h3 {font-size:1rem;margin:0;}.labor-allocation-heading small {font-size:.75rem;color:#586a7e;}
+.labor-allocation-metrics {margin:.35rem 0;}.labor-allocation-actions {display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;}
+#productionRequirementsPanel .labor-allocation-actions button {margin:0;min-height:34px;padding:.35rem .7rem;}
 .labor-comparison {border:1px solid #cbd5e1;border-radius:.4rem;background:#fff;padding:.55rem .7rem;margin:.6rem 0;min-width:0;}
 .labor-comparison-heading {display:flex;justify-content:space-between;align-items:center;gap:.45rem;flex-wrap:wrap;margin-bottom:.4rem;}
 .labor-comparison-heading h3 {font-size:1rem;margin:0;}
@@ -416,7 +422,7 @@
 .labor-process-table thead,.labor-queue-table thead {background:#edf2f6;color:#33475c;}
 .labor-process-table th,.labor-process-table td,.labor-queue-table th,.labor-queue-table td {text-align:left;padding:.35rem .45rem;border-bottom:1px solid #d7dfe7;vertical-align:middle;overflow-wrap:anywhere;}
 .labor-process-table th {font-size:.74rem;line-height:1.1;font-weight:600;}
-.labor-process-table th:nth-child(1) {width:24%;}.labor-process-table th:nth-child(2) {width:18%;}.labor-process-table th:nth-child(3) {width:17%;}.labor-process-table th:nth-child(4) {width:14%;}.labor-process-table th:nth-child(5) {width:13%;}.labor-process-table th:nth-child(6) {width:14%;}
+.labor-process-table th:nth-child(1) {width:26%;}.labor-process-table th:nth-child(2) {width:22%;}.labor-process-table th:nth-child(3) {width:22%;}.labor-process-table th:nth-child(4) {width:16%;}.labor-process-table th:nth-child(5) {width:14%;}
 .labor-process-table .labor-effective {font-size:1.06rem;font-weight:700;font-variant-numeric:tabular-nums;}
 .labor-process-table .labor-number {font-variant-numeric:tabular-nums;}
 #productionRequirementsPanel .labor-process-table input {max-width:100%;width:100%;min-height:29px;padding:.25rem .4rem;font-size:.85rem;}
@@ -424,6 +430,7 @@
 .labor-estimate-advanced summary {cursor:pointer;color:#536c83;font-weight:400!important;}
 .labor-estimate-advanced label {font-size:.72rem;}
 .labor-estimate-advanced[open] > div {display:grid;gap:.35rem;margin:.35rem 0;}
+.labor-allocation-evidence {display:block;color:#586a7e;font-size:.72rem;margin-top:.15rem;}
 .labor-dashboard-badge {display:inline-block;border-radius:.25rem;padding:.2rem .35rem;font-size:.71rem;line-height:1.1;color:#3f4e60;background:#e9edf2;font-weight:600;max-width:100%;overflow-wrap:anywhere;}
 .labor-dashboard-badge[data-status=ready],.labor-dashboard-badge[data-status=decrease] {color:#215b32;background:#e1f3e6;}
 .labor-dashboard-badge[data-status=missing],.labor-dashboard-badge[data-status=increase] {color:#8b2929;background:#fce4e4;}
@@ -431,6 +438,7 @@
 .labor-dashboard-badge[data-status=reconciled] {color:#503579;background:#ece5f8;}
 .labor-dashboard-badge[data-status=measured] {color:#254e75;background:#e0edf9;}
 .labor-dashboard-badge[data-status=manual] {color:#405061;background:#eaf0f4;}
+.labor-dashboard-badge[data-status=revision] {color:#735019;background:#fff0ce;}
 #productionRequirementsPanel .labor-dashboard-queue,#productionRequirementsPanel .labor-dashboard-issues {margin:.6rem 0;border:1px solid #cbd5e1;border-radius:.35rem;padding:.5rem;}
 .labor-dashboard-queue summary {font-size:.9rem;}
 .labor-queue-table th {font-size:.74rem;}.labor-queue-table td small {display:block;font-size:.72rem;margin-top:.2rem;color:#735127;}
