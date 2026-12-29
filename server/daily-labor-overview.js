@@ -35,7 +35,7 @@ module.exports=function dailyLaborOverview({capacity,outstanding,labor,location,
     const remainingSeconds=day.demandComplete&&work.every(row=>row.remainingSeconds!=null)
       ?work.reduce((sum,row)=>sum+row.remainingSeconds,0):null;
     return {date,location,facility:day.facility??null,facilityWarnings:day.warnings?.filter(message=>message.includes('facility'))||[],neededHours:day.scheduled,scheduledHours:day.gross,absenceHours:day.absences,
-      drivingHours:day.driving,breakHours:day.breaks,commitmentHours:day.commitments,availableHours:day.available,
+      drivingHours:day.driving,breakHours:day.breaks,commitmentHours:day.commitments,vaultHours:day.vault,otherUnavailableHours:day.otherUnavailable,availableHours:day.available,
       demandComplete:day.demandComplete,availabilityComplete:day.availabilityComplete,
       comparison:{complete:day.capacity.complete,shortage:day.capacity.shortage,unused:day.capacity.unused},
       actualFinalizedHours:activity.finalizedMs/3600000,remainingHours:remainingDay?remainingDay.unknown||remainingDay.otherHours>0?null:remainingDay.required:remainingSeconds==null?null:remainingSeconds/3600,

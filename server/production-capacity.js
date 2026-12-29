@@ -123,6 +123,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       if (base?.mode==='off') return base;
       const combined = { ...base, mode:base?.mode==='replace' ? 'replace' : 'adjust' };
       for (const kind of ['shifts','breaks','commitments','absences']) combined[kind]=[...(base?.[kind] || []),...(scenario[kind] || [])];
+      if(Object.hasOwn(scenario,'vault'))combined.vault=scenario.vault;
       return combined;
     };
     return sourcesFor(date,schedule,exceptions,facility?{...facility,employeeId,employeeEnds:facility.employeeEnds?.[date]}:null,location);
@@ -185,7 +186,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const absence = kind === 'absence';
     const calendar=kind==='calendar';
     const dailyEdit=absence||staffing||calendar;
-    if(calendar&&!['absent','half','corrected','restore'].includes(body.action)) throw fail('Choose a calendar adjustment.');
+    if(calendar&&!['absent','half','corrected','restore','vault'].includes(body.action)) throw fail('Choose a calendar adjustment.');
     if(calendar&&body.action==='half'&&!['first','second'].includes(body.availablePortion))throw fail('Choose the available portion.');
     if(staffing&&!['working','absent','driving'].includes(body.status)) throw fail('Choose a daily staffing status.');
     if (absence && typeof body.employeeAbsent !== 'boolean') throw fail('Choose whether the employee is absent.');
@@ -198,8 +199,9 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const edits = employeeIds.flatMap(id => (absence ? days : [day]).map(effective => {
       const prior = events.find(row=>row.employee_id===id && row.kind===recordKind && row.effective_date===effective);
       const data = prior ? json(prior) : {mode:'inherit'};
-      if (dailyEdit && data.mode === 'off') data.mode = 'inherit';
-      const value=calendar?exception({
+      if (dailyEdit && !(calendar&&body.action==='vault') && data.mode === 'off') data.mode = 'inherit';
+      const vaultAdjustment=calendar&&body.action==='vault';
+      const value=vaultAdjustment?exception({...data,calendarAdjustment:{action:'vault',reviewer:text(body.reviewer,200),reason:text(body.notes,1000)}}):calendar?exception({
         ...(body.action==='restore'?{mode:'inherit'}:body.action==='corrected'?{...body.payload,mode:'replace'}:data),
         driving:data.driving,employeeAbsent:body.action==='absent',
         absenceReason:body.notes,halfDayAbsence:body.action==='half'?body.availablePortion:null,
@@ -208,6 +210,11 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         halfDayAbsence:body.status==='driving'?data.halfDayAbsence:null,driving:body.status==='driving'?body.driving:null}):absence
         ?exception({...data,employeeAbsent:body.employeeAbsent,halfDayAbsence:null,absenceReason:body.absenceReason}):payload;
       if(staffing&&body.status==='driving'&&!value.driving) throw fail('Choose a driving duration.');
+      if(staffing||vaultAdjustment){
+        if(body.vaultInherit===true)delete value.vault;
+        else if(Object.hasOwn(body,'vault'))value.vault=exception({mode:'inherit',vault:body.vault}).vault;
+        else if(vaultAdjustment)throw fail('Choose a Vault designation.');
+      }
       return { employee_id:id,kind:recordKind,effective_date:effective,payload:JSON.stringify(value),
         notes:dailyEdit && !calendar ? prior?.notes || '' : text(body.notes,1000),revision:(prior?.revision || 0)+1 };
     }));
@@ -535,7 +542,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       if(facility&&capacity.shortage>0)warnings.add('Scheduled production exceeds facility-adjusted capacity.');
       return {date:day,facility,employeeCount:known.filter(person=>person.gross>0).length,unconfigured:workers.filter(person=>!person.configured).length,
         gross:total('gross'),breaks:total('breaks'),commitments:total('commitments'),absences:total('absences'),
-        driving:total('drivingHours'),scheduledWorking:total('scheduledWorking'),
+        driving:total('drivingHours'),scheduledWorking:total('scheduledWorking'),vault:total('vaultHours'),otherUnavailable:total('otherUnavailableHours'),
         available,scheduledForecast,creditedForecast,scheduledLegacy,scheduledFacility,scheduledProduction:scheduled-scheduledFacility,scheduled,assigned,unassigned,phases,processHours,generated,unallocated,workers,
         availabilityComplete:known.length===workers.length,demandComplete:!unresolved, warnings:[...warnings],capacity,
         scenarioChange:whatIf?.change ?? null,allocations:dayAllocations,legacy:dayLegacy,creditedAllocations,creditedLegacy,
@@ -546,6 +553,9 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     const scheduled=results.reduce((sum,row)=>sum+row.scheduled,0);
     return { hypothetical:Boolean(scenario),days:results,
       weekly:{available,scheduled,scheduledFacility:results.reduce((sum,row)=>sum+row.scheduledFacility,0),scheduledProduction:results.reduce((sum,row)=>sum+row.scheduledProduction,0),complete,balance:complete ? available-scheduled : null,
+        gross:results.every(row=>row.gross!=null)?results.reduce((sum,row)=>sum+row.gross,0):null,
+        vault:results.every(row=>row.vault!=null)?results.reduce((sum,row)=>sum+row.vault,0):null,
+        otherUnavailable:results.every(row=>row.otherUnavailable!=null)?results.reduce((sum,row)=>sum+row.otherUnavailable,0):null,
         unallocated:results.some(row=>row.unallocated!=null) ? results.reduce((sum,row)=>sum+(row.unallocated??0),0) : null} };
   }
   function register(app) {

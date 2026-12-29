@@ -62,12 +62,25 @@ window.ProductionCapacity = (() => {
       return {start:parts[1],end:parts[2]};
     })]));
   }
-  const help='Advanced intervals use Central Time. Enter one HH:MM-HH:MM interval per line. Use 26:00 for 2 a.m. the next day.';
+  const help='Advanced intervals use facility-local time. Enter one HH:MM-HH:MM interval per line. Use 26:00 for 2 a.m. the next day.';
   const asMinutes=value=>Number(value.slice(0,2))*60+Number(value.slice(3));
   const asTime=minutes=>String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
   const timeLabel=value=>((Math.floor(asMinutes(value)/60)%12)||12)+value.slice(2)+' '+(asMinutes(value)<720?'AM':'PM');
   const timeOptions=Array.from({length:96},(_,index)=>asTime(index*15));
-  function weeklyDay(parent, value={}, message) {
+  function vaultFields(parent,value={},inherit=false) {
+    const choices=[...(inherit?[['inherit','Use recurring designation']]:[]),['none','Production (no Vault time)'],['all','Vault · Full shift'],['half','Vault · Half shift'],['custom','Vault · Custom hours']];
+    const initial=Object.hasOwn(value,'vault')?(value.vault?.mode||'none'):(inherit?'inherit':'none');
+    const mode=field(parent,'Work designation','select',choices,initial);
+    const hours=field(parent,'Vault hours','number',null,value.vault?.hours);
+    hours.min='0.25';hours.max='24';hours.step='0.25';
+    const update=()=>{hours.parentElement.hidden=mode.value!=='custom';};mode.onchange=update;update();
+    return ()=>{
+      if(mode.value==='inherit')return {};
+      if(mode.value==='none')return inherit?{vault:null}:{};
+      return {vault:{mode:mode.value,...(mode.value==='custom'?{hours:hours.valueAsNumber}:{})}};
+    };
+  }
+  function weeklyDay(parent, value={}, message, inherit=false) {
     const dayOff=field(parent,'Scheduled day off','checkbox',null,!value.shifts?.length);
     const body=node('div'), shifts=node('div'), summary=node('output'), rows=[];
     parent.append(body);
@@ -99,6 +112,7 @@ window.ProductionCapacity = (() => {
       ['0','No break'],...Array.from({length:24},(_,i)=>[String((i+1)*10),((i+1)*10)+' minutes']),
       ['timed','Use exact break times']
     ],value.breakMinutes ?? (value.breaks?.length?'timed':'0'));
+    const readVault=vaultFields(body,value,inherit);
     const advanced=detail('Advanced deductions and exact break times');
     const read=intervals(advanced,value,['breaks','commitments','absences']);
     body.append(advanced);
@@ -108,7 +122,7 @@ window.ProductionCapacity = (() => {
       if(!rows.length) throw new Error('Add a shift or select Scheduled day off.');
       const deductions=read();
       if(breaks.value!=='timed') deductions.breaks=[];
-      return {...deductions,shifts:rows.map(row=>row.read()),
+      return {...deductions,...readVault(),shifts:rows.map(row=>row.read()),
         ...(breaks.value==='timed'?{}:{breakMinutes:Number(breaks.value)})};
     };
   }
@@ -155,17 +169,22 @@ window.ProductionCapacity = (() => {
   function availabilityRow(employee) {
     const planned=employee.employeeAbsent?'Absent · '+fmt(employee.scheduledWorking)+' scheduled working time'
       : employee.halfDayAbsence?'Half-day absence · '+employee.halfDayAbsence+' portion available':!employee.configured?'Schedule unconfigured': employee.gross===0?'Scheduled day off':fmt(employee.gross)+' scheduled';
-    return employee.name+(employee.facility?' · '+facilityLabel(employee.facility):'')+(employee.active?'':' · Retired')+' · '+(employee.driving?'Driving · '+fmt(employee.drivingHours)+' deducted · ':'')+planned+' · '+fmt(employee.net)+' available'+
+    return employee.name+(employee.facility?' · '+facilityLabel(employee.facility):'')+(employee.active?'':' · Retired')+' · '+(employee.driving?'Driving · '+fmt(employee.drivingHours)+' deducted · ':'')+(employee.vault?'Vault · '+fmt(employee.vaultHours)+' deducted · ':'')+planned+' · '+fmt(employee.net)+' available'+
       (employee.warnings.length?' · '+employee.warnings.join(' '):'');
   }
-  let staffDate, staffVersion=0, staffMode='weekly', staffFilter='';
+  let staffDate, staffVersion=0, staffMode='weekly', staffFilter='',visibilityOpen=false, editorOpen=false;
+  const visibilityKey=()=>`manufacturing.employeeVisibility.${document.body.dataset.appLocation||'local'}`;
+  function hiddenEmployees(){try{return new Set(JSON.parse(localStorage.getItem(visibilityKey())||'[]').map(String));}catch{return new Set();}}
+  function saveHiddenEmployees(hidden){localStorage.setItem(visibilityKey(),JSON.stringify([...hidden]));}
   function availabilityCalendar(parent,result,date,selectedEmployee,message) {
-    const people=result.people.filter(person=>person.active && (!staffFilter || String(person.id)===staffFilter));
-    const total=rows=>{
-      const known=rows.filter(row=>row.net!=null);
-      return fmt(known.length?known.reduce((sum,row)=>sum+row.net,0):null)+(known.length!==rows.length?' · incomplete':'');
+    const hidden=hiddenEmployees(),active=result.people.filter(person=>person.active);
+    const people=active.filter(person=>!hidden.has(String(person.id)) && (!staffFilter || String(person.id)===staffFilter));
+    const total=(rows,key='net')=>{
+      const known=rows.filter(row=>row[key]!=null&&row.net!=null);
+      return fmt(known.length?known.reduce((sum,row)=>sum+row[key],0):rows.length?null:0)+(known.length!==rows.length?' · incomplete':'');
     };
     const rows=day=>day.employees.filter(person=>people.some(row=>row.id===person.id));
+    const allRows=day=>day.employees.filter(person=>person.active);
     const refresh=()=>availability(date,selectedEmployee);
     const edit=(person,day)=>{
       const dialog=node('dialog'), form=grid(), feedback=status();
@@ -180,7 +199,7 @@ window.ProductionCapacity = (() => {
           (prior?.calendarAdjustment?.reason?' · '+prior.calendarAdjustment.reason:'')+
           (prior?.shifts?.length?' · '+prior.shifts.map(row=>row.start+'–'+row.end).join(', '):'')+
           (prior?.breakMinutes?' · '+prior.breakMinutes+' minute break':'')),form);
-      const action=field(form,'Daily adjustment','select',[['absent','Full Day Absent'],['half','Half Day Absent'],['corrected','Corrected Hours'],['restore','Restore Normal Schedule']]);
+      const action=field(form,'Daily adjustment','select',[['absent','Full Day Absent'],['half','Half Day Absent'],['corrected','Corrected Hours'],['vault','Vault designation'],['restore','Restore Normal Schedule']]);
       const half=field(form,'Available portion','select',[['first','First half'],['second','Second half']]);
       const notes=field(form,'Reason or note','text'), reviewer=field(form,'Reviewing administrator (optional)','text');
       let draft=prior?.mode==='replace'?prior:recurring;
@@ -188,13 +207,14 @@ window.ProductionCapacity = (() => {
         draft=Object.fromEntries(Object.keys(groups).map(kind=>[kind,[...(recurring?.[kind]||[]),...(prior[kind]||[])]]));
         if(recurring?.breakMinutes||prior.breakMinutes)draft.breakMinutes=(recurring?.breakMinutes||0)+(prior.breakMinutes||0);
       }
-      const corrected=node('div'),read=weeklyDay(corrected,draft,feedback);
-      dialog.append(corrected,feedback);
-      const payload=()=>({kind:'calendar',date:day.date,employeeIds:[person.id],action:action.value,availablePortion:half.value,notes:notes.value,reviewer:reviewer.value,...(action.value==='corrected'?{payload:read()}:{})});
+      draft={...draft};delete draft.vault;if(Object.hasOwn(prior||{},'vault'))draft.vault=prior.vault;
+      const corrected=node('div'),read=weeklyDay(corrected,draft,feedback,true),vaultControls=grid(),readVault=vaultFields(vaultControls,prior||{},true);
+      dialog.append(corrected,vaultControls,feedback);
+      const payload=()=>({kind:'calendar',date:day.date,employeeIds:[person.id],action:action.value,availablePortion:half.value,notes:notes.value,reviewer:reviewer.value,...(action.value==='corrected'?{payload:read()}:action.value==='vault'?{...readVault(),vaultInherit:!Object.hasOwn(readVault(),'vault')}:{})});
       let reviewed,token;
       const save=button('Save Changes',async()=>{if(JSON.stringify(payload())!==reviewed)throw Error('Preview the current adjustment first.');await write('/availability',{...payload(),token,confirmed:true});calendarData=null;dialog.close();await refresh();},feedback);
       save.disabled=true;
-      const update=()=>{half.parentElement.hidden=action.value!=='half';corrected.hidden=action.value!=='corrected';reviewed=null;save.disabled=true;};
+      const update=()=>{half.parentElement.hidden=action.value!=='half';corrected.hidden=action.value!=='corrected';vaultControls.hidden=action.value!=='vault';reviewed=null;save.disabled=true;};
       action.onchange=update;update();
       dialog.append(button('Preview adjusted availability',async()=>{const data=payload(),plan=await api('/availability/preview',data);reviewed=JSON.stringify(data);token=plan.token;feedback.textContent='Effective available labor · '+fmt(plan.preview[0].days[0].net);save.disabled=false;},feedback),save,button('Cancel',()=>dialog.close(),feedback));
       dialog.addEventListener('close',()=>dialog.remove());document.body.append(dialog);dialog.showModal();
@@ -202,22 +222,25 @@ window.ProductionCapacity = (() => {
     const cell=(person,day)=>{
       const control=button(fmt(person.net),()=>edit(person,day),message);
       control.setAttribute('aria-label','Edit availability for '+person.name+' on '+day.date);
-      const label=person.facility?.mode==='closed'?'Facility closed':person.employeeAbsent?'Absent':person.halfDayAbsence?'Half absent':person.driving?'Driving':person.calendarAdjustment?.action==='corrected'?'Corrected hours':!person.configured?'Unconfigured':person.gross===0?'Off':'Scheduled';
+      const label=person.facility?.mode==='closed'?'Facility closed':person.employeeAbsent?'Absent':person.halfDayAbsence?'Half absent':person.driving?'Driving':person.vault?'Vault':!person.configured?'Unconfigured':person.gross===0?'Off':'Production';
       control.dataset.availabilityState=label.toLowerCase().replaceAll(' ','-');
-      control.append(node('small',label));if(day.facility)control.append(node('small',facilityLabel(day.facility)));return control;
+      control.append(node('small',label+(person.vaultHours>0?' · '+fmt(person.vaultHours)+' Vault':'')));if(day.facility)control.title=facilityLabel(day.facility);return control;
     };
-    parent.append(node('h4','Availability Calendar'),node('p',(staffMode==='weekly'?'Weekly':'Monthly')+' available labor · '+total(result.dates.flatMap(rows))));
+    const full=result.dates.flatMap(allRows),summary=node('div');summary.className='availability-totals';
+    for(const [label,key] of [['Scheduled hours','gross'],['Vault hours','vaultHours'],['Other unavailable','otherUnavailableHours'],['Net production hours','net']]){const item=node('div');item.append(node('small',label),node('strong',total(full,key)));summary.append(item);}
+    parent.append(summary,node('p','Totals include all active employees. Scheduled hours include breaks; other unavailable hours include breaks, absences, driving and other commitments.'));
     const host=node('div');host.className='availability-calendar';parent.append(host);
     if(staffMode==='weekly'){
       const table=node('table'),head=node('tr');head.append(node('th','Employee'));
-      for(const day of result.dates)head.append(node('th',day.date));table.append(head);
+      for(const day of result.dates){const th=node('th',new Date(day.date+'T12:00:00Z').toLocaleDateString(undefined,{weekday:'short',month:'numeric',day:'numeric',timeZone:'UTC'}));th.title=day.date;head.append(th);}table.append(head);
+      for(const [label,key] of [['Scheduled','gross'],['Vault','vaultHours'],['Other unavailable','otherUnavailableHours'],['Daily total','net']]){const row=node('tr');row.className='availability-total-row';row.append(node('th',label));for(const day of result.dates)row.append(node('td',total(allRows(day),key)));table.append(row);}
       for(const person of people){const row=node('tr');row.append(node('th',person.name));for(const day of result.dates){const td=node('td'),entry=rows(day).find(item=>item.id===person.id);if(entry)td.append(cell(entry,day));row.append(td);}table.append(row);}
-      const footer=node('tr');footer.append(node('th','Daily total'));for(const day of result.dates)footer.append(node('td',total(rows(day))));table.append(footer);
       const demand=node('tr');demand.append(node('th','Facility outstanding'));for(const day of result.dates){const td=node('td','Loading…');td.dataset.workloadDate=day.date;demand.append(td);}table.append(demand);host.append(table);
     }else{
       const month=node('div'),drill=node('div');month.className='availability-month';
       for(const day of result.dates){
-        const control=button(day.date+' · '+total(rows(day)),()=>{drill.replaceChildren(node('h4',day.date));for(const person of rows(day)){const row=node('p',person.name+' ');row.append(cell(person,day));drill.append(row);}},message);
+        const control=button(day.date+' · '+total(allRows(day)),()=>{drill.replaceChildren(node('h4',day.date));for(const person of rows(day)){const row=node('p',person.name+' ');row.append(cell(person,day));drill.append(row);}},message);
+        control.append(node('small','Scheduled '+total(allRows(day),'gross')+' · Vault '+total(allRows(day),'vaultHours')),node('small','Other unavailable '+total(allRows(day),'otherUnavailableHours')));
         const demand=node('small');demand.dataset.workloadDate=day.date;control.append(demand);month.append(control);
       }
       host.append(month,drill);
@@ -231,6 +254,7 @@ window.ProductionCapacity = (() => {
     staffDate=date;
     const version=++staffVersion, panel=first('employeeAvailabilityPanel');
     const message=status(), toolbar=grid(), body=node('div');
+    toolbar.classList.add('availability-toolbar');body.className='availability-workspace';
     panel.replaceChildren(node('h3','Employee Availability'),toolbar,message,body);
     const input=field(toolbar,'Availability week containing','date',null,date);
     input.onchange=()=>availability(input.value,selectedEmployee);
@@ -247,14 +271,21 @@ window.ProductionCapacity = (() => {
       const result=await api('/availability'+range(start,end));
       if(version!==staffVersion) return;
       message.textContent='';
-      const filter=field(toolbar,'Filter employees','select',[['','All employees'],...result.people.filter(row=>row.active).map(row=>[String(row.id),row.name])],staffFilter);
+      const active=result.people.filter(employee=>employee.active),hidden=hiddenEmployees();
+      if(hidden.has(staffFilter))staffFilter='';
+      const filter=field(toolbar,'Filter employees','select',[['','All visible employees'],...active.filter(row=>!hidden.has(String(row.id))).map(row=>[String(row.id),row.name])],staffFilter);
       filter.onchange=()=>{staffFilter=filter.value;return availability(date,selectedEmployee);};
+      const manage=detail('Manage Visible Employees · '+active.filter(person=>hidden.has(String(person.id))).length+' hidden');
+      manage.className='availability-visibility';manage.open=visibilityOpen;manage.addEventListener('toggle',()=>{visibilityOpen=manage.open;});
+      const choices=grid();manage.append(choices,button('Show All Employees',()=>{saveHiddenEmployees(new Set());staffFilter='';return availability(date,selectedEmployee);},message));
+      for(const person of active){const input=field(choices,person.name,'checkbox',null,!hidden.has(String(person.id)));
+        input.onchange=()=>{if(input.checked)hidden.delete(String(person.id));else hidden.add(String(person.id));saveHiddenEmployees(hidden);visibilityOpen=true;return availability(date,selectedEmployee);};}
+      body.append(manage);
       availabilityCalendar(body,result,date,selectedEmployee,message);
       facilityEditor(body,date,()=>availability(date,selectedEmployee));
       const form=detail('Configure Weekly Schedules and Date Exceptions'), selectors=grid(), editor=node('div'), preview=node('div');
-      form.open=true;
+      form.open=editorOpen||Boolean(selectedEmployee);form.addEventListener('toggle',()=>{editorOpen=form.open;});
       body.append(form);form.append(selectors,node('p',help),editor,preview);
-      const active=result.people.filter(employee=>employee.active);
       const employee=field(selectors,'Employee schedule','select',[['','Choose employee'],...active.map(row=>[row.id,row.name])],selectedEmployee);
       const kind=field(selectors,'Availability record','select',[['weekly','Weekly recurring schedule'],['absence','Employee absence'],['exception','Advanced single date exception']]);
       const effective=field(selectors,'Effective or exception date','date',null,date);
@@ -293,10 +324,12 @@ window.ProductionCapacity = (() => {
             ['0','No break'],...Array.from({length:24},(_,i)=>[String((i+1)*10),((i+1)*10)+' minutes']),
             ['timed','Use exact break times']
           ],payload?.breakMinutes || (payload?.breaks?.length?'timed':'0'));
+          const readVault=vaultFields(editor,payload||{},true);
           getPayload=()=>{
             const values=read();
             if(breaks.value!=='timed')values.breaks=[];
-            return {...original,...values,breakMinutes:breaks.value==='timed'?undefined:Number(breaks.value),mode:mode.value};
+            const {vault,...rest}=original||{};
+            return {...rest,...values,...readVault(),breakMinutes:breaks.value==='timed'?undefined:Number(breaks.value),mode:mode.value};
           };
         }
         targets.hidden=kind.value!=='weekly';
@@ -315,6 +348,7 @@ window.ProductionCapacity = (() => {
         const lines=Object.entries(groups).flatMap(([key,title])=>day?.[key]?.length?
           [title+': '+day[key].map(interval=>interval.start+'–'+interval.end).join(', ')]:[]);
         if(day?.breakMinutes!=null)lines.push('Total break: '+day.breakMinutes+' min');
+        if(day?.vault)lines.push('Vault: '+(day.vault.mode==='custom'?fmt(day.vault.hours):day.vault.mode==='all'?'Full shift':'Half shift'));
         return lines.join(' · ')||'Scheduled day off';
       }
       source.onchange=()=>copyPreview.replaceChildren();
@@ -329,13 +363,13 @@ window.ProductionCapacity = (() => {
         if(!record||!latest.people.some(person=>person.active&&String(person.id)===sourceId))throw new Error('The source has no saved schedule for this date and record type.');
         const destination=active.find(person=>String(person.id)===destinationId);
         const from=active.find(person=>String(person.id)===sourceId);
-        const copyDay=value=>Object.fromEntries([...Object.keys(groups),'breakMinutes'].filter(key=>value[key]!=null).map(key=>[key,structuredClone(value[key])]));
+        const copyDay=value=>Object.fromEntries([...Object.keys(groups),'breakMinutes','vault'].filter(key=>Object.hasOwn(value,key)).map(key=>[key,structuredClone(value[key])]));
         const copied=recordKind==='weekly'?record.payload.map(copyDay):{...copyDay(record.payload),mode:record.payload.mode};
         copyPreview.replaceChildren(node('p','Copy '+from.name+' → '+destination.name+' · Source effective '+record.effective_date+' · Destination effective '+day+
           (recordKind==='weekly'?' · Recurring weekly pattern':' · Single date only')),
           list(recordKind==='weekly'?copied.map((value,index)=>weekdays[index]+': '+describeDay(value)):
             [copied.mode+' · '+describeDay(copied)]),
-          node('p','This replaces the destination draft. Save it through the availability review. Source records and the destination’s attendance and driving assignments stay intact.'));
+          node('p','This replaces the destination draft, including Vault designations. Save it through the availability review. Source records and the destination’s attendance and driving assignments stay intact.'));
         const confirm=field(copyPreview,'Confirm replacement of destination draft','checkbox');
         copyPreview.append(button('Use Copied Schedule',()=>{
           if(!confirm.checked)throw new Error('Confirm replacing the destination draft.');
@@ -400,6 +434,7 @@ window.ProductionCapacity = (() => {
     parent.replaceChildren();
     const headline=grid(); parent.append(headline);
     headline.append(node('p',(result.hypothetical?'Hypothetical · ':'')+'Known capacity in this view · '+fmt(result.weekly.available)),
+      node('p','Scheduled employee hours · '+fmt(result.weekly.gross)),node('p','Vault hours · '+fmt(result.weekly.vault)),node('p','Other unavailable hours · '+fmt(result.weekly.otherUnavailable)),
       node('p','Known scheduled demand · '+fmt(result.weekly.scheduled)),node('p','Production '+fmt(result.weekly.scheduledProduction)+' · Facility tasks '+fmt(result.weekly.scheduledFacility)),node('p','Net balance in this view · '+fmt(result.weekly.balance)),
       node('p','Unallocated cook forecast labor · '+fmt(result.weekly.unallocated)));
     for(const row of result.days) {
@@ -413,7 +448,8 @@ window.ProductionCapacity = (() => {
       }
       details.append(list([
         'Scheduled employees · '+row.employeeCount+' | Unconfigured employees · '+row.unconfigured,
-        'Gross '+fmt(row.gross)+' · Breaks '+fmt(row.breaks)+' · Commitments '+fmt(row.commitments)+' · Absences '+fmt(row.absences),
+        'Scheduled '+fmt(row.gross)+' · Vault '+fmt(row.vault)+' · Other unavailable '+fmt(row.otherUnavailable)+' · Net production '+fmt(row.available),
+        'Breaks '+fmt(row.breaks)+' · Commitments '+fmt(row.commitments)+' · Absences '+fmt(row.absences)+' · Driving '+fmt(row.driving),
         'Production '+fmt(row.scheduledProduction)+' · Facility tasks '+fmt(row.scheduledFacility),
         'Forecast allocated '+fmt(row.scheduledForecast)+' · Other planned '+fmt(row.scheduledLegacy-row.scheduledFacility),
         'Assigned '+fmt(row.assigned)+' · Open '+fmt(row.unassigned),
@@ -427,7 +463,7 @@ window.ProductionCapacity = (() => {
       for(const person of row.workers) {
         const entry=node('div');
         entry.append(node('p',availabilityRow(person)+' · Gross '+fmt(person.gross)+' · Breaks '+fmt(person.breaks)+
-          ' · Non-production '+fmt(person.commitments)+' · Assigned '+fmt(person.assigned)+' · Remaining '+fmt(person.remaining)+
+          ' · Vault '+fmt(person.vaultHours)+' · Non-production '+fmt(person.commitments)+' · Assigned '+fmt(person.assigned)+' · Remaining '+fmt(person.remaining)+
           (person.overAllocated?' · Over-allocated by total hours':'')));
         if(person.id) entry.append(button('Review '+person.name+' schedule',()=>{showAdminTab('employeeAvailability',{date:row.date,employeeId:person.id});},message));
         employeeDetails.append(entry);
@@ -453,8 +489,9 @@ window.ProductionCapacity = (() => {
     roster.id='dailyLaborRoster';
     const totals=grid();
     for(const [label,value] of [
-      ['Scheduled working time after breaks',day.scheduledWorking],['Absence deductions',day.absences],
-      ['Driving deductions',day.driving],['Other non-production deductions',day.commitments],
+      ['Scheduled employee hours',day.gross],['Scheduled working time after breaks',day.scheduledWorking],['Absence deductions',day.absences],
+      ['Driving deductions',day.driving],['Vault hours',day.vault],['Other non-production deductions',day.commitments],
+      ['Total other unavailable hours',day.otherUnavailable],
       ['Available labor',day.available],['Required production labor',day.scheduledProduction],['Required facility task labor',day.scheduledFacility],['Total scheduled labor',day.scheduled]
     ]) totals.append(node('p',label+' · '+fmt(value)));
     roster.append(totals,node('p',balance(day)));
@@ -473,6 +510,7 @@ window.ProductionCapacity = (() => {
       const reason=field(controls,'Absence reason (optional)','text',null,employee.absenceReason);
       const duration=field(controls,'Driving duration','select',[['all','All Day'],['half','½ Day'],['custom','Custom']],employee.driving?.mode);
       const hours=field(controls,'Driving hours','number',null,employee.driving?.hours);
+      const readVault=vaultFields(controls,Object.hasOwn(employee,'vaultOverride')?{vault:employee.vaultOverride}:{},true);
       hours.min='0.25';hours.max=String(employee.scheduledWorking??24);hours.step='0.25';
       function fields() {
         reason.parentElement.hidden=status.value!=='absent';
@@ -482,6 +520,7 @@ window.ProductionCapacity = (() => {
       status.onchange=duration.onchange=fields;fields();
       const saved=button('Save daily status',async()=>{
         const payload={employeeIds:[employee.id],kind:'staffing',date:day.date,status:status.value,
+          ...readVault(),vaultInherit:!Object.hasOwn(readVault(),'vault'),
           ...(status.value==='absent'?{absenceReason:reason.value}:{}),
           ...(status.value==='driving'?{driving:{mode:duration.value,...(duration.value==='custom'?{hours:hours.valueAsNumber}:{})}}:{})};
         const plan=await api('/availability/preview',payload);

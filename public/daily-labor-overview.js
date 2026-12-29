@@ -24,7 +24,9 @@ window.DailyLaborOverview=(()=>{
       [model.demandComplete?'Man-hours needed':'Known man-hours needed (partial forecast)',model.neededHours],
       [model.availabilityComplete?'Man-hours scheduled':'Known man-hours scheduled',model.scheduledHours],
       ['Absence deductions',model.absenceHours],['Driving deductions',model.drivingHours],['Break deductions',model.breakHours],
+      ['Vault hours',model.vaultHours],
       ['Other non-production deductions',model.commitmentHours],
+      ['Total other unavailable hours',model.otherUnavailableHours],
       [model.availabilityComplete?'Available man-hours':'Known available man-hours',model.availableHours]
     ];
     for(const [label,value] of figures) summary.append(element('dt',label),element('dd',hours(value)));

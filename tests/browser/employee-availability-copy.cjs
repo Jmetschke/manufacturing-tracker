@@ -7,7 +7,7 @@ const {startFixture}=require('./application-shell.cjs');
 const root='/admin/production-capacity/availability';
 const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const future=new Date(Date.parse(today)+21*86400000).toISOString().slice(0,10);
-const week=Array.from({length:7},(_,i)=>i===1?{shifts:[{start:'08:00',end:'12:00'},{start:'13:00',end:'17:00'}],breaks:[{start:'10:00',end:'10:20'}]}:
+const week=Array.from({length:7},(_,i)=>i===1?{shifts:[{start:'08:00',end:'12:00'},{start:'13:00',end:'17:00'}],breaks:[{start:'10:00',end:'10:20'}],vault:{mode:'half'}}:
   i===2?{shifts:[{start:'18:00',end:'26:00'}]}:{shifts:[]});
 async function get(client,date) {
   const r=await client.get(root+'?from='+date+'&to='+date);assert.ok(r.ok(),await r.text());return r.json();
@@ -77,8 +77,32 @@ async function save(client,employeeId,date,payload,kind='weekly') {
     await dialog.getByText('Effective available labor · 2 h').waitFor();
     await dialog.getByRole('button',{name:'Save Changes'}).click();
     await mondayCell.filter({hasText:'2 h'}).waitFor();
+    await mondayCell.click();
+    await dialog.getByLabel('Daily adjustment').selectOption('vault');
+    await dialog.getByLabel('Work designation',{exact:true}).filter({visible:true}).selectOption('custom');
+    await dialog.getByLabel('Vault hours',{exact:true}).filter({visible:true}).fill('0.75');
+    await dialog.getByRole('button',{name:'Preview adjusted availability'}).click();
+    await dialog.getByText('Effective available labor · 1.25 h').waitFor();
+    await dialog.getByRole('button',{name:'Save Changes'}).click();
+    await mondayCell.filter({hasText:'1.25 h'}).waitFor();
+    assert.equal((await get(context.request,mondayDate)).dates[0].employees.find(row=>row.id===destination.id).vaultHours,.75);
+    await mondayCell.click();await dialog.getByLabel('Daily adjustment').selectOption('restore');
+    await dialog.getByRole('button',{name:'Preview adjusted availability'}).click();await dialog.getByRole('button',{name:'Save Changes'}).click();
+    await mondayCell.filter({hasText:'2 h'}).waitFor();
+    const totals=await panel.locator('.availability-totals').innerText();
+    await panel.getByText(/Manage Visible Employees/).click();
+    await panel.locator('.availability-visibility').getByLabel(source.name,{exact:true}).uncheck();
+    await panel.getByText('Manage Visible Employees · 1 hidden').waitFor();
+    assert.equal(await panel.getByRole('button',{name:'Edit availability for '+source.name+' on '+mondayDate}).count(),0);
+    assert.equal(await panel.locator('.availability-totals').innerText(),totals);
+    await page.reload();await panel.getByLabel('Availability week containing').fill(mondayDate);
+    await panel.getByText('Manage Visible Employees · 1 hidden').waitFor();
+    assert.equal(await panel.getByRole('button',{name:'Edit availability for '+source.name+' on '+mondayDate}).count(),0);
+    await panel.getByText(/Manage Visible Employees/).click();await panel.getByRole('button',{name:'Show All Employees'}).click();
+    await panel.getByRole('button',{name:'Edit availability for '+source.name+' on '+mondayDate}).waitFor();
     before=await get(context.request,future);
 
+    await panel.getByText('Configure Weekly Schedules and Date Exceptions',{exact:true}).click();
     await panel.getByLabel('Employee schedule',{exact:true}).selectOption(String(destination.id));
     await panel.getByLabel('Effective or exception date').fill(future);
     await panel.getByText('Copy Schedule',{exact:true}).click();
@@ -111,15 +135,17 @@ async function save(client,employeeId,date,payload,kind='weekly') {
     const saved=latest(after.events,destination).payload;
     assert.deepEqual(saved[1].shifts,[{start:'08:30',end:'12:00'},{start:'13:00',end:'17:00'}]);
     assert.deepEqual(saved[1].breaks,week[1].breaks);
+    assert.deepEqual(saved[1].vault,week[1].vault);
     assert.deepEqual(saved[2].shifts,week[2].shifts);
     assert.equal(saved[0].shifts.length,0);
-    const sourceException={mode:'replace',shifts:[{start:'08:00',end:'12:00'}],breakMinutes:20,
+    const sourceException={mode:'replace',shifts:[{start:'08:00',end:'12:00'}],breakMinutes:20,vault:{mode:'custom',hours:1.5},
       employeeAbsent:true,absenceReason:'Source-only staffing record'};
     const destinationException={mode:'replace',shifts:[{start:'09:00',end:'15:00'}],driving:{mode:'custom',hours:1}};
     await save(context.request,source.id,future,sourceException,'exception');
     await save(context.request,destination.id,future,destinationException,'exception');
     const beforeException=await get(context.request,future);
     await page.reload();
+    await panel.getByText('Configure Weekly Schedules and Date Exceptions',{exact:true}).click();
     await panel.getByLabel('Employee schedule',{exact:true}).selectOption(String(destination.id));
     await panel.getByLabel('Effective or exception date').fill(future);
     await panel.getByLabel('Availability record').selectOption('exception');
@@ -140,6 +166,7 @@ async function save(client,employeeId,date,payload,kind='weekly') {
     assert.deepEqual(changed.shifts,sourceException.shifts);
     assert.equal(changed.breakMinutes,20);
     assert.deepEqual(changed.driving,destinationException.driving);
+    assert.deepEqual(changed.vault,sourceException.vault);
     assert.equal(changed.employeeAbsent,undefined);
     console.log(location,mode,'copy, confirmation, cancellation, draft edits, future schedules, date exceptions and source preservation passed');
     await guest.close();await context.close();

@@ -84,7 +84,10 @@ const OperationsOverview = (() => {
       ["Scheduled demand" + (data.demandComplete ? "" : " (known subtotal)"), hours(data.scheduled)],
       ["Forecast allocations included in demand", hours(data.creditedForecast)],
       ["Forecast labor for today’s cooks (all work dates)", hours(data.generated)],
+      ["Scheduled employee hours", hours(data.gross)],
       ["Driving deductions", hours(data.driving)],
+      ["Vault hours", hours(data.vault)],
+      ["Other unavailable hours (including breaks and driving)", hours(data.otherUnavailable)],
       ["Available employee hours" + (!data.availabilityComplete && data.available != null ? " (known subtotal)" : ""), hours(data.available)],
       [data.capacity.complete ? "Capacity shortfall" : "Minimum known shortfall", shortfall]
     ]));

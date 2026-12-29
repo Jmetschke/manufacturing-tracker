@@ -95,10 +95,58 @@ test('duration breaks calculate working hours without inventing times or double-
   const offQuarter=weekly(pattern({shifts:[period('08:07','16:42')],breaks:[period('12:03','12:18')]}));
   assert.equal(sourcesFor(monday,()=>offQuarter,()=>null).net,8+1/3);
 });
+
+test('Vault designations preserve scheduled hours and deduct only remaining available labor in both locations',()=>{
+  for(const location of ['IL','NY']){
+    const work={shifts:[period('08:00','16:30')],breakMinutes:30};
+    const view=(vault,extra=null,facility=null)=>sourcesFor(monday,()=>weekly(pattern({...work,vault})),()=>extra,facility,location);
+    const figures=row=>[row.gross,row.scheduledWorking,row.vaultHours,row.otherUnavailableHours,row.net];
+    assert.deepEqual(figures(view({mode:'all'})),[8.5,8,8,.5,0]);
+    assert.deepEqual(figures(view({mode:'half'})),[8.5,8,4,.5,4]);
+    assert.deepEqual(figures(view({mode:'custom',hours:2.25})),[8.5,8,2.25,.5,5.75]);
+    assert.deepEqual(figures(view({mode:'all'},exception({mode:'inherit',driving:{mode:'half'}}))),[8.5,8,4,4.5,0]);
+    assert.deepEqual(figures(view({mode:'half'},exception({mode:'inherit',employeeAbsent:true}))),[8.5,8,0,8.5,0]);
+    assert.deepEqual(figures(view({mode:'all'},exception({mode:'inherit',halfDayAbsence:'first'}))),[8.5,8,4,4.5,0]);
+    assert.deepEqual(figures(view({mode:'all'},null,{mode:'fixed',start:'08:00',end:'12:00'})),[4,3.5,3.5,.5,0]);
+    assert.deepEqual(figures(view({mode:'all'},null,{mode:'closed'})),[0,0,0,0,0]);
+    assert.deepEqual(figures(view({mode:'all'},exception({mode:'inherit',vault:null}))),[8.5,8,0,.5,8]);
+    const timed=weekly(pattern({shifts:[period('08:00','16:00')],breaks:[period('12:00','12:30')],commitments:[period('11:30','13:30')],vault:{mode:'all'}}));
+    assert.deepEqual(figures(sourcesFor(monday,()=>timed,()=>null,null,location)),[8,7.5,6,2,0]);
+    const night=weekly(pattern({shifts:[period('20:00','28:00')],vault:{mode:'custom',hours:4}}));
+    const portions=[monday,'2026-12-08'].map(day=>sourcesFor(day,()=>night,()=>null,null,location));
+    assert.deepEqual(portions.map(row=>[row.gross,row.vaultHours,row.net]),[[4,2,2],[4,2,2]]);
+    assert.throws(()=>weekly(pattern({...work,vault:{mode:'custom',hours:1.17}})),/15-minute/);
+  }
+});
 async function set(service,body) {
   const preview=await service.setup(body);
   return service.saveAvailability(request({...body,token:preview.token,confirmed:true}));
 }
+
+test('Vault edits are versioned and preserve absence, driving, recurring schedules and central capacity',async t=>{
+  const {service,db}=await fixture(t);
+  const schedule=pattern({...shift(),vault:{mode:'half'}});
+  await set(service,{employeeIds:[1,2],kind:'weekly',date:monday,payload:schedule});
+  let day=(await service.dashboard(monday,monday)).days[0];
+  assert.deepEqual([day.gross,day.vault,day.otherUnavailable,day.available],[16,7.5,1,7.5]);
+  await set(service,{employeeIds:[1],kind:'staffing',date:monday,status:'driving',driving:{mode:'half'}});
+  await set(service,{employeeIds:[1],kind:'calendar',date:monday,action:'vault',vault:{mode:'custom',hours:2}});
+  let person=(await service.availability(monday,monday)).dates[0].employees[0];
+  assert.deepEqual([person.drivingHours,person.vaultHours,person.net],[3.75,2,1.75]);
+  await set(service,{employeeIds:[1],kind:'calendar',date:monday,action:'vault',vault:null});
+  person=(await service.availability(monday,monday)).dates[0].employees[0];
+  assert.deepEqual([person.drivingHours,person.vaultHours,person.net],[3.75,0,3.75]);
+  await set(service,{employeeIds:[1],kind:'calendar',date:monday,action:'vault',vaultInherit:true});
+  person=(await service.availability(monday,monday)).dates[0].employees[0];
+  assert.deepEqual([person.drivingHours,person.vaultHours,person.net],[3.75,3.75,0]);
+  await set(service,{employeeIds:[1],kind:'staffing',date:monday,status:'absent'});
+  await set(service,{employeeIds:[1],kind:'calendar',date:monday,action:'vault',vault:{mode:'all'}});
+  person=(await service.availability(monday,monday)).dates[0].employees[0];
+  assert.equal(person.employeeAbsent,true);assert.equal(person.vaultHours,0);assert.equal(person.net,0);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM production_availability_events WHERE kind='weekly'").get().n,2);
+  day=(await service.dashboard(monday,monday)).days[0];
+  assert.deepEqual([day.gross,day.vault,day.otherUnavailable,day.available],[16,3.75,8.5,3.75]);
+});
 
 test('future absence ranges preserve recurring shifts and existing date exceptions when removed',async t=>{
   const {service,db}=await fixture(t);

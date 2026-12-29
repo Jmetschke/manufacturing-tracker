@@ -76,14 +76,34 @@
   margin-block: .35rem;
 }
 
+.availability-toolbar { display:flex!important; flex-wrap:wrap; gap:.35rem!important; align-items:end!important; }
+.availability-toolbar label { flex:0 1 11rem; font-size:.82rem; }
+.availability-toolbar button,.availability-toolbar input,.availability-toolbar select { margin:0; padding:.35rem .5rem; min-height:34px; width:auto; max-width:100%; }
+.availability-workspace { min-width:0; }
+.availability-workspace > p { margin:.35rem 0; font-size:.82rem; }
+.availability-visibility .capacity-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.3rem; }
+.availability-visibility label { display:flex; align-items:center; flex-direction:row-reverse; justify-content:flex-end; gap:.4rem; }
+.availability-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.4rem; margin:.5rem 0; }
+.availability-totals > div { display:grid; gap:.2rem; padding:.5rem .65rem; border:1px solid #cbd5e1; border-radius:.4rem; background:var(--surface,#fff); }
+.availability-totals small { font-size:.75rem; color:#526274; }
+.availability-totals strong { font-size:1.1rem; font-variant-numeric:tabular-nums; }
+.availability-totals > div:nth-child(2) { border-left:3px solid #8054ba; }
+.availability-totals > div:last-child { border-left:3px solid #43885c; }
 .availability-calendar { overflow-x:auto; max-width:100%; }
-.availability-calendar table { width:100%; border-collapse:collapse; }
-.availability-calendar th,.availability-calendar td { padding:.35rem; border:1px solid #aaa5; text-align:center; }
-.availability-calendar th:first-child { position:sticky; left:0; background:var(--surface,#fff); }
-.availability-calendar button { min-width:5rem; white-space:normal; }
-.availability-calendar small { display:block; font-size:.75rem; }
-.availability-month { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.4rem; }
-.availability-dialog { width:min(92vw,38rem); max-height:85vh; overflow:auto; padding:1rem; }
+.availability-calendar table { width:100%; min-width:40rem; border-collapse:collapse; table-layout:fixed; font-size:.82rem; }
+.availability-calendar th,.availability-calendar td { padding:.18rem .25rem; border:1px solid #aaa5; text-align:center; overflow-wrap:anywhere; }
+.availability-calendar th:first-child { width:8.2rem; position:sticky; left:0; background:var(--surface,#fff); text-align:left; z-index:1; }
+.availability-calendar button { width:100%; min-width:0; min-height:32px; margin:0; padding:.2rem .25rem; white-space:normal; line-height:1.15; font-size:.86rem; font-variant-numeric:tabular-nums; }
+.availability-calendar small { display:block; font-size:.68rem; font-weight:400; margin-top:.12rem; }
+.availability-total-row { font-weight:600; background:#eaf0f6; }
+.availability-total-row:last-of-type { border-bottom:2px solid #7896b2; }
+.availability-month { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:.3rem; }
+.availability-month button { text-align:left; padding:.4rem; min-height:4rem; }
+.availability-dialog { box-sizing:border-box; width:min(92vw,38rem); max-height:85vh; overflow:auto; padding:.8rem; }
+.availability-dialog p { margin:.35rem 0; }
+.availability-dialog .capacity-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:.4rem; }
+.availability-dialog [hidden],#employeeAvailabilityPanel [hidden],#productionCapacityPanel [hidden] { display:none!important; }
+.availability-calendar button[data-availability-state="vault"] { border-color:#8054ba; background:#f0e9fb; color:#503077; }
 .availability-calendar button[data-availability-state="absent"],
 .availability-calendar button[data-availability-state="facility-closed"] { border-color:#b44; background:#fbe4e4; color:#702020; }
 .availability-calendar button[data-availability-state="half-absent"],
@@ -91,7 +111,9 @@
 .availability-calendar button[data-availability-state="corrected-hours"] { border-color:#4781b0; background:#e5f0fc; color:#20466c; }
 .availability-calendar button[data-availability-state="off"],
 .availability-calendar button[data-availability-state="unconfigured"] { background:#eee; color:#444; }
-.availability-calendar button[data-availability-state="scheduled"] { border-color:#51855b; background:#e5f4e8; color:#24532d; }
+.availability-calendar button[data-availability-state="production"] { border-color:#51855b; background:#e5f4e8; color:#24532d; }
+@media(max-width:760px){.availability-month{grid-template-columns:repeat(3,minmax(0,1fr))}.availability-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.availability-toolbar label{flex:1 1 9rem}}
+@media(max-width:430px){.availability-month{grid-template-columns:repeat(2,minmax(0,1fr))}.availability-calendar th:first-child{width:6.5rem}.availability-dialog .capacity-grid{grid-template-columns:1fr}.availability-totals>div{padding:.4rem}}
 
 .production-workload-chart { display:grid; gap:.5rem; min-width:0; }
 .production-workload-day { display:grid; grid-template-columns:7rem minmax(0,1fr) minmax(9rem,auto); gap:.45rem; align-items:center; }
