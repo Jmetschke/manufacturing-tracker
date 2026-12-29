@@ -129,7 +129,7 @@
 
 #productionRequirementsPanel input:not([type=checkbox]),
 #productionRequirementsPanel select,
-#productionRequirementsPanel textarea {box-sizing:border-box;width:100%;min-width:0;}
+#productionRequirementsPanel textarea {box-sizing:border-box;width:100%;min-width:0;margin:0;}
 #productionRequirementsPanel [hidden] {display:none!important;}
 .admin-completion {min-width:0;overflow-wrap:anywhere;}
 .admin-completion .capacity-grid {display:grid;grid-template-columns:minmax(9rem,1fr) minmax(7rem,1fr) minmax(7rem,1fr);gap:.45rem;align-items:start;padding:.35rem 0;border-bottom:1px solid #aab5bf66;}
