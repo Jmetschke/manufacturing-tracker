@@ -540,3 +540,22 @@ body[data-app-shell] .batch-labor-cell :is(input,button,select){padding:.12rem .
 @media(max-width:760px){.production-planning-board,.production-planning-board.pool-collapsed{grid-template-columns:repeat(2,minmax(0,1fr));}.planning-column{max-height:380px;min-height:160px;}.planning-summary-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}.batch-labor-dialog{width:96vw;max-height:94vh;padding:.4rem;}.batch-labor-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.batch-labor-grid>.planning-column-heading:first-child{display:none;}.batch-labor-cell[data-date=pool]{grid-column:1/-1;border-top:2px solid #cbd5e1;}.planning-mobile-date{display:block;}.batch-labor-dialog .planning-summary-metrics{grid-template-columns:repeat(3,minmax(0,1fr));}.planning-metric strong{font-size:1rem;}.batch-labor-grid>.planning-column-heading:nth-child(6){grid-column:1/-1;}}
 .planning-dependency-warning{color:#91621b!important;font-weight:600;}.planning-dependency-warning:empty{display:none;}.planning-estimate-disclosure{font-size:.67rem;color:#53657a;}.planning-estimate-disclosure .adaptive-estimate-editor{white-space:normal;}.planning-estimate-disclosure[open]{overflow:visible;}.planning-estimate-disclosure .capacity-grid{grid-template-columns:1fr;}
 .planning-task-bottom .labor-change-marker{flex-basis:100%;overflow:hidden;}.planning-task-bottom .labor-change-indicator{margin:0!important;max-width:100%;font-size:.61rem!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap!important;}
+
+/* Date identity is visual only; capacity and allocation warnings retain their own colors. */
+[data-date-tint=blue]{--planning-date-tint:#EAF2FC;--planning-date-hover:#D8E8FA;}
+[data-date-tint=green]{--planning-date-tint:#EAF5E9;--planning-date-hover:#D9EDD7;}
+[data-date-tint=amber]{--planning-date-tint:#FFF5E3;--planning-date-hover:#FCE9C4;}
+[data-date-tint=lavender]{--planning-date-tint:#F3EDF9;--planning-date-hover:#E8DBF4;}
+[data-date-tint=teal]{--planning-date-tint:#E6F4F3;--planning-date-hover:#D0EBE8;}
+.batch-labor-grid .batch-labor-cell[data-date-tint],
+.batch-labor-grid .planning-column-heading[data-date-tint],
+.production-planning-board .planning-column[data-date-tint]{background:var(--planning-date-tint);}
+.production-planning-board .planning-column[data-date-tint] .planning-column-fixed{background:inherit;}
+:is(.planning-column-heading,.planning-column-fixed)[data-date-tint] {color:#25384c;}
+:is(.planning-column-heading,.planning-column-fixed)[data-tone=available] b{color:#266c3c;}
+:is(.planning-column-heading,.planning-column-fixed)[data-tone=near] b{color:#73501b;}
+:is(.planning-column-heading,.planning-column-fixed)[data-tone=shortage] b{color:#a12d33;}
+:is(.planning-column-heading,.planning-column-fixed) .planning-availability-warning{color:#805516;font-weight:600;}
+.batch-labor-grid .batch-labor-cell[data-date-tint][data-warning=true]{box-shadow:inset 0 0 0 1px #d86767;}
+.batch-labor-grid .batch-labor-cell[data-date-tint].planning-drop,
+.production-planning-board .planning-column[data-date-tint].planning-drop{background:var(--planning-date-hover)!important;}
