@@ -42,7 +42,7 @@ const { startFixture } = require('./application-shell.cjs');
         assert.equal(await workspace.locator('.labor-process-table tbody tr').count(),6);
         await workspace.getByLabel('Cooking revised hours',{exact:true}).fill('1.5');
         const estimateSave=page.waitForResponse(response=>response.url().endsWith('/products/'+item.id+'/estimates')&&response.request().method()==='POST');
-        await workspace.getByRole('button',{name:'Save Revised Allocation',exact:true}).click();assert.ok((await estimateSave).ok());
+        await workspace.getByRole('button',{name:'Save Planning Estimate',exact:true}).click();assert.ok((await estimateSave).ok());
         await workspace.locator('.labor-process-table tr[data-process-key="cooking"]').getByText('1.5 h',{exact:true}).waitFor();
         const versions=await api('/admin/production-requirements/items/'+item.id+'/versions');
         const draft=await api('/admin/production-requirements/versions/'+versions.find(row=>row.status==='draft').id);

@@ -416,6 +416,15 @@
 .labor-comparison-bar-line {display:grid;grid-template-columns:minmax(0,1fr) 6.5rem;gap:.4rem;align-items:center;}
 .labor-comparison-track {height:18px;background:#f0f3f6;border-radius:2px;overflow:hidden;}
 .labor-comparison-bar {height:100%;border-radius:2px;}
+.labor-comparison-adjustable {cursor:ew-resize;touch-action:none;overflow:visible;position:relative;}
+.labor-comparison-adjustable .labor-comparison-bar {position:relative;min-width:0;}
+.labor-comparison-handle {position:absolute;right:0;top:2px;bottom:2px;width:4px;border-left:1px solid #f1f7ff;border-right:1px solid #f1f7ff;border-radius:1px;box-shadow:0 0 0 1px #295b96;pointer-events:none;}
+.labor-comparison-adjustable:focus-visible,.labor-comparison-adjustable.dragging {outline:2px solid #315e99;outline-offset:2px;}
+.labor-comparison-adjustable:hover .labor-comparison-handle,.labor-comparison-adjustable.dragging .labor-comparison-handle {background:#dcecff;width:5px;}
+#productionRequirementsPanel .labor-comparison-input {width:100%;min-width:0;min-height:24px;height:24px;font-size:.77rem;padding:1px .3rem;border:1px solid #9eafc3;border-radius:3px;text-align:right;font-variant-numeric:tabular-nums;}
+.labor-comparison-input[hidden],.labor-comparison-value[hidden],.labor-comparison-handle[hidden] {display:none!important;}
+#productionRequirementsPanel .labor-allocation-metrics {position:sticky;top:var(--shell-header,68px);z-index:3;background:#fff;padding:.25rem 0;margin:.25rem 0;}
+.labor-allocation-actions button[hidden] {display:none!important;}
 .labor-comparison-value {font-size:.77rem;font-weight:600;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}
 @media(max-width:580px){.labor-comparison-summary{grid-template-columns:repeat(2,minmax(0,1fr));}.labor-comparison-group{grid-template-columns:1fr;gap:.25rem;}.labor-comparison-process{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .5rem;}.labor-comparison-process small{flex-basis:100%;}.labor-comparison-controls{width:100%;}.labor-comparison-total strong{font-size:1.05rem;}}
 .labor-process-table,.labor-queue-table {width:100%;border-collapse:collapse;table-layout:fixed;font-size:.85rem;margin:.55rem 0;}

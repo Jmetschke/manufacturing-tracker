@@ -43,7 +43,8 @@ function reconcile(manual,samples,keys,allocation=currentAllocation(manual,keys)
   const sample={batchCount:samples.length,quantity,seconds,secondsPerUnit:seconds/quantity,batchIds:samples.map(row=>row.batchId),revisions:samples.map(row=>row.id)};
   // A reviewed allocation is the active planning estimate for the evidence
   // reviewed at save time. New evidence reconciles against the revised basis.
-  if(allocation&&JSON.stringify([...allocation.evidenceRevisions].sort())===JSON.stringify([...sample.revisions].sort()))return {rates,issues,sample};
+  const reviewedAllocation=allocation&&JSON.stringify([...allocation.evidenceRevisions].sort())===JSON.stringify([...sample.revisions].sort());
+  if(reviewedAllocation&&!allocation.protectMeasured)return {rates,issues,sample};
   const measured=new Set();
   for(const key of keys){
     const direct=samples.filter(row=>positive(row.processSeconds?.[key]));
@@ -61,6 +62,7 @@ function reconcile(manual,samples,keys,allocation=currentAllocation(manual,keys)
   const measuredTotal=sum(samples,row=>sum([...measured],key=>totalAt(rates[key],row.quantity)));
   const residual=seconds-measuredTotal;
   if(residual< -1e-6||!remaining.length&&Math.abs(residual)>1e-6){issues.push('Measured process averages conflict with overall recorded labor. Review the measurement scopes.');return {rates:manual,issues,sample};}
+  if(reviewedAllocation)return {rates,issues,sample};
   if(remaining.some(key=>!manual[key]||!positive(totalAt(manual[key],manual[key].referenceQuantity)))){issues.push('Complete the manual process distribution before reconciling the remaining labor.');return {rates,issues,sample};}
   if(remaining.length){
     const denominator=sum(samples,row=>sum(remaining,key=>totalAt(manual[key],row.quantity)));
@@ -344,9 +346,12 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
         const displayed=resolve({version:config.version,plan:config.plan,itemId,unit:config.unit,quantity:positive(config.quantity)?config.quantity:1},data);
         if(body.allocationToken!==hash([config.token,displayed?.sample?.revisions||[]]))throw fail('Production labor evidence changed. Refresh and review the allocation.',409);
         const benchmark=prior?.sample?prior.sample.secondsPerUnit*body.quantity:null,total=sum(body.edits,edit=>edit.clear===true?0:(Number(edit.fixedHours)+Number(edit.variableHours))*3600);
-        if(benchmark!=null&&(Math.abs(total-benchmark)>.01||body.edits.some(edit=>edit.clear===true))&&body.confirmDifference!==true)throw fail('The revised allocation differs from verified labor. Confirm the separate planning estimate before saving.');
+        const mismatch=benchmark!=null&&(Math.abs(total-benchmark)>.05||body.edits.some(edit=>edit.clear===true));
+        if(body.balancedRedistribution===true&&(benchmark==null||mismatch))throw fail('Balance every applicable process against the verified labor budget before saving.');
+        if(mismatch&&body.confirmDifference!==true)throw fail('The revised allocation differs from verified labor. Confirm the separate planning estimate before saving.');
+        for(const edit of body.edits){const rate=prior?.rates[edit.processKey];if(rate?.source==='local_completed_batch'&&(edit.clear===true||Math.abs(Number(edit.fixedHours)*3600-rate.fixedSeconds)>.05||Math.abs(Number(edit.variableHours)*3600-rate.secondsPerUnit*body.quantity)>.05))throw fail('Directly measured process labor is protected. Review its underlying measurement evidence before changing it.');}
         const previousRates=Object.fromEntries(config.keys.map(key=>{const rate=prior?.rates[key];return [key,rate?{fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit}:null];}));
-        allocation={id:body.requestId,evidenceRevisions:prior?.sample?.revisions||[],sample:prior?.sample||null,benchmarkSeconds:benchmark,allocatedSeconds:total,confirmedDifference:body.confirmDifference===true,quantity:body.quantity,unit,actor:'administrator',recordedAt:now,previousRates,previous:Object.fromEntries(config.keys.map(key=>[key,previousRates[key]?totalAt(previousRates[key],body.quantity):null]))};
+        allocation={id:body.requestId,evidenceRevisions:prior?.sample?.revisions||[],sample:prior?.sample||null,benchmarkSeconds:benchmark,allocatedSeconds:total,confirmedDifference:body.confirmDifference===true,protectMeasured:true,quantity:body.quantity,unit,actor:'administrator',recordedAt:now,previousRates,previous:Object.fromEntries(config.keys.map(key=>[key,previousRates[key]?totalAt(previousRates[key],body.quantity):null]))};
       }
       for(const edit of body.edits){
         if(!edit||!config.keys.includes(edit.processKey)||seen.has(edit.processKey))throw fail('Choose distinct applicable processes.');seen.add(edit.processKey);
