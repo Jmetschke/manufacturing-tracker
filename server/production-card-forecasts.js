@@ -1,4 +1,4 @@
-const { uuid, batches } = require('./production-identity');
+const { uuid, batches, generatedTasks } = require('./production-identity');
 const { batchInput } = require('./production-forecast-snapshots');
 const { date, fail } = require('./production-requirement-config');
 
@@ -119,7 +119,8 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
       } catch (error) { previewError = error.status ? error.message : 'Could not calculate the current preview.'; }
     }
     const activeEstimate=adaptive&&result.batch?await adaptive.batchEstimates({id:result.batch.id,item_id:result.batch.itemId,units:result.batch.quantity,processPlan:result.batch.processPlan},await adaptive.context(),latest):null;
-    return { ...result, ...itemOptions, currentPreview, previewError,activeEstimate:activeEstimate?{...compact(activeEstimate),rows:activeEstimate.rows,scheduledQuantity:activeEstimate.scheduledQuantity,scheduledBasis:activeEstimate.scheduledBasis,warnings:activeEstimate.warnings}:null };
+    const scheduledLabor=result.batch?(await calendarRange(result.batch.date,result.batch.date)).flatMap(row=>generatedTasks(parseCalendar(row.tasks)).filter(({task})=>task.batch_id===id&&Array.isArray(task.plannedLaborAllocations)).map(({task})=>({requirementId:task.requirementId,processKey:task.processKey,name:task.text,allocations:task.plannedLaborAllocations}))):[];
+    return { ...result, ...itemOptions, currentPreview, previewError,scheduledLabor,activeEstimate:activeEstimate?{...compact(activeEstimate),rows:activeEstimate.rows,scheduledQuantity:activeEstimate.scheduledQuantity,scheduledBasis:activeEstimate.scheduledBasis,warnings:activeEstimate.warnings}:null };
   }
 
   async function cardSummaries(ids) {

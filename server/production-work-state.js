@@ -37,8 +37,9 @@ function assess(batch,progress,today) {
     if(confirmationOnly)for(const row of allocations)row.status='Completion Unconfirmed — Full Labor Recorded';
     const past=allocations.filter(row=>row.status==='Overdue');
     const remaining=step?.remaining;
+    const partial=remaining?.seconds!=null&&allocations.length&&allocations.every(row=>row.hours!=null)&&allocations.reduce((sum,row)=>sum+row.hours*3600,0)<remaining.seconds-.05;
     return {id:req.id,name:req.name,allocations,remainingSeconds:remaining?.seconds??null,
-      remainingUncertain:remaining?.uncertain??true,completionUnconfirmed:Boolean(step?.completionUnconfirmed),unscheduled:!confirmationOnly&&!pending&&!allocations.length,
+      remainingUncertain:remaining?.uncertain??true,completionUnconfirmed:Boolean(step?.completionUnconfirmed),unscheduled:!confirmationOnly&&!pending&&(!allocations.length||partial),
       overdueSeconds:past.length&&past.every(row=>row.hours!=null)&&!remaining?.uncertain&&remaining?.seconds!=null?Math.min(remaining.seconds,
         past.reduce((sum,row)=>sum+row.hours*3600,0)):null};
   });
@@ -129,7 +130,7 @@ function calendarCards(batches,from,to,{includeOwner=false}={}){
         if(!id)continue;
         const name=scheduled.name||req?.name||batch.worklist?.find(row=>row.id===scheduled.id)?.name||'Production task';
         const completed=batch.closed||scheduled.completed||terminal.has(req?.status)&&!outstanding(req);
-        merge(day.date,id,name,completed,scheduled.id,{taskId:scheduled.taskId,startDate:scheduled.date,days:scheduled.days,dayIndex:day.dayIndex,completed});
+        merge(day.date,id,name,completed,scheduled.id,{taskId:scheduled.taskId,startDate:scheduled.date,days:scheduled.days,dayIndex:day.dayIndex,completed,hours:day.hours??(scheduled.standard&&Number(scheduled.days||1)===1?req?.forecast??null:null),planned:Array.isArray(scheduled.plannedLaborAllocations)});
       }
     }
     for(const req of batch.requirements||[])for(const allocation of req.allocations||[]){
@@ -138,6 +139,7 @@ function calendarCards(batches,from,to,{includeOwner=false}={}){
       merge(day,req.id,req.name,completed,req.id,false,
         {allocationId:allocation.allocation_id,batchId:batch.id,requirementId:req.id,date:day,hours:allocation.minutes/60,completed});
     }
+    if(cook&&batch.processPlan&&cook.tasks.length&&!cook.tasks.some(task=>task.id===batch.requirements.find(row=>row.processKey==='cooking')?.id))cook.moveCook=false;
     const assignedDates=[...byDate.values()].filter(group=>group.tasks.length).map(group=>({date:group.date,taskCount:group.tasks.length})).sort((a,b)=>a.date.localeCompare(b.date));
     const assignedIds=new Set([...byDate.values()].flatMap(group=>group.tasks.map(task=>task.id)));
     const unscheduled=(batch.processPlan?batch.requirements:batch.scheduledTasks||[]).filter(task=>
@@ -145,6 +147,7 @@ function calendarCards(batches,from,to,{includeOwner=false}={}){
     for(const group of byDate.values()){
       if(group.date<from||group.date>to||!includeOwner&&!group.tasks.length&&assignedDates.length)continue;
       group.unscheduledTasks=unscheduled;
+      for(const task of group.tasks){const booked=task.allocations.length?task.allocations:task.generatedAssignments;task.plannedHours=booked.length&&booked.every(row=>row.hours!=null)?booked.reduce((sum,row)=>sum+row.hours,0):null;}
       group.kind=group.tasks.length?'assigned-work':'batch-date';
       group.isBatchDate=group.date===batch.cookDate;
       group.otherWorkDates=assignedDates.filter(work=>work.date!==group.date);

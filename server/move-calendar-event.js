@@ -32,8 +32,11 @@ module.exports = async function moveCalendarEvent(input, { database, mirrorDatab
         if(task.batch_id!==input.batch_id)continue;
         const change=expected.get(task.batch_task_id);if(!change)continue;
         if(task.processKey&&owner.batch.checklist?.[task.processKey]||!task.processKey&&task.completedDates?.length)throw fail('Completed work keeps its recorded schedule. Refresh and review unfinished work.',409);
-        task.scheduleDate=change.scheduleDate;task.generatedTaskPlanned=true;
-        if(change.workDates)task.workDates=change.workDates;else delete task.workDates;
+        if(Array.isArray(change.plannedLaborAllocations)){
+          if(!Array.isArray(task.plannedLaborAllocations))throw fail('The partial labor allocation changed. Refresh the calendar.',409);
+          require('./planned-process-labor').apply(task,change.plannedLaborAllocations);
+        }else{task.scheduleDate=change.scheduleDate;task.generatedTaskPlanned=true;
+          if(change.workDates)task.workDates=change.workDates;else delete task.workDates;}
         expected.delete(task.batch_task_id);
       }
       if(expected.size)throw fail('A scheduled production task changed. Refresh the calendar and review the move.',409);

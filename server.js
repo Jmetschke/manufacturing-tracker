@@ -2108,6 +2108,7 @@ const productionRescheduling = require("./server/production-rescheduling")({
   labor:productionLabor,requireAdmin:requireAdminAccessRoute,onScheduleChange:sharedSchedule?.enqueue
 });
 productionRescheduling.register(app);
+require('./server/batch-labor-scheduling').create({calendarStore,parse:parseSchedulePayloadForCleanup,capacity:productionCapacity,outstanding:outstandingProduction,requireAdmin:requireAdminAccessRoute,pendingGuard:id=>productionRescheduling.pendingGuard(id),maxPayload:MAX_SCHEDULE_TASKS_LENGTH}).register(app);
 
 async function initializeDatabase() {
   const cutover=await getSql("SELECT name FROM sqlite_master WHERE type='table' AND name='shared_schedule_authority'");
@@ -3693,7 +3694,7 @@ app.get('/admin/standard-process-profiles',async(req,res)=>{
 // authoritative and the existing cook identity, task identity and evidence stay intact.
 app.put("/admin/schedule/generated-task-date", async (req,res)=>{
   if(!requireAdminAccessRoute(req,res))return;
-  const {sourceDate,newDate,batch_id,batch_task_id,base_revision}=req.body||{};
+  const {sourceDate,newDate,batch_id,batch_task_id,base_revision,workDate}=req.body||{};
   const validDay=value=>isIsoDate(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
   if(!validDay(sourceDate)||!validDay(newDate)||!productionIdentity.uuid(batch_id)||!productionIdentity.uuid(batch_task_id))return res.status(400).send("Choose a valid production task and date.");
   try{
@@ -3707,9 +3708,8 @@ app.put("/admin/schedule/generated-task-date", async (req,res)=>{
       const task=matches[0].task;
       if(task.processKey&&owner.batch.checklist?.[task.processKey]||!task.processKey&&task.completedDates?.length)throw productionIdentity.conflict('Completed work keeps its recorded schedule. Reopen the task before rescheduling.');
       if(matches[0].task.legacyArchivedDays?.length)throw productionIdentity.conflict('Use the consolidated card to move only the remaining unarchived assignment dates.');
-      matches[0].task.scheduleDate=newDate;
-      delete matches[0].task.workDates;
-      matches[0].task.generatedTaskPlanned=true;
+      if(Array.isArray(task.plannedLaborAllocations)){if(!validDay(workDate))throw productionIdentity.conflict('Choose the specific scheduled portion to move.');const planned=require('./server/planned-process-labor');planned.apply(task,planned.move(task.plannedLaborAllocations,workDate,newDate));}
+      else{task.scheduleDate=newDate;delete task.workDates;task.generatedTaskPlanned=true;}
       return JSON.stringify(payload);
     });
     res.json(saved);

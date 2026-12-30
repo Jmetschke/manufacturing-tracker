@@ -34,7 +34,7 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
       const state=requirements.get(requirement.id),remaining=state?.remaining;
       const completed=requirement.status==='completed'&&!(requirement.review?.reworkSeconds>0);
       const hours=completed?0:!legacyReference&&valid(remaining?.seconds)?remaining.seconds/3600:null;
-      const row={batchId:batch.id,product:batch.name,requirementId:requirement.id,name:requirement.name,
+      const row={batchId:batch.id,product:batch.name,itemId:batch.itemId,batchNumber:batch.number,requirementId:requirement.id,name:requirement.name,
         processKey:requirement.processKey||null,phase:requirement.phase,priority:batch.priority||2,
         status:requirement.status,completionUnconfirmed:state?.completionUnconfirmed||false,rateProvenance:state?.rateProvenance||requirement.rateProvenance||null,quantity:batch.quantity,basis:batch.basis,cookDate:batch.cookDate,deadline:batch.target||null,hours,
         uncertain:!completed&&(!remaining||remaining.uncertain||remaining.conflict),completed,
@@ -43,7 +43,7 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
         scheduled:[],unallocatedHours:hours,unscheduledUnknown:false,blocked:legacyReference?['Legacy batch requires standardized transition']:[]};
       rows.push(row);byRequirement.set(key(batch.id,requirement.id),row);
       if(completed)continue;
-      const dated=new Map(),seenTasks=new Set(),allocations=requirement.allocations||[];
+      const dated=new Map(),plannedDates=new Set(),seenTasks=new Set(),allocations=requirement.allocations||[];
       const approved=allocations.filter(entry=>entry.snapshot_id===row.forecastId);
       if(approved.length!==allocations.length)row.blocked.push('Superseded allocation requires reconciliation');
       const tasks=byTask.get(key(batch.id,requirement.id))||[];
@@ -60,14 +60,15 @@ function calculateWorkload({batches,progress,calendarTasks,capacity,today,locati
           if(seenTasks.has(taskKey)){row.blocked.push('Duplicate calendar task identity');continue;}
           seenTasks.add(taskKey);
           if(task.unresolved)row.blocked.push('Calendar allocation requires review');
+          if(task.planningAllocation)plannedDates.add(task.date);
           if(task.hours>0||hours===null||task.confirmedDate)dated.set(task.date,(dated.get(task.date)||0)+(task.hours|| (task.confirmedDate&&hours!==null?hours:0)));
         }
       }else if(tasks.some(task=>task.hours>0&&!approved.some(entry=>entry.legacy_task_id===task.taskId)))row.blocked.push('Calendar and forecast allocations require reconciliation');
       let left=hours;
       for(const [date,planned] of [...dated].sort((a,b)=>a[0].localeCompare(b[0]))){
         const amount=left===null?null:Math.min(left,planned);
-        if(amount===null||amount>epsilon){
-          const allocation={date,hours:amount,classification:date<today?'overdue':'scheduled',committedHours:amount===null?planned:amount,batchId:row.batchId,requirementId:row.requirementId};
+        if(amount===null||amount>epsilon||plannedDates.has(date)&&hours>epsilon){
+          const allocation={date,hours:amount,classification:date<today?'overdue':'scheduled',committedHours:amount===null||plannedDates.has(date)?planned:amount,batchId:row.batchId,requirementId:row.requirementId,explicitPlanning:plannedDates.has(date)};
           row.scheduled.push(allocation);commitments.push(allocation);
         }
         if(left!==null)left=Math.max(0,left-amount);

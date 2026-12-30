@@ -541,6 +541,7 @@ window.ProductionCapacity = (() => {
     const panel=first('productionCapacityPanel'), toolbar=grid(), message=status(), output=node('div');
     panel.replaceChildren(node('h3','Production Capacity'), toolbar,message,output);
     const input=field(toolbar,'Capacity date','date',null,date);
+    toolbar.append(button('Return to production planning',()=>window.ProductionPlanning.open(date),message));
     toolbar.append(button('Today',()=>open(today(),showRoster),message));
     input.onchange=()=>open(input.value,showRoster);
     const view=field(toolbar,'Capacity view','select',[['weekly','Weekly'],['daily','Daily'],['monthly','Monthly'],['custom','Custom range']],mode);

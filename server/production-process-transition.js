@@ -59,9 +59,11 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
       const done=applicable&&decision.completed===true;
       const evidence=text(decision.evidence,1000);
       if(done&&!evidence)conflicts.push(def.name+' · Explain the completed work being confirmed.');
-      const scheduledDate=applicable&&decision.date?date(decision.date,false):null;
+      const planned=entry.batch.processPlan?.provisional?tasks.find(task=>task.processKey===def.key)?.plannedLaborAllocations:null;
+      if(planned?.length&&(!applicable||decision.date&&decision.date!==planned[0].date))conflicts.push(def.name+' · Return or reschedule its existing dated labor in Schedule Batch Labor before changing applicability or dates.');
+      const scheduledDate=applicable&&(planned?.length?planned[0].date:decision.date?date(decision.date,false):null);
       return {...def,applicable,status:!applicable?'not_applicable':done?'completed':'open',scheduledDate,
-        evidence,scheduledHours:0,assignments:[]};
+        evidence,scheduledHours:applicable&&Array.isArray(planned)?require('./planned-process-labor').total(planned)/3600:0,assignments:[],...(applicable&&Array.isArray(planned)?{plannedLaborAllocations:planned}:{})};
     });
     const token=hash([id,row.tasks,version?.id??null,rows,forecasts,existingAllocations,observations,reviews]);
     return {id,date:row.schedule_date,versionId:version?.id??null,itemId:product?.id??null,token,checklist:entry.batch.checklist||{},
@@ -82,7 +84,7 @@ module.exports=function transitions({calendarStore,calendarRows,parse,profiles,a
     if(source.row.tasks!==current.row.tasks)throw fail('The calendar changed. Review again.',409);
     await calendarStore.save(value.date,revision(source.row),previous=>{
       const payload=parse(previous.tasks),entry=batches(payload).find(row=>row.batch.batch_id===id);
-      const scheduled=value.rows.filter(row=>row.applicable).map(row=>({processKey:row.key,scheduleDate:row.scheduledDate||'',totalHours:0,assignments:[],generatedTaskPlanned:false}));
+      const scheduled=value.rows.filter(row=>row.applicable).map(row=>{const task={processKey:row.key,scheduleDate:row.scheduledDate||'',totalHours:0,assignments:[],generatedTaskPlanned:false};return Array.isArray(row.plannedLaborAllocations)?require('./planned-process-labor').apply(task,row.plannedLaborAllocations):task;});
       attach(payload,entry,plan,scheduled);
       for(const row of value.rows)if(row.status==='completed')entry.batch.checklist[row.key]=true;
       return JSON.stringify(payload);

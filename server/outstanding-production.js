@@ -181,13 +181,15 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
           completedAt:prior.task.completed===false?null:prior.receipt.recordedAt,employeeId:prior.receipt.employeeId,reviewer:prior.receipt.reviewer||null,
           confirmation:prior.task.direct?'direct':'preceding'}:transitionCompleted?{status:'completed',source:'reviewed transition',completedAt:null,employeeId:null}:completion(audited,entry.batch.checklist,observations,id);
         const assigned=active.filter(row=>row.requirement_id===line.id);
-        const measurement=measures(line,assigned,dateNow);
+        const planningTask=process&&linkedTasks.find(({task})=>task.requirementId===line.id&&Array.isArray(task.plannedLaborAllocations))?.task;
+        const plannedAllocations=!assigned.length&&planningTask?planningTask.plannedLaborAllocations:[];
+        const measurement=measures(line,[...assigned,...plannedAllocations.map(row=>({work_date:row.date,minutes:row.seconds/60}))],dateNow);
         const needsReconciliation=assigned.some(row=>row.snapshot_id!==forecast?.snapshotId);
         return { ...measurement,rateProvenance:line.rateProvenance??null,measurementScope:scope,designation:process?'required':definitions.get(line.id)?.designation,processKey:process?.key??null,processTaskId:process?.batchTaskId??null,finishedOutputBasis:line.finishedOutputBasis??null,finishedOutputQuantity:line.finishedOutputQuantity??null,laborQuantity:line.laborQuantity??null,laborBasis:line.laborBasis??null,id:line.id,name:line.name,phase:line.phase,status:confirmed?.status || audited?.status ||
-          (assigned.length?'scheduled':'ready'),review:audited,completion:confirmed,progress:confirmed?.status==='completed'?100:audited?.progress??null,
-          allocations:assigned,
-          futureOnComplete:confirmed?.status==='completed' && assigned.some(row=>row.work_date>=dateNow),
-          overdue:!confirmed && assigned.some(row=>row.work_date<dateNow),
+          (assigned.length||plannedAllocations.length?'scheduled':'ready'),review:audited,completion:confirmed,progress:confirmed?.status==='completed'?100:audited?.progress??null,
+          allocations:assigned,plannedAllocations,
+          futureOnComplete:confirmed?.status==='completed' && (assigned.some(row=>row.work_date>=dateNow)||plannedAllocations.some(row=>row.date>=dateNow)),
+          overdue:!confirmed && (assigned.some(row=>row.work_date<dateNow)||plannedAllocations.some(row=>row.date<dateNow)),
           needsReconciliation, unallocated:needsReconciliation?null:measurement.unallocated,
           potentialExcess:needsReconciliation?measurement.excess:null,excess:needsReconciliation?null:measurement.excess };
       });
@@ -210,7 +212,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       for(const req of requirements)if(!legacyRows.some(line=>line.id===req.id)&&!['cancelled','closed','not_applicable'].includes(req.status))legacyRows.push({id:req.id,name:req.name,status:req.status});
       const worklist=archive.allArchived?[]:plan?standardRows.map(req=>({id:req.id,name:req.name,status:req.status})):legacyRows;
       const scheduledTasks=generated.map(({task,field,index})=>({name:task.text||'Manufacturing task',taskId:task.batch_task_id,id:task.processKey?(task.requirementId||standardRows.find(req=>req.processKey===task.processKey)?.id):task.batch_task_id||'generated:'+field+':'+index,
-        date:task.scheduleDate||(!task.processKey&&task.assignments?.length?row.schedule_date:""),days:task.days,workDates:task.workDates,legacyArchivedDays:task.legacyArchivedDays,hours:task.totalHours,assignments:task.assignments||[],completed:task.processKey?Boolean(entry.batch.checklist?.[task.processKey]):Boolean(task.completedDates?.length),standard:Boolean(task.processKey)}));
+        date:task.scheduleDate||(!task.processKey&&task.assignments?.length?row.schedule_date:""),days:task.days,workDates:task.workDates,plannedLaborAllocations:task.plannedLaborAllocations,legacyArchivedDays:task.legacyArchivedDays,hours:task.totalHours,assignments:task.assignments||[],completed:task.processKey?Boolean(entry.batch.checklist?.[task.processKey]):Boolean(task.completedDates?.length),standard:Boolean(task.processKey)}));
 
       items.set(id,{id,permanent,name:entry.name,itemId:plan?.itemId??forecast?.itemId ?? null,processPlan:plan??null,brand:entry.type,
         cookDate:row.schedule_date,number:Number.isInteger(entry.index)?entry.index+1:null,quantity:entry.batch.units || null,basis:planningEstimate?.unit??forecast?.estimate?.scheduledBasis ?? profileBases.get(plan?.profileVersionId) ?? null,
@@ -313,7 +315,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const completedLegacyTasks=new Set(calendar.flatMap(day=>generatedTasks(parseCalendar(day.tasks)).filter(({task})=>!task.processKey&&task.completedDates?.length&&uuid(task.batch_task_id)).map(({task})=>task.batch_task_id)));
     const tasks=require('./production-capacity').legacyAllocations(calendar,parseCalendar,'0001-01-01','9999-12-31',()=>null).filter(task=>!completedLegacyTasks.has(task.taskId));
     for(const day of calendar)for(const task of generatedTasks(parseCalendar(day.tasks)).map(entry=>entry.task)){
-      if(task.processKey&&task.requirementId&&/^\d{4}-\d{2}-\d{2}$/.test(task.scheduleDate||'')&&!tasks.some(row=>row.taskId===task.batch_task_id)){
+      if(task.processKey&&task.requirementId&&!Array.isArray(task.plannedLaborAllocations)&&/^\d{4}-\d{2}-\d{2}$/.test(task.scheduleDate||'')&&!tasks.some(row=>row.taskId===task.batch_task_id)){
         const activeEstimate=items.find(batch=>batch.id===task.batch_id)?.planningEstimate?.rows.find(line=>line.id===task.requirementId);
         tasks.push({date:task.scheduleDate,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,hours:0,unresolved:false,confirmedDate:(task.generatedTaskPlanned===true||activeEstimate?.laborSeconds!=null)&&Number(task.days||1)===1});
       }

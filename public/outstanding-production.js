@@ -210,6 +210,7 @@ window.OutstandingProduction=(()=>{
     container.append(reviewForm(model,null,reload,people));
     for(const row of batch.requirements) {
       const entry=details(row.name+' · '+row.phase+' · '+label(row.status));
+      if(row.plannedAllocations?.length)entry.append(node('p','Scheduled open labor · '+row.plannedAllocations.map(value=>value.date+' '+hours(value.seconds/3600)).join(' · ')));
       entry.append(node('p','Full forecast '+hours(row.forecast)+' · Allocated '+hours(row.allocated)+' · Unallocated for scheduling '+hours(row.unallocated)),
         node('p','Past allocation '+hours(row.past)+' · Future allocation '+hours(row.future)+(row.overdue?' · Overdue work remains visible':'')+
           (row.excess>0?' · '+hours(row.excess)+' over latest forecast':'')+(row.needsReconciliation?' · Reconciliation required':'')),
@@ -505,6 +506,7 @@ window.OutstandingProduction=(()=>{
       container.replaceChildren();
       for(const batch of data.rows)container.append(worklistCard(batch,body=>{
         body.replaceChildren(node('p','Cook date '+batch.cookDate+' · Scheduled work '+data.date));
+        for(const task of batch.scheduledTasks||[]){const planned=task.plannedLaborAllocations?.find(row=>row.date===data.date);if(planned)body.append(node('p',task.name+' · '+hours(planned.seconds/3600)+' planned today'));}
         appendCompletionReconciliation(body,batch.id,id=>loadDailyReport(id),true,'worklist',batch.due);
         appendDailyMetadata(body,batch);
       },expandedBatch===batch.id));

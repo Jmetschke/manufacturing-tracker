@@ -1094,7 +1094,7 @@ function renderCalendarProductionCards(container,cards,{draggable=true}={}){
           const indicator=document.createElement('span');indicator.className='calendar-task-indicator '+(task.completed?'complete':'open');
           indicator.textContent=task.completed?'✓':'○';indicator.setAttribute('aria-label',task.completed?'Completed':'Incomplete');row.append(indicator);
         }
-        const name=document.createElement('span');name.textContent=task.name;row.append(name);
+        const name=document.createElement('span');name.textContent=task.name;row.append(name);if(task.plannedHours!=null){const planned=document.createElement('small');planned.className='calendar-task-planned-hours';planned.textContent=' · '+new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(task.plannedHours)+' h';row.append(planned);}
         list.append(row);
       }
       item.append(list);
@@ -1158,6 +1158,7 @@ function taskWasCompleted(task) {
 
 function standardProcessProjection(task,activeDate,completed){
   if(!task.processKey)return {neededHours:task.totalHours};
+  if(Array.isArray(task.plannedLaborAllocations)){const allocation=task.plannedLaborAllocations.find(row=>row.date===activeDate);return {neededHours:allocation?allocation.seconds/3600:0,completed,completedAny:completed,processKey:task.processKey};}
   const dates=isIsoDate(task.scheduleDate)?getTaskWorkDates(task,dateOnly(new Date(task.scheduleDate+'T00:00:00'))):[];
   const index=dates.findIndex(day=>toIsoDate(day)===activeDate);
   const assigned=(task.assignments||[]).filter(row=>row.dayIndex===index).reduce((sum,row)=>sum+row.hours,0);
@@ -1165,6 +1166,7 @@ function standardProcessProjection(task,activeDate,completed){
   return {neededHours:total,completed,completedAny:completed,processKey:task.processKey};
 }
 function shouldShowGeneratedProcessingTask(task, activeDateIso, scheduleDate, batch, completedGeneratedTaskKeys) {
+  if(task.processKey&&Array.isArray(task.plannedLaborAllocations))return task.plannedLaborAllocations.some(row=>row.date===activeDateIso);
   if(task.legacyArchivedDays?.length){
     const dates=getTaskWorkDates(task,dateOnly(new Date((task.scheduleDate||scheduleDate)+'T00:00:00')));
     if(dates.every((day,index)=>task.legacyArchivedDays.some(record=>record.dayIndex===index&&record.date===toIsoDate(day))))return false;
@@ -1251,7 +1253,7 @@ function appendGeneratedTaskMove(container,batch,task,source,index){
       const payload=parseSchedulePayload(row.tasks);
       const current=[...payload.tasks,...payload.processingTasks].find(task=>task.batch_id===batch.batch_id&&task.batch_task_id===source.taskId);
       if(!current||(current.scheduleDate||batch.scheduleDate)!==source.startDate)throw Error("This task changed. Reopen the batch before moving it.");
-      const saved=await adminFetch("/admin/schedule/generated-task-date",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({sourceDate:batch.scheduleDate,newDate:date.value,batch_id:batch.batch_id,batch_task_id:source.taskId,base_revision:row.revision})});
+      const saved=await adminFetch("/admin/schedule/generated-task-date",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({sourceDate:batch.scheduleDate,newDate:date.value,workDate:batch.selectedDate||source.startDate,batch_id:batch.batch_id,batch_task_id:source.taskId,base_revision:row.revision})});
       if(!saved.ok)throw Error(await saved.text());
       closeAdminCalendarDayFocus();await loadAdminCalendar();
     }catch(error){status.textContent=error.message;save.disabled=false;}
@@ -1321,7 +1323,7 @@ function appendCalendarBatchScheduling(container,batch){
   const tasks=batch.scheduledTasks||[];
   if(tasks.length){
     const list=document.createElement('ul');list.className='calendar-modal-scheduled-tasks';
-    for(const task of tasks){const li=document.createElement('li');li.textContent=task.name;list.append(li);}
+    for(const task of tasks){const li=document.createElement('li'),name=document.createElement('span');name.textContent=task.name;li.append(name);if(task.plannedHours!=null){const planned=document.createElement('small');planned.textContent=' · '+formatTaskHours(task.plannedHours)+' planned';li.append(planned);}list.append(li);}
     container.append(list);
   }
   const scheduling=document.createElement('details'),title=document.createElement('summary');title.textContent='Scheduling actions';scheduling.append(title);
@@ -1360,6 +1362,7 @@ function renderCalendarBatchModal(batch) {
   title.textContent=batch.item||'Production batch';
   body.replaceChildren();
   appendCalendarBatchSummary(body,batch,{includeName:false});
+  if(batch.batch_id&&batch.processPlan&&!batch.calendarCard?.completed){const schedule=document.createElement('button');schedule.type='button';schedule.className='planning-primary calendar-schedule-labor';schedule.textContent='Schedule Batch Labor';schedule.onclick=()=>{if(scheduleDaySavePending||document.getElementById('scheduleEditor').classList.contains('active')){showMessage('Save or cancel the open day editor before scheduling labor.','error');return;}window.BatchLaborPlanning.openBatch(batch.batch_id,batch.selectedDate||batch.scheduleDate,async()=>{closeAdminCalendarDayFocus();await loadAdminCalendar();});};body.append(schedule);}
   if(batch.processPlan)window.LaborCalculationHistory?.link(body,{itemId:batch.processPlan.itemId,product:batch.item,batchId:batch.batch_id});
   if(batch.calendarCard)appendCalendarCardRole(body,batch.calendarCard);
   appendCalendarBatchScheduling(body,batch);
@@ -7442,7 +7445,7 @@ async function loadActiveAdminTabData(context, { refresh = false } = {}) {
       }
       return loadFlaggedEntryReview();
     case "entries": return loadReport();
-    case "productionCapacity": return ProductionCapacity.open(context?.date,context?.roster);
+    case "productionCapacity": return context?.roster?ProductionCapacity.open(context?.date,true):ProductionPlanning.open(context?.date);
     case "employeeAvailability": return ProductionCapacity.availability(context?.date, context?.employeeId);
     case "productionPerformance": return ProductionProgress.performance();
     case "ordered": return loadOrderedAdminData(context);

@@ -7,6 +7,7 @@ const fail = (message,status=400) => Object.assign(new Error(message),{status});
 
 // Date indexes are retained even when individual work days are archived.
 function allDays(task, ownerDate) {
+  if(Array.isArray(task.plannedLaborAllocations))return task.plannedLaborAllocations.map((row,dayIndex)=>({date:row.date,hours:row.seconds/3600,dayIndex}));
   const date = task.date || task.scheduleDate || (task.assignments?.length ? ownerDate : '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date||'')) return [];
   const count=Math.max(1,Math.min(366,Math.trunc(Number(task.days)||1)));

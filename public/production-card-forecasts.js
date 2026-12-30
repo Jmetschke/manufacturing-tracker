@@ -291,6 +291,7 @@ window.ProductionCardForecasts = (() => {
       pane.querySelector('summary').textContent = 'Labor Forecast · ' + paneLabel;
       body.append(node('p','Scheduled quantity · ' + number(current.quantity) + ' · ' + current.date));
       if(data.activeEstimate){const currentEstimate=disclosure('Active planning estimate · '+hours(data.activeEstimate.totalLaborSeconds??data.activeEstimate.knownLaborSeconds));currentEstimate.append(phases(data.activeEstimate.processTotals||data.activeEstimate.phaseTotals));body.append(currentEstimate);}
+      if(data.scheduledLabor?.length){const scheduled=disclosure('Scheduled process labor');for(const row of data.scheduledLabor)scheduled.append(node('p',row.name+' · '+(row.allocations.length?row.allocations.map(entry=>entry.date+' · '+hours(entry.seconds)).join(' | '):'Unscheduled')));body.append(scheduled);}
       if (!latest && !data.versions.length) body.append(node('p','No published production profile'));
       if (latest?.reviewNeeded) body.append(node('p',latest.legacyTimingRetired?'Legacy historical timing is retired from standardized planning. The saved forecast is retained for comparison; create a revised forecast.':'Scheduled quantity or product changed. The saved forecast is retained for comparison.'));
       if (data.currentPreview) {

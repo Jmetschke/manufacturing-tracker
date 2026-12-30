@@ -3,6 +3,7 @@ const { randomUUID,createHash } = require('node:crypto');
 const { date,fail,text } = require('./production-requirement-config');
 const { uuid,batches,generatedTasks } = require('./production-identity');
 const facilityTasks=require('../public/facility-task-model');
+const plannedLabor=require('./planned-process-labor');
 const { daysBetween,addDay,weekly,exception,sourcesFor,weekday,instant } = require('./production-availability');
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -32,6 +33,10 @@ function legacyAllocations(calendar,parse,from,to,resolve) {
     const ordinary=new Set(payload.tasks||[]);
     for (const task of [...ordinary,...(payload.processingTasks || [])]) {
       if (!task?.text) continue;
+      if(task.processKey&&plannedLabor.isExplicit(task)){
+        for(const entry of task.plannedLaborAllocations)if(entry.date>=from&&entry.date<=to)lines.push({date:entry.date,name:task.text,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,generated:true,adaptive:true,planningAllocation:true,hours:entry.seconds/3600,assignments:[{employeeId:null,hours:entry.seconds/3600}],unresolved:false});
+        continue;
+      }
       if(task.processKey&&!/^\d{4}-\d\d-\d\d$/.test(task.scheduleDate||''))continue;
       const parent=task.processKey?batches(payload).find(row=>row.batch.batch_id===task.batch_id):null;
       const productionGenerated = generated.has(task);
@@ -286,6 +291,8 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         if (evidence.batch.state!==calendarBatch.state||require('./production-forecast-snapshots').usesRetiredStandardLabor(evidence)) throw fail('Revise the stale forecast before allocating labor.',409);
         const line = evidence.estimate.rows.find(entry=>entry.id===body.requirementId);
         if (!line) throw fail('The requirement is not part of the selected forecast.');
+        const task=(await calendarRows()).flatMap(row=>generatedTasks(parseCalendar(row.tasks))).find(({task})=>task.batch_id===body.batchId&&task.requirementId===line.id)?.task;
+        if(task?.plannedLaborAllocations?.length)throw fail('This process has date-specific planned labor. Return those hours to the open pool in Schedule Batch Labor before creating a separate employee allocation.',409);
         if (body.employeeId != null && (!positiveId(body.employeeId) || !(await roster(tx)).some(person=>person.id===body.employeeId && person.active))) {
           throw fail('Select an active employee or leave the allocation open.');
         }
@@ -404,7 +411,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
     for(let i=legacy.length-1;i>=0;i--)if(legacy[i].hours===0&&(completed.has(key(legacy[i].batchId,legacy[i].requirementId,''))||byBatch.get(legacy[i].batchId)?.planningEstimate?.full?.valid))legacy.splice(i,1);
     for(const task of adaptiveTasks){
       const batch=byBatch.get(task.batch_id),planning=batch?.planningEstimate,identity=key(task.batch_id,task.requirementId,'');
-      if(!planning||completed.has(identity)||!task.scheduleDate||task.scheduleDate<from||task.scheduleDate>to||Number(task.days||1)!==1||explicitAssignments.has(identity)||legacy.some(row=>row.taskId===task.batch_task_id))continue;
+      if(!planning||plannedLabor.isExplicit(task)||completed.has(identity)||!task.scheduleDate||task.scheduleDate<from||task.scheduleDate>to||Number(task.days||1)!==1||explicitAssignments.has(identity)||legacy.some(row=>row.taskId===task.batch_task_id))continue;
       const amount=remainingByRequirement.get(identity);
       if(amount===0)continue;
       legacy.push({date:task.scheduleDate,name:task.text,taskId:task.batch_task_id,batchId:task.batch_id,requirementId:task.requirementId,processKey:task.processKey,generated:true,adaptive:true,hours:amount??0,unresolved:amount==null,assignments:amount==null?[]:[{employeeId:null,hours:amount}]});
@@ -496,6 +503,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
         }
       }
       for (const entry of dayLegacy) {
+        if(entry.planningAllocation){const task=adaptiveTasks.find(row=>row.batch_task_id===entry.taskId),remaining=remainingByRequirement.get(key(entry.batchId,entry.requirementId,''));if(task&&remaining!=null&&plannedLabor.total(task.plannedLaborAllocations)/3600>remaining+1e-8)warnings.add('Saved process labor dates exceed the current remaining estimate for '+entry.name+'. Review the allocation.');}
         if(entry.facility)scheduledFacility+=entry.hours;
         scheduledLegacy+=entry.hours;
         if (entry.unresolved) warn('Legacy planned hours lack an unambiguous allocation or exceed their plan.');
@@ -517,7 +525,7 @@ module.exports = function capacity({allSql,getSql,runSql,withTransaction,calenda
       let generated=null, unallocated=null;
       for (const cook of cooks) {
         if(cook.legacyReference){warn('Legacy batch requires standardized transition before forecasting. Existing allocations remain booked.');continue;}
-        if(cook.planningEstimate){const plan=cook.planningEstimate;if(plan.knownLaborSeconds!=null)generated=(generated??0)+plan.knownLaborSeconds/3600;if(plan.totalLaborSeconds==null&&!plan.full?.valid)warn('A scheduled cook has missing labor estimates.');continue;}
+        if(cook.planningEstimate){const plan=cook.planningEstimate;if(plan.knownLaborSeconds!=null)generated=(generated??0)+plan.knownLaborSeconds/3600;if(plan.totalLaborSeconds==null&&!plan.full?.valid)warn('A scheduled cook has missing labor estimates.');for(const line of plan.rows){const identity=key(cook.id,line.id,''),remaining=remainingByRequirement.get(identity);if(remaining==null)continue;const task=adaptiveTasks.find(row=>row.batch_id===cook.id&&row.requirementId===line.id),booked=explicitAssignments.has(identity)?allocations.filter(row=>row.batch_id===cook.id&&row.requirement_id===line.id).reduce((sum,row)=>sum+row.minutes/60,0):plannedLabor.isExplicit(task)?plannedLabor.total(task.plannedLaborAllocations)/3600:task?.scheduleDate?remaining:0;unallocated=(unallocated??0)+Math.max(0,remaining-booked);}continue;}
         if (!cook.estimate) { warn('A scheduled cook has no saved forecast.'); continue; }
         if (cook.stale) { warn('A scheduled cook has a stale saved forecast.'); continue; }
         if (cook.estimate.knownLaborSeconds!=null) generated=(generated??0)+cook.estimate.knownLaborSeconds/3600;
