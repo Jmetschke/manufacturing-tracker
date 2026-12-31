@@ -18,7 +18,7 @@ window.LaborCalculationHistory=(()=>{
   }
   function mark(parent,{itemId,product,batchId,processKey}={}){if(!itemId&&!product)return;const holder=el('span',null,'labor-change-marker');holder.dataset.itemId=itemId||'';holder.dataset.product=product||'';holder.dataset.batchId=batchId||'';holder.dataset.processKey=processKey||'';parent.append(holder);showChange(holder);}
   function decorate(){for(const holder of document.querySelectorAll('.labor-change-marker'))showChange(holder);}
-  function link(parent,context){if(!context.itemId&&!context.product)return;const b=button('Labor Estimate History',()=>review(null,context));b.className='labor-history-link';parent.append(b);mark(parent,context);}
+  function link(parent,context){if(!context.itemId&&!context.product)return;const b=button('Review Labor Changes',()=>review(null,context));b.className='labor-history-link';parent.append(b);mark(parent,context);}
   function impactText(row){if(row.impactPending)return 'Capacity comparison pending';if(!row.impact)return row.historical?'Historical capacity unavailable':'Capacity comparison unavailable';const i=row.impact;return `Scheduled demand ${num(i.previousScheduled)} → ${num(i.updatedScheduled)} h · ${i.newShortages.length} verified new ${i.newShortages.length===1?'shortage':'shortages'}${i.unknownDays?' · '+i.unknownDays+' days incomplete':''}`;}
   function renderBanner(){const host=document.getElementById('laborCalculationBanner');if(!host)return;host.replaceChildren();host.hidden=!affected.has(tab)||!pending.length;if(host.hidden)return;
     const groups=new Map();for(const row of pending){const current=groups.get(row.itemId)||[];current.push(row);groups.set(row.itemId,current);}

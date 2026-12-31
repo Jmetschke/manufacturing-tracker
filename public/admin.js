@@ -1836,7 +1836,7 @@ function getProductionItemForBatchName(batchName) {
     .replace(/\s+/g, " ");
   const normalizedNames = new Set([normalizeBatchName(name), normalizeBatchName(aliasName)]);
   return allItems.find(item =>
-    [item.name, item.common_name, item.distru_name, item.alternate_names]
+    [item.name, item.common_name, item.distru_name, item.alternate_names, ...ProductNameList.storedAlternates(item.alternate_names)]
       .some(candidate => candidate && normalizedNames.has(normalizeBatchName(candidate)))
   ) || null;
 }

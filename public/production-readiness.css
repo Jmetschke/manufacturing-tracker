@@ -607,3 +607,8 @@ body[data-app-shell] .management-table button,body[data-app-shell] .management-h
 .management-table{margin:0;}.management-table details{margin:0;padding:.2rem .3rem;}.management-table details>summary{font-size:.75rem;}.management-table details[open]{max-width:70vw;}.management-table-scroll{box-sizing:border-box;}
 @media(max-width:1150px) and (min-width:761px){#productionPerformancePanel .management-metrics{grid-template-columns:repeat(3,minmax(0,1fr));}}
 .management-row-actions{display:flex;gap:.25rem;flex-wrap:wrap;}.requirements-product-links{justify-content:flex-end;margin:.15rem 0;}
+.management-navigation-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;border-top:1px solid #d4dee8;margin:.6rem 0 .15rem;padding:.5rem 0 .25rem;}
+.management-navigation-row>div{min-width:0;display:flex;flex-direction:column;gap:.13rem;}.management-navigation-row strong{font-size:.83rem;}.management-navigation-row small{font-size:.73rem;color:#53657a;line-height:1.2;}
+body[data-app-shell] .management-navigation-row button{width:auto;flex:none;min-height:30px;font-size:.78rem;padding:.28rem .5rem;margin:0;white-space:nowrap;}
+@media(max-width:480px){.management-navigation-row{gap:.4rem;}.management-navigation-row small{font-size:.7rem;}}
+.management-form-grid .management-name-helper{font-size:.68rem;font-weight:400;color:#607083;line-height:1.15;}

@@ -226,10 +226,10 @@ window.ProductionCardForecasts = (() => {
 
   function navigation(parent,itemId,batch,output) {
     if (!itemId) return;
-    parent.append(action('Production Requirements',() => {
+    parent.append(action('Adjust Labor Hours',() => {
       returnBatch = batch;
       showAdminTab('productionRequirements',{itemId});
-    },output),action('Production Data Readiness',() => {
+    },output),action('Resolve Missing Information',() => {
       returnBatch = batch;
       showAdminTab('productionReadiness');
       return ProductionReadiness.forProduct(batch.itemName || batch.label);

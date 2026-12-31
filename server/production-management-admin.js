@@ -1,4 +1,5 @@
 const {fail,text}=require('./production-requirement-config');
+const {unique}=require('../public/product-name-list');
 const nonproduction=new Set([...require('../public/production-calendar-config').nonProductionBatchItemNames].map(name=>name.toLowerCase()));
 const {activeDays}=require('./legacy-task-archive');
 function create({allSql,getSql,runSql,withTransaction,adaptive,outstanding,policy,aliases,normalizeMetrcName,normalizeProductionCompany,requireAdmin,location,clock=()=>new Date()}){
@@ -36,10 +37,12 @@ function create({allSql,getSql,runSql,withTransaction,adaptive,outstanding,polic
   }
   async function saveIdentity(itemId,body){
     if(itemId!==null&&(!Number.isSafeInteger(itemId)||itemId<=0))throw fail('Choose a production product.');
-    const name=text(body.name,240),company=normalizeProductionCompany(body.production_company),alternate=text(body.alternate_names,3000);
+    const name=text(body.name,240),company=normalizeProductionCompany(body.production_company);
+    if(Array.isArray(body.alternate_names)&&body.alternate_names.length>150)throw fail('Enter up to 150 alternate names.');
+    const alternate=Array.isArray(body.alternate_names)?text(unique(body.alternate_names.map(value=>text(value,3000))).join('\n'),3000):text(body.alternate_names,3000);
     if(!name||!company||nonproduction.has(name.toLowerCase()))throw fail('Enter a production product name and company.');
     if(!Array.isArray(body.metrc_names)||body.metrc_names.length>150)throw fail('Enter a list of METRC names.');
-    const names=[...new Map(body.metrc_names.map(value=>text(value,240)).filter(Boolean).map(value=>[normalizeMetrcName(value),value])).entries()];
+    const names=unique(body.metrc_names.map(value=>text(value,240))).map(value=>[normalizeMetrcName(value),value]);
     const result=await withTransaction(async tx=>{
       const prior=itemId?await getSql('SELECT id,name FROM items WHERE id=?',[itemId],tx):null;
       if(itemId&&!prior)throw fail('Product not found.',404);

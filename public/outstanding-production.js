@@ -185,7 +185,7 @@ window.OutstandingProduction=(()=>{
     const feedback=status();
     globalThis.ProductionRescheduling?.history(container,batch);
     container.append(button('Original Production Card',()=>original(batch),feedback),feedback);
-    if(batch.itemId) container.append(button('Production Requirements',()=>showAdminTab('productionRequirements',{itemId:batch.itemId}),feedback));
+    if(batch.itemId) container.append(button('Adjust Labor Hours',()=>showAdminTab('productionRequirements',{itemId:batch.itemId}),feedback));
     container.append(list([...batch.warnings,...batch.pending.map(row=>row.name+' · Applicability unresolved'),
       ...(model.evidenceWarning?[model.evidenceWarning]:[]),
       'Finalized batch labor · '+hours(model.actual?.finalized==null?null:model.actual.finalized/3600000)]));

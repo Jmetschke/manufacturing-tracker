@@ -135,7 +135,7 @@ window.ProductionReadiness = (() => {
           ' · Borrowed rates ' + format(profile.borrowed||0) + ' · Approved remote replacements ' + format(profile.replacements||0) + ' · Pending average reviews ' + format(profile.pendingAverageReviews||0) + ' · Missing rates ' + format(profile.missingRates) + ' · Pending reviews ' + format(profile.pendingReview) +
           ' · Outstanding diagnostic reviews ' + format(profile.pendingQuality) +
           (profile.draft && profile.draft.version !== profile.version ? ' · Draft v' + profile.draft.version : '') : 'No production profile.'));
-        details.append(action('Open Production Requirements', () => showAdminTab('productionRequirements', { itemId: product.id })));
+        details.append(action('Adjust Labor Hours', () => showAdminTab('productionRequirements', { itemId: product.id })));
       }
       if (product.candidates.length) details.append(node('p', 'Candidate item IDs · ' + product.candidates.map(item => item.name + ' #' + item.id).join(', ')));
       if (product.families.length) details.append(node('p', 'Configured rate pools · ' + product.families.join(', ')));

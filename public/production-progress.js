@@ -294,8 +294,8 @@ window.ProductionProgress=(()=>{
           hours(row.forecastSeconds)+' · Actual '+hours(row.actualSeconds)+' · Variance '+hours(row.varianceSeconds)+' ('+pct(row.fraction)+')'+
           (row.limitedSample?' · Limited sample':'')+(row.batchCount>=3&&row.varianceSeconds!==0?' · Review historical rates or time studies':'')+
           (row.basis?' · '+row.quantity+' '+row.basis+' per batch':''))));
-        groups.append(button('Production Data Readiness',()=>showAdminTab('productionReadiness'),notice),
-          button('Production Requirements',()=>showAdminTab('productionRequirements'),notice));analysis.append(groups);
+        groups.append(button('Resolve Missing Information',()=>showAdminTab('productionReadiness'),notice),
+          button('Adjust Labor Hours',()=>showAdminTab('productionRequirements'),notice));analysis.append(groups);
         const attributed=detail('Requirement Performance and Attribution Coverage');
         analysis.append(attributed);
         attributed.addEventListener('toggle',async()=>{
