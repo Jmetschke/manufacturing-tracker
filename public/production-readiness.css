@@ -559,3 +559,13 @@ body[data-app-shell] .batch-labor-cell :is(input,button,select){padding:.12rem .
 .batch-labor-grid .batch-labor-cell[data-date-tint][data-warning=true]{box-shadow:inset 0 0 0 1px #d86767;}
 .batch-labor-grid .batch-labor-cell[data-date-tint].planning-drop,
 .production-planning-board .planning-column[data-date-tint].planning-drop{background:var(--planning-date-hover)!important;}
+
+/* Keep planning cards readable at six-column widths and stable during a drag. */
+.planning-task-card {gap:.09rem;user-select:none;-webkit-user-select:none;}
+.planning-task-card>strong{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;line-height:1.15;}
+.planning-task-card .planning-task-batch{font-size:.64rem;color:#586779;}.planning-task-card .planning-task-alert{flex-basis:100%;color:#805516;}
+.planning-task-card>.planning-task-name{white-space:normal;overflow-wrap:anywhere;line-height:1.15;}
+.planning-task-card[data-status=missing] .planning-task-bottom b{color:#805516;white-space:normal;}
+.planning-task-card[draggable=true]{cursor:grab;}
+.planning-task-card.planning-dragging{cursor:grabbing;opacity:.55;outline:2px dashed #4385CF;outline-offset:-2px;}
+.production-planning-board .planning-column-body{flex:1;}
