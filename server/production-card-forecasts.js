@@ -47,7 +47,7 @@ module.exports = function createCardForecasts({ allSql, calendarRange, parseCale
     const cards = [], owners = new Map();
     for (const row of schedule) for (const entry of batches(parseCalendar(row.tasks))) {
       const batchId = uuid(entry.batch.batch_id) ? entry.batch.batch_id : null;
-      const item = productFor(entry.name,items);
+      const item = items.find(row=>row.id===entry.batch.processPlan?.itemId)||productFor(entry.name,items);
       const input = batchInput({ id:batchId, item_id:item?.id, item_name:item?.name, label:entry.name,
         date:row.schedule_date, units:entry.batch.units,processPlan:entry.batch.processPlan });
       const card = { ...input,itemId:item?.id ?? null,profileAvailable:hasProfile.has(item?.id),estimate:null,stale:false };

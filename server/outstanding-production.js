@@ -26,7 +26,7 @@ function measures(line, allocations, today) {
 }
 
 module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar,capacity,snapshots,
-  evidence,labor,requirements:profiles,requireAdmin,rescheduleGuard=async()=>{},scheduleHistory=async()=>new Map(),setChecklist,readChecklistRevision,confirmations,saveConfirmation,location,clock=()=>new Date()}) {
+  evidence,labor,requirements:profiles,requireAdmin,readinessPolicy=async()=>({cutoff:"2026-12-15"}),rescheduleGuard=async()=>{},scheduleHistory=async()=>new Map(),setChecklist,readChecklistRevision,confirmations,saveConfirmation,location,clock=()=>new Date()}) {
   const facilityDay=()=>new Intl.DateTimeFormat('en-CA',{timeZone:location==='NY'?'America/New_York':'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(clock());
   const laborAllocation=require('./production-labor-allocation').create({allSql,runSql,withTransaction,labor,evidence,clock});
   async function initialize() {
@@ -1051,9 +1051,15 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
       unknown:active.filter(row=>!row.processPlan||row.forecastStatus!=='complete').length,days};
   }
 
-  async function incompleteDataBatches(){
+  async function readinessBatches(){
+    const [rows,policy,snapshots]=await Promise.all([catalog(),readinessPolicy(),allSql(`SELECT batch_id,snapshot_json FROM production_forecast_snapshots s WHERE revision=(SELECT MIN(revision) FROM production_forecast_snapshots r WHERE r.batch_id=s.batch_id)`)]);
+    const original=new Map(snapshots.map(row=>[row.batch_id,JSON.parse(row.snapshot_json).batch?.date]));
+    const history=await scheduleHistory(rows.filter(row=>row.permanent).map(row=>row.id));
+    return rows.map(batch=>({...batch,originalCookDate:require('./production-readiness-policy').originalProductionDate(batch,history.get(batch.id)||[],original.get(batch.id))})).filter(batch=>batch.originalCookDate>=policy.cutoff);
+  }
+  async function incompleteDataBatches(suppliedBatches){
     const results=[];
-    for(const batch of await catalog()){
+    for(const batch of suppliedBatches||await readinessBatches()){
       if(batch.legacyAssignmentsArchived)continue;
       if(!batch.processPlan){
         if(!batch.checklist.total||batch.checklist.checked!==batch.checklist.total||(batch.legacyManaged&&!batch.legacyDone))continue;
@@ -1096,7 +1102,7 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const root='/admin/outstanding-production';
     app.get(root,wrap(true,req=>board(req.query)));
     app.get(root+'/workload',wrap(true,req=>workload(req.query)));
-    app.get('/admin/incomplete-data-batches',wrap(true,incompleteDataBatches));
+    app.get('/admin/incomplete-data-batches',wrap(true,()=>incompleteDataBatches()));
     app.get('/admin/production-performance',wrap(true,req=>performance(req.query)));
     app.get('/admin/production-performance/requirements',wrap(true,req=>requirementPerformance(req.query)));
     app.get('/admin/production-performance/planning',wrap(true,req=>planning(req.query.from,req.query.to)));
@@ -1162,6 +1168,6 @@ module.exports=function createOutstanding({allSql,getSql,runSql,withTransaction,
     const result=await calculate({location,identity,localItemId:record.itemId,localScope:scope,requirementId:record.localId,batchIds:matches.map(batch=>batch.id)});
     return result.rate;
   }
-  return {initialize,register,board,workload,details,findBatch,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress,completedAverages,localMeasured,incompleteDataBatches,standardizedBatches:async(itemId,profileId)=>(await catalog()).filter(batch=>batch.processPlan&&batch.itemId===itemId&&batch.profileVersionId===profileId&&!batch.duplicate&&!batch.missingCalendar)};
+  return {initialize,register,board,workload,details,findBatch,readinessBatches,rescheduleReviewVersion,saveReview,guard,allocationPreview,schedule,overview,operationsSummary,performance,planning,observeChecklist,employeeProgress,saveEmployeeProgress,completedAverages,localMeasured,incompleteDataBatches,standardizedBatches:async(itemId,profileId)=>(await catalog()).filter(batch=>batch.processPlan&&batch.itemId===itemId&&batch.profileVersionId===profileId&&!batch.duplicate&&!batch.missingCalendar)};
 };
 module.exports.measures=measures;

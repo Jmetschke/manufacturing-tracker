@@ -233,11 +233,11 @@ window.ProductionProgress=(()=>{
   }
   async function performance() {
     const panel=document.getElementById('productionPerformancePanel'),filters=el('div'),output=el('div'),notice=el('p');
-    filters.className='capacity-grid';notice.setAttribute('role','status');
+    filters.className='management-filters';notice.setAttribute('role','status');
     panel.replaceChildren(el('h3','Production Performance'),filters,notice,output);
-    const centralDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    const centralDate=new Intl.DateTimeFormat('en-CA',{timeZone:document.body.dataset.appLocation==='NY'?'America/New_York':'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
     const presets=field(filters,'Date range','select',[['1','Today'],['7','Last 7 days'],['30','Last 30 days'],['90','Last 90 days'],['custom','Custom date range']]);
-    const dateFields=el('div');dateFields.className='capacity-grid';
+    const dateFields=el('div');dateFields.className='management-filters';
     filters.after(dateFields);
     const fields={from:field(dateFields,'Cook date from','date'),to:field(dateFields,'Cook date through','date'),
       product:field(filters,'Product','search'),status:field(filters,'Production status',null,
@@ -270,48 +270,24 @@ window.ProductionProgress=(()=>{
       try {
         const query=new URLSearchParams({page,sort:order.value});
         for(const [key,input] of Object.entries(fields))if(input.value)query.set(key,input.value);
-        const model=await json('/admin/production-performance?'+query,null,true);
+        const [model,overall]=await Promise.all([json('/admin/production-performance?'+query,null,true),json('/admin/adaptive-labor/overall-performance?'+query,null,true)]);
         if(token!==sequence)return;
         notice.textContent=model.total+' batches · '+model.coverage.eligible+' of '+model.coverage.completed+' confirmed completed batches eligible for aggregated comparisons.';
         output.replaceChildren();
         const rollup=model.summary;
-        const headline=el('section');
-        headline.append(el('h4','Completed production summary'),
-          el('p',rollup.completed+' confirmed complete · '+rollup.eligible+' comparable · '+rollup.excluded+' excluded · '+rollup.awaitingReview+' batches have labor awaiting review'),
-          el('p','Estimated '+displayHours(rollup.forecastSeconds)+' · Finalized '+displayHours(rollup.actualSeconds)+
-            ' · Variance '+displayHours(rollup.varianceSeconds)+(rollup.fraction==null?'':' ('+pct(rollup.fraction)+')')),
-          el('p','Current saved comparable forecast. Variance is finalized labor minus estimate.'));
-        output.append(headline);
+        const headline=el('section');headline.append(el('h4','Completed production summary'),ProductionManagement.metrics([
+          ['Confirmed complete',rollup.completed,'ready'],['Comparable batches',rollup.eligible,'ready'],['Excluded / awaiting review',rollup.excluded+' / '+rollup.awaitingReview,'warning'],['Finalized labor',displayHours(rollup.actualSeconds),''],['Estimated labor',displayHours(rollup.forecastSeconds),''],['Variance',displayHours(rollup.varianceSeconds)+(rollup.fraction==null?'':' ('+pct(rollup.fraction)+')'),rollup.varianceSeconds>0?'danger':'ready']]));output.append(headline);
         const chart=el('section');chart.append(el('h4','Estimated vs actual by product'));
         if(!model.groups.length)chart.append(el('p','No comparable completed production for these filters.'));
         const max=Math.max(1,...model.groups.flatMap(row=>[row.forecastSeconds,row.actualSeconds]));
-        for(const group of model.groups) {
-          const row=el('article');
-          row.append(el('h5',group.product+' · Profile v'+group.version),el('p',group.batchCount+' comparable batches'+
-            (group.basis?' · '+group.quantity+' '+group.basis+' per batch':'')+' · Variance '+hours(group.varianceSeconds)+
-            (group.fraction==null?'':' ('+pct(group.fraction)+')')));
-          for(const [name,value] of [['Estimated',group.forecastSeconds],['Actual finalized',group.actualSeconds]]) {
-            const label=el('p',name+' · '+hours(value)),bar=el('meter');bar.max=max;bar.value=value;bar.setAttribute('aria-label',name);
-            row.append(label,bar);
-          }
-          const contributing=detail('Contributing batches');
-          for(const batch of group.batches) contributing.append(button((batch.date||'Cook date unavailable')+' · '+batch.id.slice(0,8),
-            ()=>showAdminTab('outstandingProduction',{batchId:batch.id}),notice));
-          row.append(contributing);
-          if(!group.limitedSample&&group.quantity>0&&group.basis&&new Set(group.batches.map(batch=>batch.date)).size>=2) {
-            const trend=detail('Historical efficiency · finalized seconds per '+group.basis+' by cook date');
-            const normalized=group.batches.filter(batch=>batch.date).sort((a,b)=>a.date.localeCompare(b.date))
-              .map(batch=>[batch.date,batch.actualSeconds/group.quantity]);
-            const peak=Math.max(1,...normalized.map(([,rate])=>rate));
-            for(const [day,rate] of normalized) {
-              const meter=el('meter');meter.max=peak;meter.value=rate;meter.setAttribute('aria-label','Actual seconds per '+group.basis+' on '+day);
-              trend.append(el('p',day+' · '+rate.toFixed(2)+' s/'+group.basis),meter);
-            }
-            row.append(trend);
-          } else row.append(el('p','Insufficient comparable dates or quantities for an efficiency trend.'));
-          chart.append(row);
-        }
-        output.append(chart);
+        const compare=(value,color)=>{const cell=el('div');cell.className='performance-comparison';const track=el('div');track.className='performance-track';const bar=el('span');bar.style.width=Math.max(0,Math.min(100,100*value/max))+'%';bar.style.background=color;track.append(bar);cell.append(track,el('b',displayHours(value)));return cell;};
+        if(model.groups.length)chart.append(ProductionManagement.table(['Product / profile','Batches','Estimated labor','Actual finalized','Variance','Actual rate','Details'],model.groups.map(group=>{
+          const contributing=detail('Compare batches');for(const batch of group.batches)contributing.append(button((batch.date||'Cook date unavailable')+' · '+batch.id.slice(0,8),()=>showAdminTab('outstandingProduction',{batchId:batch.id}),notice));
+          if(!group.limitedSample&&group.quantity>0&&group.basis&&new Set(group.batches.map(batch=>batch.date)).size>=2){const trend=detail('Historical efficiency by cook date');for(const batch of group.batches.filter(row=>row.date).sort((a,b)=>a.date.localeCompare(b.date)))trend.append(el('p',batch.date+' · '+(batch.actualSeconds/group.quantity).toFixed(2)+' s/'+group.basis));contributing.append(trend);}
+          const rate=group.quantity>0&&group.basis&&group.batchCount>0?Number((group.actualSeconds/(group.quantity*group.batchCount)).toFixed(2))+' s/'+group.basis:'—';
+          return [group.product+' · v'+group.version,String(group.batchCount),compare(group.forecastSeconds,'#E4A63B'),compare(group.actualSeconds,'#4385CF'),displayHours(group.varianceSeconds)+(group.fraction==null?'':' ('+pct(group.fraction)+')'),rate,contributing];
+        })));output.append(chart);
+        const measured=el('section');measured.append(el('h4','Verified overall batch labor'));if(overall.length){const peak=Math.max(1,...overall.flatMap(row=>[row.actualSeconds,row.estimatedSeconds||0]));measured.append(ProductionManagement.table(['Product','Verified batches / quantity','Current planning estimate','Measured overall labor','Measured rate'],overall.map(row=>{const visual=(value,color)=>{if(value==null)return 'Unavailable';const cell=el('div');cell.className='performance-comparison';const track=el('div');track.className='performance-track';const bar=el('span');bar.style.width=100*value/peak+'%';bar.style.background=color;track.append(bar);cell.append(track,el('b',displayHours(value)));return cell;};return [row.product,row.batchCount+' · '+row.quantity+' '+row.unit,visual(row.estimatedSeconds,'#E4A63B'),visual(row.actualSeconds,'#4385CF'),(row.actualSeconds/row.quantity).toFixed(2)+' s/'+row.unit];})));}else measured.append(el('small','No verified overall measurements for these filters.'));output.append(measured);
         const analysis=detail('Advanced Analysis');output.append(analysis);
         const groups=detail('Comparable Product Performance');
         groups.append(list(model.groups.map(row=>row.product+' · Profile v'+row.version+' · '+row.batchCount+' batches · Forecast '+
@@ -339,41 +315,12 @@ window.ProductionProgress=(()=>{
           const section=el('section');section.append(el('h4',words(classification)));
           const selected=model.rows.filter(row=>row.classification===classification);
           if(!selected.length)section.append(el('p','No batches in this category on the current page.'));
-          for(const batch of selected) {
-            if(classification!=='administrative_or_unresolved_closure') {
-              const card=el('article');card.className='production-performance-card';
-              const scope=batch.currentForecast?.scope?JSON.parse(batch.currentForecast.scope):null;
-              card.append(el('h5',batch.product+' · '+batch.batchId.slice(0,8)),el('p',
-                (batch.schedule.cookDate||'Schedule pending')+(scope?.[1]!=null?' · '+scope[1]+' '+(scope[0]||'units'):'')+
-                ' · Finalized '+displayHours(batch.expected.actualSeconds)));
-              if(classification==='active') {
-                progressBar(card,'Estimated progress from recorded labor',batch.expected.laborFraction);
-                progressBar(card,'Confirmed checklist progress',batch.confirmed.laborFraction);
-                const expected=batch.expected.laborFraction,confirmed=batch.confirmed.laborFraction;
-                if(expected!=null&&confirmed!=null)card.append(el('p','Confirmed progress is '+
-                  (Math.abs(confirmed-expected)<=.05?'approximately aligned with':confirmed>expected?'ahead of':'behind')+' estimated progress from labor.'));
-                card.append(el('p','Estimated labor remaining · '+displayHours(batch.remaining.seconds)));
-              }
-              card.append(el('p','Current estimate '+displayHours(batch.currentForecast?.seconds)+
-                ' · Original '+displayHours(batch.originalForecast?.seconds)+
-                (classification==='completed'?' · Comparable variance '+displayHours(batch.variance.finalizedRevisedVariance)+
-                  (batch.variance.finalizedRevisedFraction==null?'':' ('+pct(batch.variance.finalizedRevisedFraction)+')'):'')+
-                (batch.evidence.pending?' · Labor awaits review':batch.currentForecast?.seconds==null?' · Forecast incomplete or unavailable':'')));
-              card.append(button('Open batch',()=>showAdminTab('outstandingProduction',{batchId:batch.batchId}),notice));
-              section.append(card);
-            }
-            const box=detail(batch.product+' · '+(batch.schedule.cookDate||'Schedule pending')+' · '+summary(batch));section.append(box);
-            const fallback=render(batch,{detailed:false});box.append(fallback);
-            box.addEventListener('toggle',async()=>{
-              if(!box.open||box.dataset.loaded)return;
-              box.dataset.loaded='true';
-              try {const detail=(await json('/admin/outstanding-production/batches/'+batch.batchId,null,true)).progress;
-                const view=render(detail), coverage=detail.requirements.filter(row=>row.reviewedLaborSeconds!=null||row.attributedSeconds!==null).length;
-                view.prepend(el('p','Requirement attribution coverage '+coverage+' / '+detail.requirements.length+' · Final confirmation '+(detail.confirmed.completedAt||'Unknown')));
-                fallback.replaceWith(view);
-              }catch(error){box.append(el('p',error.message));delete box.dataset.loaded;}
-            });
-          }
+          else section.append(ProductionManagement.table(['Product / batch','Cook date','Estimated labor','Finalized labor','Remaining labor','Details'],selected.map(batch=>{
+            const info=detail('View details');info.append(button('Open batch',()=>showAdminTab('outstandingProduction',{batchId:batch.batchId}),notice));
+            if(classification==='active'){progressBar(info,'Estimated progress from recorded labor',batch.expected.laborFraction);progressBar(info,'Confirmed checklist progress',batch.confirmed.laborFraction);}
+            const fallback=render(batch,{detailed:false});info.append(fallback);info.addEventListener('toggle',async()=>{if(!info.open||info.dataset.loaded)return;info.dataset.loaded='true';try{const detail=(await json('/admin/outstanding-production/batches/'+batch.batchId,null,true)).progress;const view=render(detail),coverage=detail.requirements.filter(row=>row.reviewedLaborSeconds!=null||row.attributedSeconds!==null).length;view.prepend(el('p','Requirement attribution coverage '+coverage+' / '+detail.requirements.length+' · Final confirmation '+(detail.confirmed.completedAt||'Unknown')));fallback.replaceWith(view);}catch(error){info.append(el('p',error.message));delete info.dataset.loaded;}});
+            return [batch.product+' · '+batch.batchId.slice(0,8),batch.schedule.cookDate||'Schedule pending',displayHours(batch.currentForecast?.seconds),displayHours(batch.expected.actualSeconds),displayHours(batch.remaining.seconds),info];
+          })));
           (classification==='administrative_or_unresolved_closure'?analysis:output).append(section);
         }
         if(page>1)output.append(button('Previous Batches',()=>load(page-1),notice));
@@ -384,7 +331,7 @@ window.ProductionProgress=(()=>{
       for(const [key,input] of Object.entries(fields))if(key!=='from'&&key!=='to')input.value='';
       order.value='';presets.value='30';dates();return load();
     },notice));
-    notice.before(el('p','Reporting uses the current scheduled cook date in Central Time.'));
+    notice.before(el('small','Reporting uses the current scheduled cook date in facility time.'));
     await load();
   }
   return {render,card,employee,admin,planning,performance,summary,hours,pct};

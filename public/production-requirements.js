@@ -227,14 +227,9 @@ window.ProductionRequirements = (() => {
         }
       });
     }
-    if (version) {
-      const link = action('Open Production Data Readiness', () => {
-        showAdminTab('productionReadiness');
-        return ProductionReadiness.forProduct(item.name);
-      });
-      identity.append(link);
-    }
-    const dashboardHost=node('section');profileWorkspace=node('div');workspace.replaceChildren(dashboardHost,identity);
+    const links=node('div',null,'management-header requirements-product-links');
+    links.append(action('Data Readiness',()=>{if(canLeave())return showAdminTab('productionReadiness',{product:item.name});}),action('Edit Catalog Product',()=>{if(canLeave())return showAdminTab('itemTasks',{itemId:item.id});}));
+    const dashboardHost=node('section');profileWorkspace=node('div');workspace.replaceChildren(links,dashboardHost,identity);
     productDashboard=window.AdaptiveProductDashboard.mount(dashboardHost,{itemId:item.id,units:data.options.bases,onSaved:()=>load()});
     globalThis.ProductionCardForecasts?.returnControl(identity);
     if (!history.some(row => row.status === 'draft' && !row.archived)) {
@@ -246,7 +241,7 @@ window.ProductionRequirements = (() => {
     identity.append(profileWorkspace);
     if(version)renderVersion();
     else profileWorkspace.append(transitionPanel(item.name,null));
-    identity.append(action('Historical Labor Calculator',()=>showAdminTab('historicalLaborCalculator')));
+    identity.append(action('Historical Labor Calculator',()=>showAdminTab('historicalLaborCalculator',{itemId:item.id})));
     if(!version?.config.standardized){identity.append(assignmentEditor);identity.addEventListener('toggle',()=>{if(identity.open&&activeAssignmentItem!==item.id)loadAssignments(item.id).catch(error=>message(error.message));});}
 
   }

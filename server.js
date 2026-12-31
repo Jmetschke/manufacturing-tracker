@@ -1995,7 +1995,7 @@ const historicalMapping=require('./server/production-historical-mapping').create
   location:db.deploymentIdentity?.code,allSql,getSql,runSql,withTransaction,findProfile:(id,tx)=>productionRequirements.find(id,tx),requireAdmin:requireAdminAccessRoute
 });
 const productionRequirements = require("./server/production-requirements")({
-  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates,measurementReadiness:()=>outstandingProduction.incompleteDataBatches()
+  runSql, getSql, allSql, withTransaction, readiness: productionReadiness, requireAdmin: requireAdminAccessRoute, planningRates,readinessSummary:()=>productionManagementAdmin.portfolio(),planningConfiguration:async(id,tx)=>{const row=await getSql('SELECT payload FROM production_adaptive_product_settings WHERE item_id=? ORDER BY recorded_at DESC,rowid DESC LIMIT 1',[id],tx);return row?JSON.parse(row.payload):null;}
 });
 productionReadiness.register(app);
 productionRequirements.register(app);
@@ -2026,10 +2026,11 @@ const productionCapacity = require("./server/production-capacity")({
 });
 productionCapacity.register(app);
 
+const readinessPolicy=require("./server/production-readiness-policy").create({allSql,getSql,runSql,withTransaction});
 const outstandingProduction = require("./server/outstanding-production")({
   allSql,getSql,runSql,withTransaction,calendarRows: () => getAllScheduleRows(calendarDb),parseCalendar: parseSchedulePayloadForCleanup,
   capacity:productionCapacity,snapshots:productionForecastSnapshots,evidence:productionEvidence,labor:productionLabor,
-  requirements:productionRequirements,requireAdmin:requireAdminAccessRoute,
+  requirements:productionRequirements,requireAdmin:requireAdminAccessRoute,readinessPolicy:()=>readinessPolicy.current(),
   rescheduleGuard:(id,tx)=>productionRescheduling.pendingGuard(id,tx),
   scheduleHistory:ids=>productionRescheduling.historyFor(ids),
   readChecklistRevision:async day=>calendarRevision(await calendarStore.read(day)),
@@ -2078,6 +2079,8 @@ const outstandingProduction = require("./server/outstanding-production")({
   }
 });
 outstandingProduction.register(app);
+const productionManagementAdmin=require("./server/production-management-admin").create({allSql,getSql,runSql,withTransaction,adaptive:adaptiveLabor,outstanding:outstandingProduction,policy:readinessPolicy,aliases:productionBatchItemAliases,normalizeMetrcName,normalizeProductionCompany,requireAdmin:requireAdminAccessRoute,location:db.deploymentIdentity?.code});
+productionManagementAdmin.register(app);
 const productionProcessTransition=require('./server/production-process-transition')({calendarStore,calendarRows:()=>getAllScheduleRows(calendarDb),parse:parseSchedulePayloadForCleanup,
   profiles:{...productionRequirements,matchesProduct:(label,name)=>label===name||productionBatchItemAliases[label]===name},allSql,runSql,getSql,calendarDatabase:calendarDb,location:db.deploymentIdentity?.code,capacity:productionCapacity,
   requireAdmin:requireAdminAccessRoute});
@@ -2471,6 +2474,8 @@ async function initializeDatabase() {
   await adaptiveLabor.initialize();
   await laborCalculationHistory.initialize();
   await facilityTasks.initialize();
+  await readinessPolicy.initialize();
+  await productionManagementAdmin.initialize();
   await outstandingProduction.initialize();
   await checklistConfirmations.initialize();
   await productionRateExchange.initialize();
@@ -3411,7 +3416,8 @@ function buildItemMasterPreview(importRows, items) {
       }))
       .sort((a, b) => b.score - a.score);
     const best = candidates[0];
-    const exact = items.find(item => item.name.toLowerCase() === row.metrc_name.toLowerCase());
+    const exact = items.find(item => item.name.toLowerCase() === row.metrc_name.toLowerCase() || item.previous_names?.some(name => name.toLowerCase() === row.metrc_name.toLowerCase()));
+    if(exact&&claimedItemIds.has(String(exact.id)))throw new Error("Workbook contains multiple names for the same permanent product. Review the duplicate rows.");
     const matched = exact || (best && best.score >= 0.5 ? best.item : null);
     if (matched) claimedItemIds.add(String(matched.id));
 
@@ -3436,7 +3442,8 @@ app.post("/admin/item-master/import-preview", express.raw({
   if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).send("Choose an Excel workbook to upload.");
   try {
     const rows = await parseItemMasterWorkbook(req.body);
-    const items = await allSql("SELECT id, name FROM items ORDER BY name");
+    const [items,previousNames] = await Promise.all([allSql("SELECT id, name FROM items ORDER BY name"),allSql("SELECT item_id,previous_name FROM production_catalog_name_history")]);
+    for(const item of items)item.previous_names=previousNames.filter(row=>row.item_id===item.id).map(row=>row.previous_name);
     const actions = buildItemMasterPreview(rows, items);
     const token = crypto.randomUUID();
     pendingItemMasterImports.set(token, {
@@ -3470,6 +3477,7 @@ app.post("/admin/item-master/import-apply", async (req, res) => {
       for (const action of pending.actions) {
         const company = inferItemCompany(action);
         if (action.action === "create") {
+          if(await getSql('SELECT id FROM items WHERE lower(name)=lower(?)',[action.new_name],transaction)||await getSql('SELECT item_id FROM production_catalog_name_history WHERE previous_name=? COLLATE NOCASE',[action.new_name],transaction))throw Object.assign(new Error('The item master changed after preview. Review the workbook again.'),{status:409});
           await runSql(`
             INSERT INTO items (
               name, production_company, common_name, distru_name, alternate_names,
@@ -3478,6 +3486,7 @@ app.post("/admin/item-master/import-apply", async (req, res) => {
           `, [action.new_name, company, action.common_name, action.distru_name, action.alternate_names,
             action.batch_size, pending.source_file], transaction);
         } else {
+          await productionManagementAdmin.recordRename(action.item_id,action.current_name,action.new_name,transaction);
           await runSql(`
             UPDATE items SET
               name = ?, production_company = COALESCE(NULLIF(production_company, ''), ?),
@@ -3489,6 +3498,7 @@ app.post("/admin/item-master/import-apply", async (req, res) => {
         }
       }
     });
+    await productionManagementAdmin.refreshAliases();
     pendingItemMasterImports.delete(token);
     res.json({ message: "Item master updated", summary: pending.actions.reduce((result, action) => {
       result[action.action] += 1;
@@ -3530,7 +3540,7 @@ app.post("/admin/items", async (req, res) => {
 
   try {
     const existing = await allSql("SELECT id FROM items WHERE lower(name) = lower(?)", [name]);
-    if (existing.length) {
+    if (existing.length || await getSql("SELECT item_id FROM production_catalog_name_history WHERE previous_name=? COLLATE NOCASE",[name])) {
       return res.status(409).send("Item already exists");
     }
 
@@ -3556,11 +3566,16 @@ app.put("/admin/items/:id", async (req, res) => {
       [name, itemId]
     );
     if (duplicate.length) return res.status(409).send("Item already exists");
-    const result = await runSql("UPDATE items SET name = ? WHERE id = ?", [name, itemId]);
-    if (result.changes === 0) return res.status(404).send("Item not found");
+    await withTransaction(async tx=>{
+      const prior=await getSql('SELECT id,name FROM items WHERE id=?',[itemId],tx);
+      if(!prior)throw Object.assign(new Error('Item not found'),{status:404});
+      await productionManagementAdmin.recordRename(itemId,prior.name,name,tx);
+      await runSql('UPDATE items SET name=? WHERE id=?',[name,itemId],tx);
+    });
+    await productionManagementAdmin.refreshAliases();
     res.json({ id: itemId, name });
   } catch (err) {
-    res.status(500).send(err.message);
+    res.status(err.status||500).send(err.message);
   }
 });
 
@@ -3747,9 +3762,9 @@ app.put("/admin/schedule/:date", async (req, res) => {
       productionIdentity.reconcileProductionIdentity(incomingPayload,previousPayload,(entry,prior)=>lineage.set(entry.batch.batch_id,prior));
       if(productionIdentity.batches(incomingPayload).length){
         let profiles;
-        const resolveProfile=async name=>{profiles??=await productionRequirements.standardizedProfiles(scheduleDate);const matches=profiles.filter(row=>row.product_name===name||row.product_name===productionBatchItemAliases[name]);return matches.length===1?matches[0]:null;};
+        const resolveProfile=async name=>{profiles??=await productionRequirements.standardizedProfiles(scheduleDate);const productId=await resolveProduct(name);const matches=profiles.filter(row=>row.item_id===productId);return matches.length===1?matches[0]:null;};
         const resolveProduct=async name=>{const found=await allSql('SELECT id,name FROM items WHERE name=? OR name=?',[name,productionBatchItemAliases[name]||name]);return found.length===1?found[0].id:null;};
-        await standardProcesses.prepareDay(incomingPayload,previousPayload,resolveProfile,scheduleDate,lineage,resolveProduct);
+        await standardProcesses.prepareDay(incomingPayload,previousPayload,resolveProfile,scheduleDate,lineage,resolveProduct,async id=>{const row=await getSql('SELECT payload FROM production_adaptive_product_settings WHERE item_id=? ORDER BY recorded_at DESC,rowid DESC LIMIT 1',[id]);return row?JSON.parse(row.payload):null;});
       }
       return JSON.stringify(incomingPayload);
     });

@@ -14,7 +14,7 @@ const profileQuery = `SELECT v.*, CASE WHEN EXISTS (
   SELECT 1 FROM production_profile_events e WHERE e.version_id = v.id AND e.action = 'archive'
 ) THEN 'archived' ELSE v.status END AS visible_status FROM production_profile_versions v`;
 
-module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, planningRates,measurementReadiness=async()=>[], clock = () => new Date() }) {
+module.exports = function createRequirements({ allSql, getSql, runSql, withTransaction, readiness, requireAdmin, planningRates,readinessSummary=async()=>{throw fail('Production readiness is unavailable.',503);}, planningConfiguration=async()=>null, clock = () => new Date() }) {
   async function initialize() {
     await runSql(`CREATE TABLE IF NOT EXISTS production_profiles (
       id TEXT PRIMARY KEY, item_id INTEGER NOT NULL UNIQUE, created_at TEXT NOT NULL
@@ -221,10 +221,19 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
         const earlier=versions.find(processes.standard);
         const previous=earlier||versions[0];
         settings={...defaults,...previous?.config,standardized:true,effectiveDate:null,processConfirmed:false,processReview:''};
-        requirements=processes.PROCESSES.map((def,index)=>earlier?.requirements.find(row=>row.processKey===def.key)||{
-          ...config.normalizeRequirement({id:randomUUID(),processKey:def.key,name:def.name,phase:def.phase,designation:'required',disposition:'included',
-            processDependencies:body.simpleDefaults===true&&index?[{key:processes.PROCESSES[index-1].key,waitHours:0}]:[],labor:{method:'fixed-batch',waitingSeconds:0},
-            rateState:'unresolved',unresolvedReason:'Labor estimate not yet available.'}),provenance:['Standard production process'],approval:null});
+        const planning=earlier?null:await planningConfiguration(itemId,tx);
+        const keys=planning?.applicableKeys||processes.PROCESSES.map(row=>row.key);
+        const inheritedBasis=planning?.unit?{unit:planning.unit,confirmed:true}:null;
+        if(planning?.quantity>0)settings.batchQuantity=planning.quantity;
+        if(inheritedBasis){settings.batchBasis=inheritedBasis;settings.outputBasis=inheritedBasis;}
+        requirements=processes.PROCESSES.map((def,index)=>{
+          const prior=earlier?.requirements.find(row=>row.processKey===def.key);if(prior)return prior;
+          const included=keys.includes(def.key),predecessor=processes.PROCESSES.slice(0,index).reverse().find(row=>keys.includes(row.key));
+          const conversion=inheritedBasis?{method:'unit',factor:1,rounding:'exact',confirmed:true}:null;
+          return {...config.normalizeRequirement({id:randomUUID(),processKey:def.key,name:def.name,phase:def.phase,designation:'required',disposition:included?'included':'excluded',reviewNote:included?'':'Not applicable in current product planning configuration.',
+            ...(inheritedBasis?{taskBasis:inheritedBasis,timingBasis:inheritedBasis,outputBasis:inheritedBasis,scheduleConversion:conversion,timingConversion:conversion,outputConversion:conversion}:{}),
+            processDependencies:body.simpleDefaults===true&&included&&predecessor?[{key:predecessor.key,waitHours:0}]:[],labor:{method:'fixed-batch',waitingSeconds:0},rateState:'unresolved',unresolvedReason:'Labor estimate not yet available.'}),provenance:['Standard production process'],approval:null};
+        });
       }else if (source) {
         if(cross&&processes.standard(source))throw fail('Create a separate standardized draft for this product.');
         settings = !cross ? { ...source.config, effectiveDate: null } : { ...defaults,
@@ -367,39 +376,8 @@ module.exports = function createRequirements({ allSql, getSql, runSql, withTrans
   }
 
   async function managementReadiness() {
-    const [inventory,diagnostics,groupIssue,rateContext,incompleteMeasurements]=await Promise.all([catalog(),readiness.inspect({},false,{portfolio:true}),groupingIssue(),planningRates?.context(),measurementReadiness()]);
-    const evidence=new Map(diagnostics.filter(row=>row.id!=null).map(row=>[row.id,row]));
-    const products=await Promise.all(inventory.items.map(async item=>{
-      const current=item.profile?.forecastStatus==='No active published profile'||item.profile?.forecastStatus==='Published, not yet effective'
-        ?null:item.profile?.versionId?await find(item.profile.versionId):null;
-      const resolved=current&&(planningRates?.resolveVersion(current,rateContext,current.config.batchQuantity)||current);
-      const required=resolved?.requirements.filter(row=>row.disposition==='included'&&row.designation==='required') || [];
-      const review=resolved?response(resolved,groupIssue).review:null;
-      const diagnostic=evidence.get(item.id);
-      const tasks=required.map(row=>{
-        const work=forecast.estimateRequirement(current.config,row,current.config.batchQuantity,1,groupIssue(row));
-        const timing=diagnostic?.requirements.find(req=>req.id===(row.timingTaskId??row.taskId));
-        return {id:row.id,name:row.name,taskId:row.timingTaskId??row.taskId,ready:work.laborSeconds!=null,
-          timing:timing?.exact.secondsPerUnit??null,rateProvenance:work.rateProvenance??null,pendingReplacement:rateContext?.entries.some(entry=>entry.profileId===current.id&&entry.localKey===require('./production-rate-catalog').key(rateContext.location,'requirement',[current.item_id,row.id])&&entry.proposal)||false,issues:[...new Set([...work.issues,...work.outputIssues])]};
-      });
-      const sufficientlyConfigured=tasks.filter(row=>row.ready).length;
-      const issues=[];
-      if(!required.length)issues.push(['tasks','No assigned required tasks in an effective profile']);
-      if(review?.missingRates)issues.push(['rates','Approved rates missing']);
-      if(review?.missingConversions)issues.push(['conversion','Required conversions need review']);
-      if(review?.missingBases||!current?.config.batchQuantity)issues.push(['quantity','Quantity information incomplete']);
-      if(tasks.some(row=>row.pendingReplacement))issues.push(['rates','Individual average replacement pending']);
-      const incompleteCount=incompleteMeasurements.filter(row=>row.itemId===item.id).length;
-      if(incompleteCount)issues.push(['quality',incompleteCount+' completed batch(es) require measurement reconciliation']);
-      if(tasks.some(row=>row.timing==null&&!row.rateProvenance))issues.push(['timing','Some assigned tasks have no exact timing']);
-      if(diagnostic?.productMapping||diagnostic?.requirements.some(req=>req.mapping.length))issues.push(['mapping','Associations need review']);
-      if(diagnostic?.requirements.some(req=>req.warnings.length))issues.push(['quality','Historical evidence needs review']);
-      const status=required.length&&review?.forecastReady&&sufficientlyConfigured===required.length?'ready':
-        required.length?'partial':'not_ready';
-      return {id:item.id,name:item.name,brand:item.brand,status,required:required.length,sufficientlyConfigured,
-        issues,tasks,incompleteMeasurementBatches:incompleteCount,details:review?[...new Set([...review.errors,...review.forecast])]:[]};
-    }));
-    return {products};
+    const result=await readinessSummary();
+    return {...result,products:result.products.map(product=>({...product,brand:product.production_company,details:[],incompleteMeasurementBatches:product.reconciliationCount,tasks:product.processes.filter(row=>row.applicable).map(row=>({id:row.key,name:row.name,ready:Boolean(row.effective),rateProvenance:row.effective?.provenance||row.effective||null,issues:row.effective?[]:['Missing estimate']}))}))};
   }
 
   async function saveAssignments(itemId, body) {

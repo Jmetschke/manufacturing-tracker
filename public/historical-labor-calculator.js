@@ -65,9 +65,9 @@ window.HistoricalLaborCalculator=(()=>{
   }
 
   let controls,sequence=0;
-  async function open(){
+  async function open(itemId){
     const panel=document.getElementById('historicalLaborCalculatorPanel');
-    if(controls){await controls.refresh();return;}
+    if(controls){if(itemId)controls.selectProduct(itemId);await controls.refresh();return;}
     panel.replaceChildren(node('h3','Historical Labor Calculator'),
       node('p','Local historical timing for reference and approximate labor planning. These calculations do not change standardized production profiles, forecasts or schedules.'));
     const message=node('p');message.setAttribute('role','status');panel.append(message);
@@ -98,7 +98,7 @@ window.HistoricalLaborCalculator=(()=>{
         const ids=product.value?new Set(catalog.pairs.filter(row=>String(row.itemId)===product.value).map(row=>row.taskId)):null;
         options(task,catalog.tasks.filter(row=>!ids||ids.has(row.id)),taskSearch.value,'All historical tasks');
       }
-      options(product,catalog.items,'','All production items');populateTasks();
+      options(product,catalog.items,'','All production items');if(itemId)product.value=String(itemId);populateTasks();
       employee.replaceChildren(new Option('All employees',''),...catalog.employees.map(name=>new Option(name,name)));
       productSearch.oninput=()=>options(product,catalog.items,productSearch.value,'All production items');
       taskSearch.oninput=()=>populateTasks();
@@ -163,7 +163,7 @@ window.HistoricalLaborCalculator=(()=>{
           records=value.records;renderEstimate(value);renderTable();message.textContent='';
         }catch(error){if(token===sequence){message.textContent=error.message;records=[];renderTable();metrics.replaceChildren(node('p','Historical estimate unavailable.'));contributing.hidden=true;}}
       }
-      controls={refresh};await refresh();
+      controls={refresh,selectProduct:id=>{product.value=String(id);taskSearch.value='';populateTasks(true);}};await refresh();
     }catch(error){message.textContent=error.message;}
   }
   return {open};

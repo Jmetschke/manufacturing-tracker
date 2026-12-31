@@ -249,7 +249,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
       // Establish missing planning configuration once. Keep already configured
       // standard quantities, units, profile versions and batch-only scope intact.
       if(!batchId&&(!config.unit||!positive(config.quantity))){
-        await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[randomUUID(),itemId,now,JSON.stringify({unit:config.unit||unit,quantity:positive(config.quantity)?config.quantity:quantity,requestHash})],tx);
+        await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[randomUUID(),itemId,now,JSON.stringify({unit:config.unit||unit,quantity:positive(config.quantity)?config.quantity:quantity,applicableKeys:config.keys,requestHash})],tx);
       }
       await recordChange(tx,{id:body.requestId,itemId,batchId:batchId||null,kind:'manual_estimate',reason:batchId?'Batch-specific planning estimate':'Administrator planning estimate',before:data,reference:{unit,quantity,version,plan,...(batchId?{batchId}:{})},evidence:{processKeys:[...seen],simple:true},recordedAt:now});
       return {id:body.requestId};
@@ -311,11 +311,11 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
       ORDER BY CASE WHEN status='published' THEN 0 ELSE 1 END,effective_date DESC,version DESC LIMIT 1`,[itemId,today],tx);
     const selected=profile?await findProfile(profile.id,tx):null;
     const version=selected?.config?.batchBasis?.confirmed&&selected.config.processConfirmed?selected:null;
-    const keys=version?version.requirements.filter(row=>row.disposition==='included').map(row=>row.processKey):PROCESSES.map(row=>row.key);
-    const plan={processes:PROCESSES.map(row=>({...row,applicable:keys.includes(row.key)}))};
     const events=data?data.events.filter(row=>row.item_id===itemId&&!row.batch_id):(await allSql('SELECT * FROM production_adaptive_estimate_events WHERE item_id=? AND batch_id=\'\' ORDER BY recorded_at,rowid',[itemId],tx)).map(row=>({...row,...JSON.parse(row.payload)}));
     const rawSetting=data?null:await getSql('SELECT * FROM production_adaptive_product_settings WHERE item_id=? ORDER BY recorded_at DESC,rowid DESC LIMIT 1',[itemId],tx);
     const setting=data?data.settings.get(itemId):rawSetting?{id:rawSetting.id,...JSON.parse(rawSetting.payload)}:null;
+    const keys=version?version.requirements.filter(row=>row.disposition==='included').map(row=>row.processKey):setting?.applicableKeys||PROCESSES.map(row=>row.key);
+    const plan={processes:PROCESSES.map(row=>({...row,applicable:keys.includes(row.key)}))};
     const matchingKeys=keys.slice().sort().join();
     const units=[...new Set([
       ...events.filter(row=>!row.cleared&&JSON.parse(row.scope)[1].join()===matchingKeys).map(row=>JSON.parse(row.scope)[0]),
@@ -324,13 +324,13 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     const confirmedUnit=version?.config.batchBasis.unit||null,unit=confirmedUnit||setting?.unit||(units.length===1?units[0]:null);
     const scope=unit?productionScope(unit,keys,version):null;
     const latest=events.filter(row=>row.scope===scope&&!row.cleared).at(-1);
-    const quantity=setting?.unit===unit?setting.quantity:version?.config.batchQuantity||latest?.referenceQuantity||null;
+    const quantity=(setting?.unit===unit?setting.quantity:null)||version?.config.batchQuantity||latest?.referenceQuantity||null;
     return {product,version,selected,keys,plan,unit,confirmedUnit,quantity,events,setting,token:hash([selected?.id,selected?.revision,setting?.id,events.map(row=>row.id)])};
   }
 
-  async function productDashboard(itemId){
-    const data=await context(),config=await productConfiguration(itemId,undefined,data);
-    const {product,version,selected,plan,unit,quantity,confirmedUnit,token}=config;
+  async function productEstimateRows(config,data){
+    const itemId=config.product.id;
+    const {version,plan,unit,quantity}=config;
     const value=resolve({version,plan,itemId,unit,quantity:positive(quantity)?quantity:1},data);
     const fallback=version&&planningProfile&&positive(quantity)?await planningProfile(version,quantity):null;
     const allocationTotal=value&&positive(quantity)?sum(value.keys,key=>value.manual[key]?totalAt(value.manual[key],quantity):0):0;
@@ -339,10 +339,46 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
       let effective=rate?{fixedSeconds:rate.fixedSeconds,secondsPerUnit:rate.secondsPerUnit,source:rate.source,label:provenance(rate,value).label}:null;
       if(applicable&&!value?.cleared.includes(process.key)&&fallback){
         const req=fallback.requirements.find(row=>row.processKey===process.key),estimate=req?estimateRequirement(fallback.config,req,quantity):null;
-        if(positive(estimate?.laborSeconds))effective={fixedSeconds:estimate.fixedLaborSeconds,secondsPerUnit:estimate.variableLaborSeconds/quantity,source:estimate.rateProvenance?.source||'local_manual',label:estimate.rateProvenance?.label||'Manual'};
+        if(positive(estimate?.laborSeconds))effective={fixedSeconds:estimate.fixedLaborSeconds,secondsPerUnit:estimate.variableLaborSeconds/quantity,source:estimate.rateProvenance?.source||'local_manual',label:estimate.rateProvenance?.label||'Manual',provenance:estimate.rateProvenance||null};
       }
       return {...process,applicable,manual:manual?{fixedSeconds:manual.fixedSeconds,secondsPerUnit:manual.secondsPerUnit,referenceQuantity:manual.referenceQuantity}:null,effective,allocationProportion:manual&&allocationTotal>0?totalAt(manual,quantity)/allocationTotal:null};
     });
+    return {value,rows};
+  }
+  async function productSummary(itemId,data){
+    data??=await context();const config=await productConfiguration(itemId,undefined,data),{rows,value}=await productEstimateRows(config,data);
+    return {product:config.product,profile:config.selected?{id:config.selected.id,status:config.selected.status}:null,quantity:config.quantity,unit:config.unit,unitLocked:Boolean(config.confirmedUnit),applicabilityLocked:Boolean(config.version),token:config.token,scope:value?.scope||null,rows};
+  }
+  async function estimateProduct(itemId,quantity,data){
+    if(!positive(quantity)||quantity>1e12)throw fail('Enter a positive production quantity.');
+    data??=await context();const config=await productConfiguration(itemId,undefined,data),{rows}=await productEstimateRows({...config,quantity},data);
+    const estimates=rows.filter(row=>row.applicable).map(row=>({name:row.name,source:row.effective?.label||'Missing',seconds:row.effective?totalAt(row.effective,quantity):null}));
+    const known=estimates.filter(row=>row.seconds!=null);
+    return {quantity,unit:config.unit,rows:estimates,knownSeconds:known.length?sum(known,row=>row.seconds):null,complete:known.length===estimates.length&&estimates.length>0};
+  }
+  async function overallPerformance(query={}){
+    if(query.phase||query.requirement)return []; // Overall evidence cannot be attributed to a process filter.
+    const data=await context(),choices=new Map((await batchChoices()).map(batch=>[batch.id,batch])),groups=new Map();
+    for(const record of data.full.values()){
+      const batch=choices.get(record.batchId);if(!batch||!record.valid||!positive(record.quantity)||!positive(record.seconds)||Object.values(record.remaining||{}).some(hours=>hours>0))continue;
+      if(query.from&&batch.date<query.from||query.to&&batch.date>query.to||query.product&&!String(batch.item_name||batch.label).toLowerCase().includes(String(query.product).toLowerCase())||query.batch&&!record.batchId.includes(query.batch))continue;
+      if(query.brand&&batch.company!==query.brand)continue;
+      if(query.version&&(!record.profileVersionId||String((await findProfile(record.profileVersionId).catch(()=>null))?.version)!==String(query.version)))continue;
+      if(query.status==='completed'&&batch.status!=='Completed'||query.status==='active'&&batch.status==='Completed'||query.status==='administrative_or_unresolved_closure')continue;
+      const key=JSON.stringify([record.itemId,record.scope]);if(!groups.has(key))groups.set(key,{itemId:record.itemId,scope:record.scope,unit:record.unit,records:[]});groups.get(key).records.push(record);
+    }
+    const output=[];
+    for(const group of groups.values()){
+      const model=await productSummary(group.itemId,data),quantity=sum(group.records,row=>row.quantity),actualSeconds=sum(group.records,row=>row.seconds),applicable=model.rows.filter(row=>row.applicable),compatible=model.scope===group.scope&&applicable.length&&applicable.every(row=>row.effective);
+      const estimates=compatible?await Promise.all(group.records.map(record=>estimateProduct(group.itemId,record.quantity,data))):[];
+      const estimatedSeconds=estimates.length&&estimates.every(row=>row.complete)?sum(estimates,row=>row.knownSeconds):null;
+      output.push({itemId:group.itemId,product:model.product.name,unit:group.unit,batchCount:group.records.length,quantity,actualSeconds,estimatedSeconds});
+    }
+    return output.sort((a,b)=>a.product.localeCompare(b.product));
+  }
+  async function productDashboard(itemId){
+    const data=await context(),config=await productConfiguration(itemId,undefined,data);
+    const {product,version,selected,plan,unit,quantity,confirmedUnit,token}=config,{value,rows}=await productEstimateRows(config,data);
     const [choices,sessions,receipts]=await Promise.all([batchChoices(),allSql(`SELECT batch_id,employee_id,status,review_status,active_ms FROM production_labor_effective_sessions WHERE item_id=?`,[itemId]),receiptHistory()]);
     const linked=choices.filter(batch=>batch.item_id===itemId&&batch.processPlan&&!batch.legacyProductionHistory?.historical);
     const withManual=new Set(receipts.filter(row=>row.laborEntries?.some(entry=>entry.seconds!=null)).map(row=>row.batchId));
@@ -369,7 +405,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
   }
 
   async function saveProduct(itemId,body){
-    if(!uuid(body.requestId)||!Number.isFinite(body.quantity)||body.quantity<=0||body.quantity>1e12||!Array.isArray(body.edits)||body.edits.length>6)throw fail('Enter a valid standard batch quantity and labor estimates.');
+    if(!uuid(body.requestId)||!Array.isArray(body.edits)||body.edits.length>6||((body.edits.length||body.allocation||body.quantity!=null)&&(!positive(body.quantity)||body.quantity>1e12)))throw fail('Enter a valid standard batch quantity and labor estimates.');
     const unit=basis({unit:body.unit,confirmed:true}).unit;
     if(!unit)throw fail('Choose the measurement unit.');
     const requestHash=hash([itemId,body]);
@@ -380,7 +416,11 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
       const config=await productConfiguration(itemId,tx,data);
       if(body.token!==config.token)throw fail('Product estimates or configuration changed. Refresh and review your edits.',409);
       if(config.confirmedUnit&&config.confirmedUnit!==unit)throw fail('Use the confirmed product measurement unit.');
-      const seen=new Set(),scope=productionScope(unit,config.keys,config.version),now=clock().toISOString();
+      const keys=body.applicableKeys??config.keys;
+      if(!Array.isArray(keys)||!keys.length||new Set(keys).size!==keys.length||keys.some(key=>!PROCESSES.some(row=>row.key===key)))throw fail('Choose applicable standardized processes.');
+      if(config.version&&JSON.stringify([...keys].sort())!==JSON.stringify([...config.keys].sort()))throw fail('Use Production Requirements to revise an existing standardized profile.');
+      if(body.allocation&&JSON.stringify([...keys].sort())!==JSON.stringify([...config.keys].sort()))throw fail('Save applicability before redistributing labor.');
+      const seen=new Set(),scope=productionScope(unit,keys,config.version),now=clock().toISOString();
       let allocation=null,prior=null;
       if(body.allocation===true){
         if(body.edits.length!==config.keys.length)throw fail('Include every applicable process in the revised allocation.');
@@ -397,13 +437,13 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
         allocation={id:body.requestId,evidenceRevisions:prior?.sample?.revisions||[],sample:prior?.sample||null,benchmarkSeconds:benchmark,allocatedSeconds:total,confirmedDifference:body.confirmDifference===true,protectMeasured:true,quantity:body.quantity,unit,actor:'administrator',recordedAt:now,previousRates,previous:Object.fromEntries(config.keys.map(key=>[key,previousRates[key]?totalAt(previousRates[key],body.quantity):null]))};
       }
       for(const edit of body.edits){
-        if(!edit||!config.keys.includes(edit.processKey)||seen.has(edit.processKey))throw fail('Choose distinct applicable processes.');seen.add(edit.processKey);
+        if(!edit||!keys.includes(edit.processKey)||seen.has(edit.processKey))throw fail('Choose distinct applicable processes.');seen.add(edit.processKey);
         const fixedSeconds=Number(edit.fixedHours)*3600,variableSeconds=Number(edit.variableHours)*3600;
         if(edit.clear!==true&&(!nonnegative(fixedSeconds)||!nonnegative(variableSeconds)||!positive(fixedSeconds+variableSeconds)||fixedSeconds+variableSeconds>360000000))throw fail('Enter positive manual hours or clear the estimate.');
         const payload={referenceQuantity:body.quantity,fixedSeconds:edit.clear===true?0:fixedSeconds,secondsPerUnit:edit.clear===true?0:variableSeconds/body.quantity,source:'local_manual',cleared:edit.clear===true,actor:'administrator',requestHash,...(allocation?{allocation,manualRevision:Boolean(prior?.rates[edit.processKey])}: {})};
         await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[randomUUID(),itemId,edit.processKey,scope,'',now,JSON.stringify(payload)],tx);
       }
-      await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[body.requestId,itemId,now,JSON.stringify({unit,quantity:body.quantity,requestHash,...(allocation?{allocation}: {})})],tx);
+      await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[body.requestId,itemId,now,JSON.stringify({unit,quantity:body.quantity,applicableKeys:keys,requestHash,...(allocation?{allocation}: {})})],tx);
       await recordChange(tx,{id:body.requestId,itemId,kind:allocation?'manual_allocation':'manual_estimate',reason:allocation?'Administrator revised the process labor distribution':'Administrator planning estimate',before:data,reference:{unit,quantity:body.quantity},evidence:allocation,recordedAt:now});
       return {id:body.requestId};
     });return finishChange(body.requestId,result);
@@ -444,7 +484,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
       }
     })().finally(()=>{observing=null;});return observing;
   }
-  function register(app){const route=(method,path,fn)=>app[method]('/admin/adaptive-labor'+path,async(req,res)=>{if(!requireAdmin(req,res))return;res.set('Cache-Control','no-store');try{res.json(await fn(req));}catch(error){if(!error.status)console.error('Adaptive labor:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Adaptive labor is temporarily unavailable.'});}});route('post','/estimate',req=>saveEstimate(req.body||{}));route('get','/estimate-history',req=>estimateHistory(req.query));route('get','/products/:id',req=>productDashboard(Number(req.params.id)));route('post','/products/:id/estimates',req=>saveProduct(Number(req.params.id),req.body||{}));route('get','/batches/:id/simple-estimates',req=>simpleEstimatePreview(req.params.id));route('post','/batches/:id/simple-estimates',req=>saveSimpleEstimates(req.params.id,req.body||{}));route('get','/batches/:id',req=>reviewBatch(req.params.id,req.query.unit));route('post','/batches/:id/confirm',req=>confirm(req.params.id,req.body||{}));}
-  return {initialize,context,resolve,resolveVersion,batchEstimates,saveEstimate,reviewBatch,confirm,register,observeHistory};
+  function register(app){const route=(method,path,fn)=>app[method]('/admin/adaptive-labor'+path,async(req,res)=>{if(!requireAdmin(req,res))return;res.set('Cache-Control','no-store');try{res.json(await fn(req));}catch(error){if(!error.status)console.error('Adaptive labor:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Adaptive labor is temporarily unavailable.'});}});route('post','/estimate',req=>saveEstimate(req.body||{}));route('get','/overall-performance',req=>overallPerformance(req.query));route('get','/estimate-history',req=>estimateHistory(req.query));route('get','/products/:id',req=>productDashboard(Number(req.params.id)));route('post','/products/:id/estimates',req=>saveProduct(Number(req.params.id),req.body||{}));route('get','/batches/:id/simple-estimates',req=>simpleEstimatePreview(req.params.id));route('post','/batches/:id/simple-estimates',req=>saveSimpleEstimates(req.params.id,req.body||{}));route('get','/batches/:id',req=>reviewBatch(req.params.id,req.query.unit));route('post','/batches/:id/confirm',req=>confirm(req.params.id,req.body||{}));}
+  return {initialize,context,resolve,resolveVersion,batchEstimates,saveEstimate,reviewBatch,confirm,register,observeHistory,productSummary,estimateProduct,saveProduct};
 }
 module.exports={create,reconcile,laborComparisons,scopeKey,totalAt,sessionFingerprint,validateSessions};

@@ -129,7 +129,8 @@ module.exports = function createProductionLabor({ runSql, getSql, allSql, withTr
       if (!exactBatchId && !includeCompleted && date < today && completed === processKeys.length) continue;
       const exact = products.filter(item => item.name === name);
       const aliases = products.filter(item => item.name === batchAliases[name]);
-      const matchesByName = strictProduct ? [...new Set([...exact,...aliases])] : exact.length ? exact : aliases;
+      const identified=batch.processPlan?.itemId?products.filter(item=>item.id===batch.processPlan.itemId):[];
+      const matchesByName = identified.length?identified:strictProduct ? [...new Set([...exact,...aliases])] : exact.length ? exact : aliases;
       if (matchesByName.length !== 1) continue;
       linked.push({ id, item_id: matchesByName[0].id, item_name: matchesByName[0].name, label: name,
         date, units: batch.units || '', processPlan:batch.processPlan??null,legacyProductionHistory:batch.legacyProductionHistory??null, metrc: batch.metrc_number || '', number: index + 1, company: type,

@@ -4062,14 +4062,16 @@ function formatProductionEstimateTime(seconds) {
   return `${hours}h ${minutes}m ${rounded % 60}s`;
 }
 
-async function openProductionEstimate() {
-  const select = document.getElementById("productionEstimateItem");
+async function openProductionEstimate(){return ProductionManagement.estimator();}
+
+async function openLegacyProductionEstimate() {
+  const select = document.getElementById("legacyProductionEstimateItem");
   const previous = select.value;
-  const results = document.getElementById("productionEstimateResults");
+  const results = document.getElementById("legacyProductionEstimateResults");
   select.replaceChildren(new Option("Loading items…", ""));
   select.disabled = true;
   results.textContent = "Loading current tasks and averages…";
-  document.getElementById("productionEstimateDialog").showModal();
+  document.getElementById("legacyProductionEstimateDialog").showModal();
   try {
     if (!await loadItemTaskManagement()) throw new Error("Could not load production items and averages.");
     select.replaceChildren(new Option("Select a production item", ""));
@@ -4085,24 +4087,14 @@ async function openProductionEstimate() {
 }
 
 function renderProductionEstimate() {
-  const results = document.getElementById("productionEstimateResults");
+  const results = document.getElementById("legacyProductionEstimateResults");
   results.replaceChildren();
-  const itemId = document.getElementById("productionEstimateItem").value;
+  const itemId = document.getElementById("legacyProductionEstimateItem").value;
   if (!itemId) {
     results.textContent = "Select a production item to see its tasks.";
     return;
   }
-  const quantity=Number(document.getElementById("productionEstimateQuantity").value);
-  const standard=standardProfiles.find(profile=>String(profile.itemId)===itemId);
-  if(standard&&Number.isSafeInteger(quantity)&&quantity>0){
-    results.textContent='Calculating standardized processes…';
-    adminFetch('/admin/production-requirements/versions/'+standard.id+'/forecast-preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({batchQuantity:quantity,apply:[],skip:[]})}).then(async response=>{
-      if(!response.ok)throw Error('Process forecast unavailable.');const estimate=await response.json();
-      if(document.getElementById('productionEstimateItem').value!==itemId||Number(document.getElementById('productionEstimateQuantity').value)!==quantity)return;
-      results.replaceChildren();for(const row of estimate.rows){const line=document.createElement('p');line.textContent=row.name+' · '+(row.laborSeconds==null?'No data available':formatProductionEstimateTime(row.laborSeconds))+' · '+(row.rateProvenance?.label||'');results.append(line);}
-      const total=document.createElement('p');total.textContent=estimate.totalLaborSeconds==null?'Incomplete estimate · Known '+(estimate.knownLaborSeconds==null?'Unavailable':formatProductionEstimateTime(estimate.knownLaborSeconds)):'Total estimated production labor · '+formatProductionEstimateTime(estimate.totalLaborSeconds);results.append(total);
-    }).catch(error=>{results.textContent=error.message;});return;
-  }
+  const quantity=Number(document.getElementById("legacyProductionEstimateQuantity").value);
   const estimate = calculateProductionEstimate(itemId, quantity);
   if (!estimate) {
     results.textContent = "Enter a positive whole-number quantity.";
@@ -4280,7 +4272,8 @@ async function applyItemMasterImport() {
   document.getElementById("itemMasterWorkbook").value = "";
   setItemMasterImportStatus(`Item master updated: ${data.summary.rename || 0} renamed, ${data.summary.create || 0} added, ${data.summary.unchanged || 0} refreshed.`, "success");
   await loadLookups();
-  await loadItemTaskManagement();
+  await ProductionManagement.catalog();
+  if(document.getElementById("legacyCatalogAdministration").open)await loadItemTaskManagement();
 }
 
 function setTaskAverageImportStatus(text, type = "") {
@@ -4612,7 +4605,7 @@ function renderItemTaskManagement() {
     const titleWrap = document.createElement("div");
     titleWrap.className = "item-task-card-title";
 
-    const title = createManagementNameEditor(item, "Item");
+    const title=document.createElement("strong");title.textContent=item.name;
     titleWrap.appendChild(title);
 
     if (item.production_company) {
@@ -4640,30 +4633,6 @@ function renderItemTaskManagement() {
     editButton.addEventListener("click", () => editItemTaskAssignments(item.id));
     header.appendChild(editButton);
     card.appendChild(header);
-
-    const metrcEditor = document.createElement("div");
-    metrcEditor.className = "metrc-name-editor";
-    const metrcLabel = document.createElement("label");
-    metrcLabel.textContent = "Metrc name(s)";
-    const metrcInput = document.createElement("textarea");
-    metrcInput.value = (item.metrc_names || []).join("\n");
-    metrcInput.placeholder = "One exact Metrc Item name per line";
-    metrcInput.setAttribute("aria-label", `Metrc names for ${item.name}`);
-    const metrcActions = document.createElement("div");
-    metrcActions.className = "metrc-name-editor-actions";
-    const metrcHelp = document.createElement("span");
-    metrcHelp.className = "metrc-name-editor-help";
-    metrcHelp.textContent = "Use separate lines for alternate Metrc names.";
-    const metrcSave = document.createElement("button");
-    metrcSave.type = "button";
-    metrcSave.textContent = "Save Metrc Names";
-    metrcSave.addEventListener("click", () => saveItemMetrcNames(item.id, metrcInput, metrcSave));
-    metrcActions.appendChild(metrcHelp);
-    metrcActions.appendChild(metrcSave);
-    metrcEditor.appendChild(metrcLabel);
-    metrcEditor.appendChild(metrcInput);
-    metrcEditor.appendChild(metrcActions);
-    card.appendChild(metrcEditor);
 
     const assignedTaskIds = itemTaskOptionsByItemId[String(item.id)] || [];
     if (!assignedTaskIds.length) {
@@ -4696,26 +4665,6 @@ function renderItemTaskManagement() {
 
     container.appendChild(card);
   });
-}
-
-async function saveItemMetrcNames(itemId, input, button) {
-  const metrcNames = String(input.value || "")
-    .split(/[\n,]+/)
-    .map(value => value.trim())
-    .filter(Boolean);
-  button.disabled = true;
-  const res = await adminFetch(`/active-skus/items/${itemId}/metrc-names`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ metrc_names: metrcNames })
-  });
-  button.disabled = false;
-  if (!res.ok) {
-    showMessage("Metrc names could not be saved: " + await res.text(), "error");
-    return;
-  }
-  showMessage("Metrc names saved.", "success");
-  await loadItemTaskManagement();
 }
 
 function renderMasterTaskList() {
@@ -7455,12 +7404,12 @@ async function loadActiveAdminTabData(context, { refresh = false } = {}) {
     case "deliveryAssignments": return DeliveryAssignments.load();
     case "productionRequirements": return ProductionRequirements.open(context?.itemId, context?.taskId);
     case "laborEstimateHistory": return LaborCalculationHistory.open(context);
-    case "historicalLaborCalculator": return HistoricalLaborCalculator.open();
-    case "productionReadiness": return refresh ? ProductionReadiness.load() : ProductionReadiness.open();
-    case "itemTasks": return loadItemTaskManagement();
+    case "historicalLaborCalculator": return HistoricalLaborCalculator.open(context?.itemId);
+    case "productionReadiness": return ProductionReadiness.open(context);
+    case "itemTasks": return ProductionManagement.catalog(context);
     case "employeeDirectory": return loadEmployeeChoices();
     case "alertRecipients": return loadAlertRecipients();
-    case "batches": return loadBatchTracker();
+    case "batches": if(context?.batchId)document.getElementById("completionHistorySearch").value=context.batchId;return loadBatchTracker();
     case "incompleteDataBatches": return loadIncompleteDataBatches();
   }
 }

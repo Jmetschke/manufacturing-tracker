@@ -2308,8 +2308,8 @@
   <summary>Administration</summary>
   <div class="admin-tabs">
     <button class="admin-tab-button" type="button" data-section="productionRequirements">Production Requirements</button>
-    <button class="admin-tab-button" type="button" data-section="productionReadiness">Data Readiness</button>
-    <button class="admin-tab-button" type="button" data-section="itemTasks">Catalog &amp; Task Rates</button>
+    <button class="admin-tab-button" type="button" data-section="productionReadiness">Production Data Readiness</button>
+    <button class="admin-tab-button" type="button" data-section="itemTasks">Production Catalog</button>
     <button class="admin-tab-button" type="button" data-section="employeeDirectory">Employee Directory</button>
     <button class="admin-tab-button" type="button" data-section="alertRecipients">Alert Recipients</button>
   </div>
@@ -2404,7 +2404,7 @@
   <h3>Detailed Timing History</h3>
   <p>Individual task records and historical rates.</p>
   <div class="labor-review-links"><a href="#section=review">Review flagged detailed timing</a>
-    <a href="#section=itemTasks">Catalog &amp; imported task rates</a></div>
+    <a href="#section=itemTasks">Production Catalog</a></div>
   <div class="controls">
     <input type="date" id="from_date">
     <input type="date" id="to_date">
@@ -2449,37 +2449,9 @@
 </section>
 
 <section id="itemTaskManagementPanel" class="admin-panel">
-  <section class="item-task-section">
-    <h3>Production Time Estimator</h3>
-    <p>Choose a production item and quantity to estimate labor time for its assigned tasks.</p>
-    <button type="button" onclick="openProductionEstimate()">Estimate Production Time</button>
-  </section>
-  <dialog id="productionEstimateDialog" aria-labelledby="productionEstimateTitle">
-    <div class="item-task-focus-header">
-      <h3 id="productionEstimateTitle">Production Time Estimator</h3>
-      <button type="button" onclick="document.getElementById('productionEstimateDialog').close()">Close</button>
-    </div>
-    <div class="production-estimate-inputs">
-      <label>Production item<select id="productionEstimateItem" onchange="renderProductionEstimate()"></select></label>
-      <label>Quantity to make<input id="productionEstimateQuantity" type="number" min="1" step="1" value="1" oninput="renderProductionEstimate()"></label>
-    </div>
-    <p>Each task estimate = average seconds per unit × quantity. Recorded task averages are used first, with imported ghost averages as a fallback. These averages cover all items using that task.</p>
-    <div id="productionEstimateResults" aria-live="polite"></div>
-    <p>Estimates represent total labor time, not scheduled elapsed time. Staffing, parallel work, setup, and downtime can affect actual completion time.</p>
-  </dialog>
-  <div class="item-task-management">
-    <section class="item-task-section item-task-new-item-section">
-      <h3>New Item</h3>
-      <div class="new-item-form">
-        <input type="text" id="new_item_name" placeholder="New product name">
-        <select id="new_item_company" aria-label="Company">
-          <option value="Hijnx">Hijnx</option>
-          <option value="Snackbar">Snackbar</option>
-        </select>
-        <button type="button" onclick="addNewItem()">Add Item</button>
-      </div>
-    </section>
-
+  <div id="productionCatalog"></div>
+  <dialog id="productionCatalogImportDialog" class="management-dialog management-import-dialog" aria-label="Import Production Item Master">
+    <button type="button" onclick="document.getElementById('productionCatalogImportDialog').close()">Close</button>
     <section class="item-task-section item-task-new-item-section">
       <h3>Import Production Item Master</h3>
       <div class="item-master-import-panel">
@@ -2494,6 +2466,28 @@
       </div>
     </section>
 
+  </dialog>
+  <details id="legacyCatalogAdministration" ontoggle="if(this.open)loadItemTaskManagement()">
+    <summary>Legacy administration and historical task rates</summary>
+  <section class="item-task-section">
+    <h3>Legacy Production Time Estimator</h3>
+    <p>Choose a production item and quantity to estimate labor time for its assigned tasks.</p>
+    <button type="button" onclick="openLegacyProductionEstimate()">Estimate Legacy Task Time</button>
+  </section>
+  <dialog id="legacyProductionEstimateDialog" aria-labelledby="legacyProductionEstimateTitle">
+    <div class="item-task-focus-header">
+      <h3 id="legacyProductionEstimateTitle">Legacy Production Time Estimator</h3>
+      <button type="button" onclick="document.getElementById('legacyProductionEstimateDialog').close()">Close</button>
+    </div>
+    <div class="production-estimate-inputs">
+      <label>Production item<select id="legacyProductionEstimateItem" onchange="renderProductionEstimate()"></select></label>
+      <label>Quantity to make<input id="legacyProductionEstimateQuantity" type="number" min="1" step="1" value="1" oninput="renderProductionEstimate()"></label>
+    </div>
+    <p>Each task estimate = average seconds per unit × quantity. Recorded task averages are used first, with imported ghost averages as a fallback. These averages cover all items using that task.</p>
+    <div id="legacyProductionEstimateResults" aria-live="polite"></div>
+    <p>Estimates represent total labor time, not scheduled elapsed time. Staffing, parallel work, setup, and downtime can affect actual completion time.</p>
+  </dialog>
+  <div class="item-task-management">
     <section class="item-task-section">
       <h3>Items and Tasks</h3>
       <div id="itemTaskManagementList"></div>
@@ -2518,6 +2512,7 @@
     </section>
   </div>
 
+  </details>
   <section id="itemTaskEditPanel" class="item-task-focus-window" hidden>
     <div class="item-task-focus-dialog" role="dialog" aria-modal="true" aria-labelledby="itemTaskEditTitle">
       <div class="item-task-focus-header">
@@ -3097,6 +3092,7 @@
 <link rel="stylesheet" href="production-readiness.css">
 <script src="production-calendar-config.js"></script>
 <script src="production-readiness.js"></script>
+<script src="production-management.js"></script>
 <script src="production-rate-matches.js"></script>
 <script src="production-rate-review.js"></script>
 <script src="historical-labor-calculator.js"></script>

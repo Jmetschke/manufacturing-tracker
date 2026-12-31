@@ -44,9 +44,9 @@ function makePlan(version){
       schedulingNote:req.schedulingNote||'',batchTaskId:req.disposition==='included'?randomUUID():null};
   })};
 }
-function provisionalPlan(itemId=null){
+function provisionalPlan(itemId=null,keys=PROCESSES.map(row=>row.key)){
   return {profileVersionId:null,itemId,provisional:true,processes:PROCESSES.map(def=>({
-    ...def,id:randomUUID(),applicable:true,dependencies:[],schedulingNote:'Applicability and labor require product profile review.',batchTaskId:randomUUID()
+    ...def,id:randomUUID(),applicable:keys.includes(def.key),dependencies:[],schedulingNote:'Applicability and labor require product profile review.',batchTaskId:keys.includes(def.key)?randomUUID():null
   }))};
 }
 function canonicalTask(entry,process,prior){
@@ -67,7 +67,7 @@ function attach(payload,entry,plan,values=[],defaultDate=""){
   entry.batch.checklist=Object.fromEntries(plan.processes.map(row=>[row.key,!row.applicable]));
   replaceTasks(payload,entry,plan,values,defaultDate);
 }
-async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=async()=>null){
+async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=async()=>null,configurationFor=async()=>null){
   const old=new Map(batches(previous).filter(row=>uuid(row.batch.batch_id)).map(row=>[row.batch.batch_id,row]));
   for(const entry of batches(incoming)){
     const prior=lineage?.has(entry.batch.batch_id)?lineage.get(entry.batch.batch_id):old.get(entry.batch.batch_id);
@@ -95,7 +95,9 @@ async function prepareDay(incoming,previous,profileFor,date,lineage,productFor=a
       replaceTasks(incoming,entry,plan,values);
     }else if(!prior){
       const version=await profileFor(entry.name,date);
-      const plan=version?makePlan(version):provisionalPlan(await productFor(entry.name));
+      const productId=version?null:await productFor(entry.name);
+      const settings=productId?await configurationFor(productId):null;
+      const plan=version?makePlan(version):provisionalPlan(productId,settings?.applicableKeys);
       const proposed=generatedTasks(incoming).filter(row=>row.task.batch_id===entry.batch.batch_id).map(row=>row.task);
       const values=applicable(plan).flatMap(process=>{
         // A newly created batch accepts explicit scheduling details only for its standard process.

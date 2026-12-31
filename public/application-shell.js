@@ -34,6 +34,10 @@ window.newProductionRequestId = () => {
     const params = new URLSearchParams({ section: key });
     if (key === "productionLabor" && ["review", "running", "paused", "today"].includes(context?.status)) params.set("status", context.status);
     if (key === "review" && context?.queue === "attribution") params.set("queue", context.queue);
+    if (["productionRequirements","itemTasks","historicalLaborCalculator","productionReadiness"].includes(key)) {
+      for(const name of ["itemId","product"])if(context?.[name])params.set(name,context[name]);
+    }
+    if (key === "batches" && context?.batchId)params.set("batchId",context.batchId);
     if (key === "laborEstimateHistory") {
       for(const name of ['recordId','itemId','product','batchId'])if(context?.[name])params.set(name,context[name]);
       if(context?.pendingOnly)params.set('pending','true');

@@ -22,7 +22,7 @@ async function save(client,employeeId,date,payload,kind='weekly') {
 (async()=>{
  const browser=await (process.env.BROWSER_ENGINE==='webkit'?webkit.launch():chromium.launch({executablePath:process.env.CHROME_BIN}));
  try{
-  for(const [location,mode] of [['IL','primary'],['NY','split']]){
+  for(const [location,mode] of [['IL','primary'],['NY','split'],['NY','single']]){
    const directory=await mkdtemp('/private/tmp/mt-copy-availability-');
    const fixture=await startFixture(directory,location,mode,{permanent:true});
    try{
