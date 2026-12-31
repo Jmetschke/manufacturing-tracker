@@ -569,3 +569,18 @@ body[data-app-shell] .batch-labor-cell :is(input,button,select){padding:.12rem .
 .planning-task-card[draggable=true]{cursor:grab;}
 .planning-task-card.planning-dragging{cursor:grabbing;opacity:.55;outline:2px dashed #4385CF;outline-offset:-2px;}
 .production-planning-board .planning-column-body{flex:1;}
+
+/* Estimate entry is a separate modal, keeping the scheduling grid compact. */
+.planning-estimate-actions{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;}
+body[data-app-shell] .planning-estimate-actions button{border:0;background:transparent;color:#245b99;text-decoration:underline;min-height:18px;padding:0;font-size:.69rem;cursor:pointer;}
+.planning-bulk-estimates{margin-left:auto;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;font-size:.75rem;}
+body[data-app-shell] .planning-bulk-estimates input{width:auto;min-height:0;margin:0;vertical-align:middle;}
+.simple-labor-estimate-dialog,.advanced-labor-estimate-dialog{box-sizing:border-box;width:min(390px,94vw);border:1px solid #a9b9ca;border-radius:.55rem;padding:1rem;color:#26374c;max-height:90vh;overflow:auto;}
+.advanced-labor-estimate-dialog{width:min(650px,94vw);}
+.simple-labor-estimate-dialog::backdrop,.advanced-labor-estimate-dialog::backdrop{background:#1d30465e;}
+.simple-labor-estimate-dialog h3,.advanced-labor-estimate-dialog h3{margin:0 0 .5rem;font-size:1.05rem;}
+.simple-labor-estimate-dialog p{margin:.35rem 0;font-size:.84rem;}.simple-labor-estimate-dialog p[role=status]:empty{display:none;}
+.simple-labor-estimate-dialog form label{display:flex;flex-direction:column;gap:.2rem;margin:.55rem 0;font-size:.8rem;font-weight:600;}
+body[data-app-shell] .simple-labor-estimate-dialog form input{box-sizing:border-box;width:100%;min-height:34px;margin:0;}
+.simple-estimate-actions{display:flex;justify-content:flex-end;gap:.5rem;margin-top:.7rem;}
+body[data-app-shell] .simple-estimate-actions button{width:auto;margin:0;min-height:34px;}

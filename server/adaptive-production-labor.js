@@ -185,7 +185,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     if(!batch.processPlan||!batch.item_id)return null;
     const version=batch.processPlan.profileVersionId?await findProfile(batch.processPlan.profileVersionId).catch(()=>null):null;
     const quantity=Number(batch.units),keys=applicable(batch.processPlan).map(row=>row.key);
-    const units=[...new Set([...data.events.filter(row=>row.item_id===batch.item_id&&!row.cleared&&JSON.parse(row.scope)[1].join()===keys.slice().sort().join()).map(row=>JSON.parse(row.scope)[0]),...[...data.full.values()].filter(row=>row.valid&&row.itemId===batch.item_id&&JSON.parse(row.scope)[1].join()===keys.slice().sort().join()).map(row=>row.unit)])];
+    const units=[...new Set([...data.events.filter(row=>row.item_id===batch.item_id&&(!row.batch_id||row.batch_id===batch.id)&&!row.cleared&&JSON.parse(row.scope)[1].join()===keys.slice().sort().join()).map(row=>JSON.parse(row.scope)[0]),...[...data.full.values()].filter(row=>row.valid&&row.itemId===batch.item_id&&JSON.parse(row.scope)[1].join()===keys.slice().sort().join()).map(row=>row.unit)])];
     const setting=data.settings?.get(batch.item_id);
     const recorded=data.full.get(batch.id);
     const unit=version?.config.batchBasis?.confirmed?version.config.batchBasis.unit:recorded?.valid?recorded.unit:setting?.unit||(units.length===1?units[0]:null);
@@ -211,6 +211,49 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
     if(!body.clear&&(!positive(referenceQuantity)||!nonnegative(fixedSeconds)||!nonnegative(variableSeconds)||!positive(fixedSeconds+variableSeconds)||referenceQuantity>1e12||fixedSeconds+variableSeconds>360000000))throw fail('Enter a positive reference quantity and manual labor hours.');
     const payload={referenceQuantity,fixedSeconds,secondsPerUnit:variableSeconds/referenceQuantity,source:'local_manual',cleared:body.clear===true,actor:'administrator',requestHash:hash(body)};
     const result=await withTransaction(async tx=>{const previous=await getSql('SELECT payload FROM production_adaptive_estimate_events WHERE id=?',[body.requestId],tx);if(previous){if(JSON.parse(previous.payload).requestHash!==payload.requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}const before=history?await context(tx):null,now=clock().toISOString();await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[body.requestId,itemId,body.processKey,productionScope(unit,keys,version),batchId,now,JSON.stringify(payload)],tx);await recordChange(tx,{id:body.requestId,itemId,batchId:batchId||null,kind:'manual_estimate',reason:batchId?'Batch-specific planning estimate':'Administrator planning estimate',before,reference:{unit,quantity:positive(referenceQuantity)?referenceQuantity:undefined,...(batchId?{batchId,version,plan}:{})},evidence:{processKey:body.processKey,cleared:body.clear===true},recordedAt:now});return {id:body.requestId};});return finishChange(body.requestId,result);
+  }
+  // The simple estimate workflow derives planning scope and reference quantity
+  // from the permanent batch. A piece is the existing representation of Each.
+  async function simpleEstimateContext(batch,tx,data){
+    const plan=batch.processPlan,itemId=batch.itemId,quantity=Number(batch.quantity);
+    if(!plan||batch.historical||batch.closed||batch.duplicate||batch.missingCalendar||!itemId||!positive(quantity)||quantity>1e12)throw fail('Choose an active standardized batch with a valid quantity.');
+    const version=plan.profileVersionId?await findProfile(plan.profileVersionId,tx):null,config=await productConfiguration(itemId,tx,data);
+    const unit=version?.config.batchBasis?.confirmed?version.config.batchBasis.unit:batch.basis||config.unit||'piece';
+    const keys=applicable(plan).map(row=>row.key),scope=productionScope(unit,keys,version);
+    const relevant=data.events.filter(row=>row.item_id===itemId&&row.scope===scope&&(!row.batch_id||row.batch_id===batch.id));
+    const token=hash([batch.id,quantity,unit,plan.profileVersionId,keys,config.token,relevant.map(row=>row.id)]);
+    return {plan,itemId,quantity,unit,version,config,keys,scope,token};
+  }
+  async function simpleEstimatePreview(id){
+    const batch=await findBatch(id),data=await context(),model=await simpleEstimateContext(batch,undefined,data);
+    return {quantity:model.quantity,unit:model.unit,token:model.token,processes:PROCESSES.filter(row=>model.keys.includes(row.key))};
+  }
+  async function saveSimpleEstimates(id,body){
+    if(!uuid(body.requestId)||typeof body.token!=='string'||!Array.isArray(body.edits)||!body.edits.length||body.edits.length>6)throw fail('Enter estimated person-hours for one or more processes.');
+    const requestHash=hash([id,body]),batch=await findBatch(id);
+    const result=await withTransaction(async tx=>{
+      const replay=await getSql('SELECT payload FROM production_adaptive_estimate_events WHERE id=?',[body.requestId],tx);
+      if(replay){if(JSON.parse(replay.payload).requestHash!==requestHash)throw fail('Request ID already used.',409);return {id:body.requestId};}
+      const data=await context(tx),model=await simpleEstimateContext(batch,tx,data);
+      if(model.token!==body.token)throw fail('The batch or its estimates changed. Reopen the estimate entry and review.',409);
+      const {itemId,quantity,unit,version,plan,keys,scope,config}=model,seen=new Set(),now=clock().toISOString(),batchId=body.batchOnly===true?id:'';
+      const prior=resolve({version,plan,itemId,unit,quantity,batchId:batchId||undefined},data);
+      for(const edit of body.edits){
+        if(!edit||!keys.includes(edit.processKey)||seen.has(edit.processKey)||!positive(edit.hours)||edit.hours>100000)throw fail('Enter positive estimated person-hours for distinct applicable processes.');
+        seen.add(edit.processKey);
+        const previous=prior?.rates[edit.processKey],fixedSeconds=previous?.fixedSeconds||0,totalSeconds=edit.hours*3600;
+        if(totalSeconds<fixedSeconds)throw fail('This estimate is below its fixed setup labor. Use Advanced to revise the fixed component.');
+        const payload={referenceQuantity:quantity,fixedSeconds,secondsPerUnit:(totalSeconds-fixedSeconds)/quantity,source:'local_manual',manualRevision:Boolean(previous),actor:'administrator',requestHash};
+        await runSql('INSERT INTO production_adaptive_estimate_events VALUES (?,?,?,?,?,?,?)',[seen.size===1?body.requestId:randomUUID(),itemId,edit.processKey,scope,batchId,now,JSON.stringify(payload)],tx);
+      }
+      // Establish missing planning configuration once. Keep already configured
+      // standard quantities, units, profile versions and batch-only scope intact.
+      if(!batchId&&(!config.unit||!positive(config.quantity))){
+        await runSql('INSERT INTO production_adaptive_product_settings VALUES (?,?,?,?)',[randomUUID(),itemId,now,JSON.stringify({unit:config.unit||unit,quantity:positive(config.quantity)?config.quantity:quantity,requestHash})],tx);
+      }
+      await recordChange(tx,{id:body.requestId,itemId,batchId:batchId||null,kind:'manual_estimate',reason:batchId?'Batch-specific planning estimate':'Administrator planning estimate',before:data,reference:{unit,quantity,version,plan,...(batchId?{batchId}:{})},evidence:{processKeys:[...seen],simple:true},recordedAt:now});
+      return {id:body.requestId};
+    });return finishChange(body.requestId,result);
   }
   async function reviewBatch(id,requestedUnit,suppliedContext){
     const model=await detail(id),batch=model.batch;
@@ -401,7 +444,7 @@ function create({allSql,getSql,runSql,withTransaction,calendarRows,parseCalendar
       }
     })().finally(()=>{observing=null;});return observing;
   }
-  function register(app){const route=(method,path,fn)=>app[method]('/admin/adaptive-labor'+path,async(req,res)=>{if(!requireAdmin(req,res))return;res.set('Cache-Control','no-store');try{res.json(await fn(req));}catch(error){if(!error.status)console.error('Adaptive labor:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Adaptive labor is temporarily unavailable.'});}});route('post','/estimate',req=>saveEstimate(req.body||{}));route('get','/estimate-history',req=>estimateHistory(req.query));route('get','/products/:id',req=>productDashboard(Number(req.params.id)));route('post','/products/:id/estimates',req=>saveProduct(Number(req.params.id),req.body||{}));route('get','/batches/:id',req=>reviewBatch(req.params.id,req.query.unit));route('post','/batches/:id/confirm',req=>confirm(req.params.id,req.body||{}));}
+  function register(app){const route=(method,path,fn)=>app[method]('/admin/adaptive-labor'+path,async(req,res)=>{if(!requireAdmin(req,res))return;res.set('Cache-Control','no-store');try{res.json(await fn(req));}catch(error){if(!error.status)console.error('Adaptive labor:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Adaptive labor is temporarily unavailable.'});}});route('post','/estimate',req=>saveEstimate(req.body||{}));route('get','/estimate-history',req=>estimateHistory(req.query));route('get','/products/:id',req=>productDashboard(Number(req.params.id)));route('post','/products/:id/estimates',req=>saveProduct(Number(req.params.id),req.body||{}));route('get','/batches/:id/simple-estimates',req=>simpleEstimatePreview(req.params.id));route('post','/batches/:id/simple-estimates',req=>saveSimpleEstimates(req.params.id,req.body||{}));route('get','/batches/:id',req=>reviewBatch(req.params.id,req.query.unit));route('post','/batches/:id/confirm',req=>confirm(req.params.id,req.body||{}));}
   return {initialize,context,resolve,resolveVersion,batchEstimates,saveEstimate,reviewBatch,confirm,register,observeHistory};
 }
 module.exports={create,reconcile,laborComparisons,scopeKey,totalAt,sessionFingerprint,validateSessions};
