@@ -315,11 +315,14 @@ window.ProductionProgress=(()=>{
           const section=el('section');section.append(el('h4',words(classification)));
           const selected=model.rows.filter(row=>row.classification===classification);
           if(!selected.length)section.append(el('p','No batches in this category on the current page.'));
-          else section.append(ProductionManagement.table(['Product / batch','Cook date','Estimated labor','Finalized labor','Remaining labor','Details'],selected.map(batch=>{
+          else section.append(ProductionManagement.table(['Product / batch','Cook date','Current planning labor','Finalized labor','Remaining labor','Details'],selected.map(batch=>{
             const info=detail('View details');info.append(button('Open batch',()=>showAdminTab('outstandingProduction',{batchId:batch.batchId}),notice));
             if(classification==='active'){progressBar(info,'Estimated progress from recorded labor',batch.expected.laborFraction);progressBar(info,'Confirmed checklist progress',batch.confirmed.laborFraction);}
             const fallback=render(batch,{detailed:false});info.append(fallback);info.addEventListener('toggle',async()=>{if(!info.open||info.dataset.loaded)return;info.dataset.loaded='true';try{const detail=(await json('/admin/outstanding-production/batches/'+batch.batchId,null,true)).progress;const view=render(detail),coverage=detail.requirements.filter(row=>row.reviewedLaborSeconds!=null||row.attributedSeconds!==null).length;view.prepend(el('p','Requirement attribution coverage '+coverage+' / '+detail.requirements.length+' · Final confirmation '+(detail.confirmed.completedAt||'Unknown')));fallback.replaceWith(view);}catch(error){info.append(el('p',error.message));delete info.dataset.loaded;}});
-            return [batch.product+' · '+batch.batchId.slice(0,8),batch.schedule.cookDate||'Schedule pending',displayHours(batch.currentForecast?.seconds),displayHours(batch.expected.actualSeconds),displayHours(batch.remaining.seconds),info];
+            const relevant=batch.requirements.filter(row=>!['closed','cancelled','not_applicable'].includes(row.status)),known=relevant.filter(row=>Number.isFinite(row.planningSeconds));
+            const planning=known.length?((known.length<relevant.length?'Known ':'')+displayHours(known.reduce((sum,row)=>sum+row.planningSeconds,0))):displayHours(batch.currentForecast?.seconds);
+            const remaining=batch.remaining.seconds!=null?displayHours(batch.remaining.seconds):batch.remaining.knownSeconds!=null?'Known '+displayHours(batch.remaining.knownSeconds):'Unavailable';
+            return [batch.product+' · '+batch.batchId.slice(0,8),batch.schedule.cookDate||'Schedule pending',planning,displayHours(batch.expected.actualSeconds),remaining,info];
           })));
           (classification==='administrative_or_unresolved_closure'?analysis:output).append(section);
         }
